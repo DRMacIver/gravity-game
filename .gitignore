@@ -1,0 +1,10 @@
+.cache/
+.devcontainer/.credentials/
+.devcontainer/.ssh/
+.devcontainer/.docker-build-hash
+.claude/jkw-session.local.md
+.claude/jkw-state.local.yaml
+.claude/settings.local.json
+.claude/setup.local.md
+target/
+Cargo.lock
