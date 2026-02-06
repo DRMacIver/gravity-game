@@ -8,3 +8,9 @@
 .claude/setup.local.md
 target/
 Cargo.lock
+
+# claude-reliability managed
+.claude/bin/
+.claude/*.local.md
+.claude/*.local.json
+.claude/*.local
