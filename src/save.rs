@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use log::debug;
@@ -98,6 +99,12 @@ fn create_schema(conn: &Connection) -> Result<(), SaveError> {
              amount_kg REAL,
              bonus_multiplier REAL,
              deadline REAL
+         );
+         CREATE TABLE IF NOT EXISTS market_supply (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             body_idx INTEGER NOT NULL,
+             resource TEXT NOT NULL,
+             supply REAL NOT NULL
          );",
     )
     .sql()
@@ -120,6 +127,7 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
     create_schema(&conn)?;
 
     // Delete previous save data
+    conn.execute("DELETE FROM market_supply", []).ok();
     conn.execute("DELETE FROM missions", [])?;
     conn.execute("DELETE FROM cargo", [])?;
     conn.execute("DELETE FROM saves", [])?;
@@ -249,6 +257,18 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
         .sql()?;
     }
 
+    // Save market supply levels
+    for (i, body) in game.system.bodies.iter().enumerate() {
+        if let Some(market) = &body.market {
+            for entry in &market.entries {
+                conn.execute(
+                    "INSERT INTO market_supply (save_id, body_idx, resource, supply) VALUES (1, ?1, ?2, ?3)",
+                    params![i as i64, entry.resource.name(), entry.supply],
+                ).sql()?;
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -361,7 +381,7 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
     )?;
 
     let seed = seed_i64 as u64;
-    let system = SolarSystem::generate(seed);
+    let mut system = SolarSystem::generate(seed);
     let mut rng = Rng::new(rng_snap_i64 as u64);
 
     let docked_at = docked_at_i64.map(|v| v as usize);
@@ -499,6 +519,34 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         GameState::Docked
     };
 
+    // Load market supply levels (gracefully handle missing table for old saves)
+    let has_supply_table = conn
+        .prepare("SELECT 1 FROM market_supply LIMIT 1")
+        .is_ok();
+    if has_supply_table {
+        let mut stmt = conn
+            .prepare("SELECT body_idx, resource, supply FROM market_supply WHERE save_id = 1")
+            .sql()?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, f64>(2)?))
+        })?;
+        for row in rows {
+            let (body_i64, res_name, supply) = row?;
+            let idx = body_i64 as usize;
+            if idx < system.bodies.len() {
+                if let Some(resource) = Resource::from_name(&res_name) {
+                    if let Some(market) = &mut system.bodies[idx].market {
+                        if let Some(entry) =
+                            market.entries.iter_mut().find(|e| e.resource == resource)
+                        {
+                            entry.supply = supply;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Generate events at current location
     let available_events = docked_at
         .map_or_else(Vec::new, |idx| crate::events::generate_events(&system, idx, time, &mut rng));
@@ -529,6 +577,7 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         fastest_route: None,
         cheapest_route: None,
         prev_mouse_pos: None,
+        last_prices: HashMap::new(),
     })
 }
 

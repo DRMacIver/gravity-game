@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use glam::DVec2;
 use log::debug;
 
@@ -117,6 +119,8 @@ pub struct Game {
     pub fastest_route: Option<Route>,
     pub cheapest_route: Option<Route>,
     pub prev_mouse_pos: Option<(f32, f32)>,
+    /// Last-seen buy prices: (body_idx, resource) -> price, for trend indicators.
+    pub last_prices: HashMap<(usize, Resource), f64>,
 }
 
 #[allow(missing_docs)]
@@ -154,6 +158,7 @@ impl Game {
             fastest_route: None,
             cheapest_route: None,
             prev_mouse_pos: None,
+            last_prices: HashMap::new(),
         };
         game.time_warp = game.default_time_warp();
         game
@@ -203,6 +208,7 @@ impl Game {
             fastest_route: None,
             cheapest_route: None,
             prev_mouse_pos: None,
+            last_prices: HashMap::new(),
         };
         game.time_warp = game.default_time_warp();
         game
@@ -231,6 +237,13 @@ impl Game {
         let game_dt = dt * self.time_warp;
         self.time += game_dt;
 
+        // Tick markets on all inhabited bodies
+        for body in &mut self.system.bodies {
+            if let Some(market) = &mut body.market {
+                market.update(game_dt);
+            }
+        }
+
         if let GameState::InTransit { from: _, to, ref transfer, ref mut elapsed } = self.state {
             *elapsed += game_dt;
             if *elapsed >= transfer.travel_time {
@@ -243,6 +256,9 @@ impl Game {
                 self.time_warp = self.default_time_warp();
                 let name = self.system.bodies[dest].name.clone();
                 self.notifications.push((format!("Arrived at {name}"), 5.0));
+
+                // Snapshot prices for trend indicators
+                self.snapshot_prices(dest);
 
                 // Generate events at new location
                 self.available_events =
@@ -280,6 +296,25 @@ impl Game {
         for &i in completed.iter().rev() {
             self.active_missions.remove(i);
         }
+    }
+
+    /// Record current prices at a body for trend comparison.
+    fn snapshot_prices(&mut self, body_idx: usize) {
+        if let Some(market) = &self.system.bodies[body_idx].market {
+            for entry in &market.entries {
+                self.last_prices.insert((body_idx, entry.resource), entry.buy_price());
+            }
+        }
+    }
+
+    /// Get the price trend for a resource at a body: positive = price went up.
+    pub fn price_trend(&self, body_idx: usize, resource: Resource) -> Option<f64> {
+        let last = self.last_prices.get(&(body_idx, resource))?;
+        let current = self.system.bodies[body_idx]
+            .market
+            .as_ref()
+            .and_then(|m| m.buy_price(resource))?;
+        Some(current - *last)
     }
 
     /// Clear highlight state (called on destination selection, cancel, tab switch).
@@ -426,15 +461,20 @@ impl Game {
     pub fn buy_resource(&mut self, resource: Resource) {
         let amount = self.trade_amount;
         if let Some(body_idx) = self.docked_at {
-            if let Some(market) = &self.system.bodies[body_idx].market {
-                if let Some(price) = market.buy_price(resource) {
-                    let total_cost = price * amount;
-                    if self.ship.credits < total_cost {
-                        self.notifications.push(("Not enough credits".to_string(), 3.0));
-                    } else if !self.ship.add_cargo(resource, amount) {
-                        self.notifications.push(("Cargo hold full".to_string(), 3.0));
-                    } else {
-                        self.ship.credits -= total_cost;
+            let price = self.system.bodies[body_idx]
+                .market
+                .as_ref()
+                .and_then(|m| m.buy_price(resource));
+            if let Some(price) = price {
+                let total_cost = price * amount;
+                if self.ship.credits < total_cost {
+                    self.notifications.push(("Not enough credits".to_string(), 3.0));
+                } else if !self.ship.add_cargo(resource, amount) {
+                    self.notifications.push(("Cargo hold full".to_string(), 3.0));
+                } else {
+                    self.ship.credits -= total_cost;
+                    if let Some(market) = &mut self.system.bodies[body_idx].market {
+                        market.player_bought(resource, amount);
                     }
                 }
             }
@@ -448,11 +488,16 @@ impl Game {
             return;
         }
         if let Some(body_idx) = self.docked_at {
-            if let Some(market) = &self.system.bodies[body_idx].market {
-                if let Some(price) = market.sell_price(resource) {
-                    let total_value = price * amount;
-                    if self.ship.remove_cargo(resource, amount) {
-                        self.ship.credits += total_value;
+            let price = self.system.bodies[body_idx]
+                .market
+                .as_ref()
+                .and_then(|m| m.sell_price(resource));
+            if let Some(price) = price {
+                let total_value = price * amount;
+                if self.ship.remove_cargo(resource, amount) {
+                    self.ship.credits += total_value;
+                    if let Some(market) = &mut self.system.bodies[body_idx].market {
+                        market.player_sold(resource, amount);
                     }
                 }
             }
@@ -462,24 +507,29 @@ impl Game {
     /// Buy as much of a resource as credits and cargo space allow.
     pub fn buy_max_resource(&mut self, resource: Resource) {
         if let Some(body_idx) = self.docked_at {
-            if let Some(market) = &self.system.bodies[body_idx].market {
-                if let Some(price) = market.buy_price(resource) {
-                    let max_by_credits = self.ship.credits / price;
-                    let max_by_space = self.ship.cargo_space_remaining();
-                    let amount = max_by_credits.min(max_by_space).floor();
-                    if amount < 1.0 {
-                        if max_by_credits < 1.0 {
-                            self.notifications.push(("Not enough credits".to_string(), 3.0));
-                        } else {
-                            self.notifications.push(("Cargo hold full".to_string(), 3.0));
-                        }
-                        return;
+            let price = self.system.bodies[body_idx]
+                .market
+                .as_ref()
+                .and_then(|m| m.buy_price(resource));
+            if let Some(price) = price {
+                let max_by_credits = self.ship.credits / price;
+                let max_by_space = self.ship.cargo_space_remaining();
+                let amount = max_by_credits.min(max_by_space).floor();
+                if amount < 1.0 {
+                    if max_by_credits < 1.0 {
+                        self.notifications.push(("Not enough credits".to_string(), 3.0));
+                    } else {
+                        self.notifications.push(("Cargo hold full".to_string(), 3.0));
                     }
-                    if self.ship.add_cargo(resource, amount) {
-                        self.ship.credits -= price * amount;
-                        self.notifications
-                            .push((format!("Bought {amount:.0} kg {}", resource.name()), 3.0));
+                    return;
+                }
+                if self.ship.add_cargo(resource, amount) {
+                    self.ship.credits -= price * amount;
+                    if let Some(market) = &mut self.system.bodies[body_idx].market {
+                        market.player_bought(resource, amount);
                     }
+                    self.notifications
+                        .push((format!("Bought {amount:.0} kg {}", resource.name()), 3.0));
                 }
             }
         }
@@ -493,14 +543,19 @@ impl Game {
             return;
         }
         if let Some(body_idx) = self.docked_at {
-            if let Some(market) = &self.system.bodies[body_idx].market {
-                if let Some(price) = market.sell_price(resource) {
-                    let total_value = price * amount;
-                    if self.ship.remove_cargo(resource, amount) {
-                        self.ship.credits += total_value;
-                        self.notifications
-                            .push((format!("Sold {amount:.0} kg for {total_value:.0} cr"), 3.0));
+            let price = self.system.bodies[body_idx]
+                .market
+                .as_ref()
+                .and_then(|m| m.sell_price(resource));
+            if let Some(price) = price {
+                let total_value = price * amount;
+                if self.ship.remove_cargo(resource, amount) {
+                    self.ship.credits += total_value;
+                    if let Some(market) = &mut self.system.bodies[body_idx].market {
+                        market.player_sold(resource, amount);
                     }
+                    self.notifications
+                        .push((format!("Sold {amount:.0} kg for {total_value:.0} cr"), 3.0));
                 }
             }
         }
@@ -1405,6 +1460,36 @@ mod tests {
         assert_eq!(game.highlighted_body, Some(2));
         // Should have computed trajectory waypoints
         assert!(!game.highlight_trajectory.is_empty());
+    }
+
+    #[test]
+    fn test_price_trend_no_snapshot() {
+        let game = Game::new_tutorial();
+        // No prices recorded yet
+        assert!(game.price_trend(1, Resource::Water).is_none());
+    }
+
+    #[test]
+    fn test_price_trend_after_snapshot() {
+        let mut game = Game::new_tutorial();
+        let docked = game.docked_at.unwrap();
+        game.snapshot_prices(docked);
+        // Trend should be zero right after snapshot
+        let trend = game.price_trend(docked, Resource::Water);
+        assert!(trend.is_some());
+        assert!(trend.unwrap().abs() < 0.01);
+    }
+
+    #[test]
+    fn test_market_ticks_during_update() {
+        let mut game = Game::new_tutorial();
+        let docked = game.docked_at.unwrap();
+        let before = game.system.bodies[docked].market.as_ref().unwrap().entries[0].supply;
+        game.paused = false;
+        game.time_warp = 100_000.0;
+        game.update(1.0);
+        let after = game.system.bodies[docked].market.as_ref().unwrap().entries[0].supply;
+        assert!((after - before).abs() > 0.01);
     }
 
     #[test]

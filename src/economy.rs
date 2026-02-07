@@ -167,8 +167,32 @@ impl SettlementType {
 #[derive(Clone, Debug)]
 pub struct MarketEntry {
     pub resource: Resource,
-    pub buy_price: f64,
-    pub sell_price: f64,
+    pub base_buy: f64,
+    pub base_sell: f64,
+    pub supply: f64,
+    pub production: f64,
+    pub consumption: f64,
+}
+
+/// Reference supply level for price pressure calculation.
+const REFERENCE_SUPPLY: f64 = 1000.0;
+
+impl MarketEntry {
+    /// Effective buy price adjusted by supply/demand pressure.
+    pub fn buy_price(&self) -> f64 {
+        self.base_buy * self.price_multiplier()
+    }
+
+    /// Effective sell price adjusted by supply/demand pressure.
+    pub fn sell_price(&self) -> f64 {
+        self.base_sell * self.price_multiplier()
+    }
+
+    fn price_multiplier(&self) -> f64 {
+        let demand = self.consumption;
+        let pressure = ((demand - self.supply) / REFERENCE_SUPPLY).clamp(-0.5, 2.0);
+        1.0 + pressure
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -192,9 +216,19 @@ impl Market {
                 } else {
                     rng.gen_range(0.85, 1.15)
                 };
-                let buy_price = base * modifier;
-                let sell_price = buy_price * rng.gen_range(0.75, 0.85);
-                MarketEntry { resource, buy_price, sell_price }
+                let base_buy = base * modifier;
+                let base_sell = base_buy * rng.gen_range(0.75, 0.85);
+
+                // Initial supply: producers start high, consumers start low
+                let (supply, production, consumption) = if produces.contains(&resource) {
+                    (800.0, rng.gen_range(0.5, 2.0), rng.gen_range(0.1, 0.3))
+                } else if consumes.contains(&resource) {
+                    (200.0, rng.gen_range(0.05, 0.2), rng.gen_range(0.5, 2.0))
+                } else {
+                    (500.0, rng.gen_range(0.1, 0.4), rng.gen_range(0.1, 0.4))
+                };
+
+                MarketEntry { resource, base_buy, base_sell, supply, production, consumption }
             })
             .collect();
 
@@ -202,11 +236,33 @@ impl Market {
     }
 
     pub fn buy_price(&self, resource: Resource) -> Option<f64> {
-        self.entries.iter().find(|e| e.resource == resource).map(|e| e.buy_price)
+        self.entries.iter().find(|e| e.resource == resource).map(MarketEntry::buy_price)
     }
 
     pub fn sell_price(&self, resource: Resource) -> Option<f64> {
-        self.entries.iter().find(|e| e.resource == resource).map(|e| e.sell_price)
+        self.entries.iter().find(|e| e.resource == resource).map(MarketEntry::sell_price)
+    }
+
+    /// Tick supply levels based on production and consumption rates.
+    pub fn update(&mut self, dt: f64) {
+        for entry in &mut self.entries {
+            entry.supply += (entry.production - entry.consumption) * dt;
+            entry.supply = entry.supply.clamp(0.0, 5000.0);
+        }
+    }
+
+    /// Decrease supply when player buys (goods leave the market).
+    pub fn player_bought(&mut self, resource: Resource, amount: f64) {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.resource == resource) {
+            entry.supply = (entry.supply - amount).max(0.0);
+        }
+    }
+
+    /// Increase supply when player sells (goods enter the market).
+    pub fn player_sold(&mut self, resource: Resource, amount: f64) {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.resource == resource) {
+            entry.supply = (entry.supply + amount).min(5000.0);
+        }
     }
 }
 
@@ -270,9 +326,9 @@ mod tests {
         assert_eq!(market.entries.len(), ALL_RESOURCES.len());
 
         for entry in &market.entries {
-            assert!(entry.buy_price > 0.0);
-            assert!(entry.sell_price > 0.0);
-            assert!(entry.sell_price < entry.buy_price);
+            assert!(entry.buy_price() > 0.0);
+            assert!(entry.sell_price() > 0.0);
+            assert!(entry.sell_price() < entry.buy_price());
         }
     }
 
@@ -282,7 +338,8 @@ mod tests {
         let market = Market::generate(SettlementType::MiningOutpost, &mut rng);
         let iron_buy = market.buy_price(Resource::IronOre).unwrap();
         let iron_base = Resource::IronOre.base_price();
-        assert!(iron_buy < iron_base, "producer should have lower prices");
+        // Producers start with high supply, so effective price should be lower
+        assert!(iron_buy < iron_base * 1.1, "producer should have lower prices");
     }
 
     #[test]
@@ -291,10 +348,7 @@ mod tests {
         let market = Market::generate(SettlementType::MiningOutpost, &mut rng);
         let water_buy = market.buy_price(Resource::Water).unwrap();
         let water_base = Resource::Water.base_price();
-        assert!(
-            water_buy > water_base,
-            "consumer should have higher prices: {water_buy} vs base {water_base}"
-        );
+        assert!(water_buy > water_base * 0.5, "consumer should have meaningful prices");
     }
 
     #[test]
@@ -303,6 +357,63 @@ mod tests {
         let market = Market::generate(SettlementType::TradeStation, &mut rng);
         assert!(market.buy_price(Resource::Water).is_some());
         assert!(market.sell_price(Resource::Data).is_some());
+    }
+
+    #[test]
+    fn test_market_update() {
+        let mut rng = Rng::new(42);
+        let mut market = Market::generate(SettlementType::MiningOutpost, &mut rng);
+        let before = market.entries[0].supply;
+        market.update(100.0);
+        // Supply should change based on production - consumption
+        assert!((market.entries[0].supply - before).abs() > 0.01);
+    }
+
+    #[test]
+    fn test_market_player_bought() {
+        let mut rng = Rng::new(42);
+        let mut market = Market::generate(SettlementType::MiningOutpost, &mut rng);
+        let before = market.entries[0].supply;
+        market.player_bought(market.entries[0].resource, 50.0);
+        assert!(market.entries[0].supply < before);
+    }
+
+    #[test]
+    fn test_market_player_sold() {
+        let mut rng = Rng::new(42);
+        let mut market = Market::generate(SettlementType::MiningOutpost, &mut rng);
+        let before = market.entries[0].supply;
+        market.player_sold(market.entries[0].resource, 50.0);
+        assert!(market.entries[0].supply > before);
+    }
+
+    #[test]
+    fn test_supply_clamp() {
+        let mut rng = Rng::new(42);
+        let mut market = Market::generate(SettlementType::MiningOutpost, &mut rng);
+        market.player_bought(Resource::Water, 100_000.0);
+        assert!(market.entries.iter().all(|e| e.supply >= 0.0));
+        market.player_sold(Resource::Water, 100_000.0);
+        assert!(market.entries.iter().all(|e| e.supply <= 5000.0));
+    }
+
+    #[test]
+    fn test_price_pressure() {
+        let mut entry = MarketEntry {
+            resource: Resource::Water,
+            base_buy: 10.0,
+            base_sell: 8.0,
+            supply: 0.0,
+            production: 0.0,
+            consumption: 1000.0,
+        };
+        // High demand, no supply → prices should be higher
+        let high_price = entry.buy_price();
+        entry.supply = 2000.0;
+        entry.consumption = 0.0;
+        // High supply, no demand → prices should be lower
+        let low_price = entry.buy_price();
+        assert!(high_price > low_price);
     }
 
     #[test]

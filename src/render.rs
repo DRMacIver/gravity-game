@@ -1050,13 +1050,23 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
             });
 
             draw_text(short_name, px + 8.0, y + 18.0, 17.0, name_color);
-            draw_text(&format!("{:.1}", entry.buy_price), px + 135.0, y + 18.0, 17.0, TEXT);
-            draw_text(&format!("{:.1}", entry.sell_price), px + 185.0, y + 18.0, 17.0, TEXT);
+            // Buy price with trend indicator
+            let trend = game.price_trend(body_idx, entry.resource);
+            let trend_str = trend.map_or(String::new(), |t| {
+                if t > 0.1 { "^".to_string() } else if t < -0.1 { "v".to_string() } else { String::new() }
+            });
+            let trend_color = if trend_str == "^" { DANGER } else { BRIGHT };
+            draw_text(&format!("{:.1}{trend_str}", entry.buy_price()), px + 135.0, y + 18.0, 17.0, TEXT);
+            if !trend_str.is_empty() {
+                let x_off = format!("{:.1}", entry.buy_price()).len() as f32 * 9.0;
+                draw_text(&trend_str, px + 135.0 + x_off, y + 18.0, 17.0, trend_color);
+            }
+            draw_text(&format!("{:.1}", entry.sell_price()), px + 185.0, y + 18.0, 17.0, TEXT);
 
             // Profit column: best sell price elsewhere minus buy price here
             let profit_text = best_sell_elsewhere(entry.resource, body_idx, &game.system)
                 .map_or_else(String::new, |(_, best_sell)| {
-                    let margin = best_sell - entry.buy_price;
+                    let margin = best_sell - entry.buy_price();
                     format!("{margin:+.0}")
                 });
             let profit_color = if profit_text.starts_with('+') {
