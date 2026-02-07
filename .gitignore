@@ -12,6 +12,7 @@ Cargo.lock
 # Build/test artifacts
 lcov.info
 screenshot.png
+.claude-reliability/
 
 # claude-reliability managed
 .claude/bin/
