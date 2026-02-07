@@ -31,14 +31,16 @@ pub fn compute_transfers(
     let r1 = from_pos.length().max(1.0);
     let r2 = to_pos.length().max(1.0);
 
-    // Use semi-major axes for the Hohmann estimate so it matches rendered orbits
-    let a1 = system.approx_star_distance(from_idx).max(r1);
+    // Use the destination's semi-major axis as the target radius so the
+    // trajectory lands exactly on the rendered orbit.  The departure uses the
+    // ship's actual distance from the star.
     let a2 = system.approx_star_distance(to_idx).max(r2);
 
-    let a_transfer = (a1 + a2) / 2.0;
+    let a_transfer = (r1 + a2) / 2.0;
     let hohmann_time = PI * (a_transfer.powi(3) / (G * system.star_mass)).sqrt();
 
-    // Hohmann delta-v (two impulses) using semi-major axes
+    // Hohmann delta-v (two impulses)
+    let a1 = system.approx_star_distance(from_idx).max(r1);
     let v1 = orbital_speed(system.star_mass, r1, a1);
     let v_transfer_depart = orbital_speed(system.star_mass, r1, a_transfer);
     let dv1 = (v_transfer_depart - v1).abs();
@@ -62,11 +64,13 @@ pub fn compute_transfers(
 
     let offset = (7 - num_options.min(7)) / 2;
 
-    // Compute the orbital velocity at departure for the prograde direction
+    // Simulate the Hohmann trajectory once — all options share this shape.
+    // The Hohmann transfer is the unique ellipse tangent to both orbits.
     let orbital_vel = departure_velocity(system, from_idx, current_time);
-
     let prograde = prograde_direction(from_pos, orbital_vel);
-    let orbital_speed_val = orbital_vel.length();
+    let departure_vel = orbital_vel + prograde * (v_transfer_depart - orbital_vel.length());
+    let hohmann_waypoints =
+        simulate_transfer(system.star_mass, from_pos, departure_vel, hohmann_time);
 
     (0..num_options.min(7))
         .map(|i| {
@@ -76,23 +80,13 @@ pub fn compute_transfers(
             let fuel_required = ship.fuel_for_delta_v(delta_v).unwrap_or(f64::INFINITY);
             let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
 
-            // Derive transfer semi-major axis from this option's travel time:
-            // T = π √(a³/GM) → a = (T/π)^(2/3) × (GM)^(1/3)
-            let t_ratio = travel_time / PI;
-            let a_option = (t_ratio * t_ratio * G * system.star_mass).cbrt();
-            // Departure speed from vis-viva for this transfer orbit
-            let v_depart = orbital_speed(system.star_mass, r1, a_option);
-            let departure_vel = orbital_vel + prograde * (v_depart - orbital_speed_val);
-            let waypoints =
-                simulate_transfer(system.star_mass, from_pos, departure_vel, travel_time);
-
             TransferOption {
                 label: labels[idx].to_string(),
                 delta_v,
                 travel_time,
                 fuel_required,
                 affordable,
-                waypoints,
+                waypoints: hohmann_waypoints.clone(),
             }
         })
         .collect()
@@ -165,7 +159,7 @@ fn simulate_transfer(
     departure_vel: DVec2,
     travel_time: f64,
 ) -> Vec<DVec2> {
-    let steps = 60;
+    let steps = 200;
     let dt = travel_time / f64::from(steps);
     let mut pos = departure_pos;
     let mut vel = departure_vel;
@@ -307,7 +301,7 @@ mod tests {
         let (pos, vel) = hohmann_departure(AU, 2.0 * AU);
         let travel_time = 1e7;
         let waypoints = simulate_transfer(1.989e30, pos, vel, travel_time);
-        assert_eq!(waypoints.len(), 61);
+        assert_eq!(waypoints.len(), 201);
     }
 
     #[test]
@@ -477,7 +471,7 @@ mod tests {
     }
 
     #[test]
-    fn test_transfer_options_have_different_trajectories() {
+    fn test_transfer_options_share_waypoints() {
         let system = SolarSystem::generate_tutorial();
         let mut ship = Ship::new_starter();
         ship.exhaust_velocity = 500_000.0;
@@ -486,10 +480,10 @@ mod tests {
         ship.nav_level = 3;
         let options = compute_transfers(&system, &ship, 1, 2, 0.0);
         assert!(options.len() >= 2);
-        // Last waypoints should differ between slow and fast options
-        let slow_end = options.first().unwrap().waypoints.last().unwrap();
-        let fast_end = options.last().unwrap().waypoints.last().unwrap();
-        let dist = slow_end.distance(*fast_end);
-        assert!(dist > 1e6, "different options should produce different endpoints");
+        // All options share the same Hohmann trajectory
+        let first = &options[0].waypoints;
+        for opt in &options[1..] {
+            assert_eq!(opt.waypoints.len(), first.len());
+        }
     }
 }
