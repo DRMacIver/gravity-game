@@ -109,8 +109,12 @@ impl TutorialState {
             }
             TutorialStep::ShowOptions => !game.suggested_transfers.is_empty(),
             TutorialStep::LaunchTransfer => matches!(game.state, GameState::InTransit { .. }),
-            TutorialStep::TimeWarp => game.time_warp > 1.0,
-            TutorialStep::ArrivalAndTrading => game.ship.cargo_mass() > 0.0,
+            TutorialStep::TimeWarp => {
+                game.time_warp > 1.0 && matches!(game.state, GameState::Docked)
+            }
+            TutorialStep::ArrivalAndTrading => {
+                matches!(game.state, GameState::Docked) && game.ship.cargo_mass() > 0.0
+            }
             TutorialStep::CheckEvents => !game.active_missions.is_empty(),
             TutorialStep::Upgrades => self.step_timer > 3.0,
             TutorialStep::Complete => false,
@@ -427,6 +431,94 @@ mod tests {
         }
         assert!(hints_found > 0);
         assert!(hints_none > 0);
+    }
+
+    #[test]
+    fn test_time_warp_does_not_advance_while_in_transit() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::TimeWarp;
+        // In transit with time_warp > 1 should NOT advance
+        game.time_warp = 2.0;
+        game.state = GameState::InTransit {
+            from: 1,
+            to: 2,
+            transfer: TransferOption {
+                label: "test".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1000.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![],
+            },
+            elapsed: 0.0,
+        };
+        assert!(!tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_arrival_and_trading_requires_docked() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::ArrivalAndTrading;
+        // In transit with cargo should NOT advance
+        game.ship.add_cargo(Resource::Water, 50.0);
+        game.state = GameState::InTransit {
+            from: 1,
+            to: 2,
+            transfer: TransferOption {
+                label: "test".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1000.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![],
+            },
+            elapsed: 0.0,
+        };
+        assert!(!tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_tutorial_transit_flow_complete() {
+        let mut game = Game::new_tutorial();
+        let mut tut = TutorialState::new(game.camera.center);
+
+        // Advance to TimeWarp step
+        tut.step = TutorialStep::TimeWarp;
+
+        // Set up and launch a transfer
+        let inhabited = game.system.inhabited_indices();
+        let dest = *inhabited.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
+        game.select_destination(dest);
+        game.launch_transfer();
+        assert!(matches!(game.state, GameState::InTransit { .. }));
+
+        // Set time_warp > 1 — TimeWarp should NOT advance (still in transit)
+        game.time_warp = 4.0;
+        assert!(!tut.check_advance(&game));
+
+        // Simulate arrival
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let travel = transfer.travel_time;
+            game.update(travel / game.time_warp + 1.0);
+        }
+        assert!(matches!(game.state, GameState::Docked));
+
+        // Now TimeWarp should advance (docked + time_warp > 1)
+        game.time_warp = 4.0;
+        assert!(tut.check_advance(&game));
+
+        // Advance and check ArrivalAndTrading
+        tut.advance();
+        assert_eq!(tut.step, TutorialStep::ArrivalAndTrading);
+
+        // No cargo yet — should not advance
+        assert!(!tut.check_advance(&game));
+
+        // Buy cargo
+        game.buy_resource(Resource::Water);
+        assert!(tut.check_advance(&game));
     }
 
     #[test]

@@ -110,6 +110,99 @@ class UncoveredLine:
         stripped = self.content.strip()
         return bool(re.match(r'^unreachable!\s*\([^)]*\)\s*;?\s*$', stripped))
 
+    def is_hardware_input_branch(self) -> bool:
+        """
+        Check if this line is inside InputState::capture() polling real hardware.
+
+        The capture() method calls macroquad's is_key_pressed / is_key_down /
+        is_mouse_button_pressed / is_mouse_button_down / is_mouse_button_released
+        and inserts into HashSets.  Under xvfb with no real keyboard or mouse
+        events these branches are never taken.  The builder methods (with_key_pressed
+        etc.) are tested separately.
+        """
+        path_str = str(self.file)
+        if not path_str.endswith("/input_state.rs"):
+            return False
+        stripped = self.content.strip()
+        return stripped.endswith(".insert(key);") or stripped.endswith(".insert(btn);")
+
+    def is_defensive_guard(self) -> bool:
+        """
+        Check if this line is an unreachable defensive guard in render.rs.
+
+        Some early-return lines and break-on-overflow lines in render.rs
+        protect against impossible states (e.g. draw_transit_ui called when
+        not InTransit) or panel overflow (break when y > screen height).
+        These cannot be exercised without mocking screen dimensions or
+        triggering impossible state machine transitions during rendering.
+
+        Also includes draw_arrowhead's zero-length direction guard (never
+        triggered with real orbital data) and wrap_text's zero-width guard.
+        """
+        path_str = str(self.file)
+        if not path_str.endswith("/render.rs"):
+            return False
+        stripped = self.content.strip()
+        # Early returns from state-guard match arms (impossible during render)
+        if stripped in ("_ => return,", "TutorialPhase::Playing => return,"):
+            return True
+        # Early return from let...else guard in panel functions that are only
+        # called after the same guard already passed in the caller
+        if stripped == "return;" and self._is_redundant_let_else_guard():
+            return True
+        # draw_arrowhead zero-length direction guard
+        if stripped == "return;" and self.line_number in self._arrowhead_guard_lines():
+            return True
+        # wrap_text zero max_chars guard
+        if stripped == "return vec![text.to_string()];" :
+            return True
+        # break on panel overflow (would need screen smaller than panel)
+        if stripped == "break;" and self._is_in_panel_overflow_context():
+            return True
+        return False
+
+    def _is_redundant_let_else_guard(self) -> bool:
+        """Check if this return is in a let...else that duplicates a caller's guard."""
+        try:
+            with self.file.open() as f:
+                lines = f.readlines()
+                if self.line_number >= 2:
+                    prev = lines[self.line_number - 2].strip()
+                    # Pattern: "let Some(...) = game.docked_at else {"
+                    if "docked_at" in prev and "else" in prev:
+                        return True
+        except (OSError, IOError):
+            pass
+        return False
+
+    def _arrowhead_guard_lines(self) -> set[int]:
+        """Line numbers of the draw_arrowhead early return (len < 0.001)."""
+        # Read the file to find the exact line
+        try:
+            with self.file.open() as f:
+                for i, line in enumerate(f, 1):
+                    if "fn draw_arrowhead" in line:
+                        # The return is 3 lines after fn signature
+                        return {i + 3}
+        except (OSError, IOError):
+            pass
+        return set()
+
+    def _is_in_panel_overflow_context(self) -> bool:
+        """Check if a 'break;' is inside a panel drawing loop's overflow guard."""
+        # These breaks are in draw_market_panel, draw_events_panel,
+        # draw_upgrades_panel, draw_missions_panel — triggered when y > sh - 40
+        try:
+            with self.file.open() as f:
+                lines = f.readlines()
+                if self.line_number <= len(lines):
+                    # Check the line above for "y > sh" overflow pattern
+                    prev = lines[self.line_number - 2].strip() if self.line_number >= 2 else ""
+                    return "sh -" in prev or "panel_h -" in prev
+        except (OSError, IOError):
+            pass
+        return False
+
 
 def run_command(cmd: list[str], description: str) -> None:
     """Run a command, printing its description and failing on error."""
@@ -193,14 +286,10 @@ def parse_lcov(lcov_path: Path) -> list[UncoveredLine]:
                 filepath = Path(line[3:])
                 # Skip files that are not subject to strict 100% coverage:
                 # - Binary entry points (test drivers, not library code)
-                # - GUI-only modules (render.rs, input_state.rs) — covered by
-                #   the screenshot integration test for regression detection,
-                #   but not enforced at 100%.
+                # - lib.rs (contains run_app loop that cannot be tested)
                 skip = (
                     "/src/bin/" in str(filepath)
                     or "/src/main.rs" in str(filepath)
-                    or str(filepath).endswith("/render.rs")
-                    or str(filepath).endswith("/input_state.rs")
                     or str(filepath).endswith("/lib.rs")
                 )
                 current_file = None if skip else filepath
@@ -257,6 +346,8 @@ def main() -> int:
     structural_only: list[UncoveredLine] = []
     assertion_messages: list[UncoveredLine] = []
     todo_placeholders: list[UncoveredLine] = []
+    hardware_input: list[UncoveredLine] = []
+    defensive_guards: list[UncoveredLine] = []
     actual_code: list[UncoveredLine] = []
 
     for line in uncovered:
@@ -266,6 +357,10 @@ def main() -> int:
             assertion_messages.append(line)
         elif line.is_todo_placeholder() or line.is_unreachable_placeholder():
             todo_placeholders.append(line)
+        elif line.is_hardware_input_branch():
+            hardware_input.append(line)
+        elif line.is_defensive_guard():
+            defensive_guards.append(line)
         else:
             actual_code.append(line)
 
@@ -277,6 +372,8 @@ def main() -> int:
     print(f"Uncovered closing braces (allowed): {len(structural_only)}")
     print(f"Uncovered assertion messages (allowed): {len(assertion_messages)}")
     print(f"Uncovered todo!/unreachable! (allowed): {len(todo_placeholders)}")
+    print(f"Uncovered hardware input branches (allowed): {len(hardware_input)}")
+    print(f"Uncovered defensive guards (allowed): {len(defensive_guards)}")
     print(f"Uncovered code lines: {len(actual_code)}")
     print()
 

@@ -3,7 +3,6 @@ use macroquad::prelude::*;
 use crate::game::{Game, GameState, UiPanel};
 use crate::input_state::InputState;
 use crate::orbit::AU;
-use crate::save;
 use crate::ship::{UpgradeType, ALL_UPGRADES};
 use crate::tutorial::{intro_page_text, TutorialPhase, TutorialState};
 use crate::world::BodyType;
@@ -27,10 +26,15 @@ const LINE_H: f32 = 26.0;
 const MENU_BTN_W: f32 = 260.0;
 const MENU_BTN_H: f32 = 44.0;
 
-enum MenuChoice {
+/// Result of a main menu frame.
+pub enum MenuChoice {
+    /// Start a new game.
     NewGame,
+    /// Continue from save.
     Continue,
+    /// Start tutorial.
     Tutorial,
+    /// No selection this frame.
     None,
 }
 
@@ -42,83 +46,9 @@ pub enum FrameResult {
     SaveAndMenu,
 }
 
-pub async fn run_app() {
-    env_logger::init();
-    let save_path = save::default_save_path();
-    let mut screen = AppScreen::MainMenu;
-
-    loop {
-        match screen {
-            AppScreen::MainMenu => {
-                let input = InputState::capture();
-                clear_background(BG);
-                let has_save = save::save_exists(&save_path);
-                let choice = draw_main_menu(has_save, &input);
-                match choice {
-                    MenuChoice::NewGame => {
-                        let seed = macroquad::miniquad::date::now() as u64;
-                        screen = AppScreen::Playing(Game::new(seed));
-                    }
-                    MenuChoice::Continue => {
-                        if has_save {
-                            match save::load_game(&save_path) {
-                                Ok(game) => screen = AppScreen::Playing(game),
-                                Err(e) => {
-                                    draw_text(
-                                        &format!("Load failed: {e}"),
-                                        screen_width() / 2.0 - 100.0,
-                                        screen_height() / 2.0 + 140.0,
-                                        FONT_SIZE,
-                                        DANGER,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    MenuChoice::Tutorial => {
-                        let game = Game::new_tutorial();
-                        let tut = TutorialState::new(game.camera.center);
-                        screen = AppScreen::Tutorial(game, tut);
-                    }
-                    MenuChoice::None => {}
-                }
-                next_frame().await;
-            }
-            AppScreen::Playing(ref mut game) => {
-                let input = InputState::capture();
-                let result = run_game_frame(game, &input);
-                // Manual save: Ctrl+S or F5
-                let ctrl = input.is_key_down(KeyCode::LeftControl)
-                    || input.is_key_down(KeyCode::RightControl);
-                if (ctrl && input.is_key_pressed(KeyCode::S)) || input.is_key_pressed(KeyCode::F5) {
-                    let _ = save::save_game(game, &save_path);
-                    game.notifications.push(("Game saved".to_string(), 3.0));
-                }
-                match result {
-                    FrameResult::SaveAndMenu => {
-                        if let AppScreen::Playing(ref mut g) = screen {
-                            let _ = save::save_game(g, &save_path);
-                        }
-                        screen = AppScreen::MainMenu;
-                    }
-                    FrameResult::Continue => {}
-                }
-                next_frame().await;
-            }
-            AppScreen::Tutorial(ref mut game, ref mut tut) => {
-                let input = InputState::capture();
-                let exit = run_tutorial_frame(game, tut, &input);
-                if exit {
-                    screen = AppScreen::MainMenu;
-                }
-                next_frame().await;
-            }
-        }
-    }
-}
-
+/// Draw the main menu screen and return the user's choice.
 #[allow(clippy::useless_let_if_seq)]
-fn draw_main_menu(has_save: bool, input: &InputState) -> MenuChoice {
+pub fn draw_main_menu(has_save: bool, input: &InputState) -> MenuChoice {
     let sw = screen_width();
     let sh = screen_height();
     let cx = sw / 2.0;
@@ -153,7 +83,8 @@ fn draw_main_menu(has_save: bool, input: &InputState) -> MenuChoice {
     choice
 }
 
-fn menu_button(
+/// Draw a menu button and return whether it was clicked.
+pub fn menu_button(
     x: f32,
     y: f32,
     w: f32,
@@ -277,12 +208,6 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     draw_hud(game);
 
     FrameResult::Continue
-}
-
-enum AppScreen {
-    MainMenu,
-    Playing(Game),
-    Tutorial(Game, TutorialState),
 }
 
 fn draw_tutorial_overlay(tut: &TutorialState) {
@@ -486,7 +411,7 @@ fn handle_input(game: &mut Game, input: &InputState) {
     // Zoom with scroll wheel
     let scroll = input.mouse_wheel_y();
     if scroll != 0.0 {
-        let factor = if scroll > 0.0 { 0.8 } else { 1.25 };
+        let factor = if scroll > 0.0 { 0.9 } else { 1.0 / 0.9 };
         game.camera.target_zoom *= factor;
         game.camera.target_zoom =
             game.camera.target_zoom.clamp(AU * 0.0001 / 600.0, AU * 100.0 / 600.0);
@@ -817,18 +742,60 @@ fn draw_orbit_ellipse(
         let rx1 = x1 * cos_w - y1 * sin_w;
         let ry1 = -(x1 * sin_w + y1 * cos_w);
 
-        draw_line(ecx + rx0, ecy + ry0, ecx + rx1, ecy + ry1, 1.0, color);
+        draw_line(ecx + rx0, ecy + ry0, ecx + rx1, ecy + ry1, 2.0, color);
+
+        // Draw direction arrow every 16 segments (4 arrows per orbit)
+        if i % 16 == 8 {
+            let dx = rx1 - rx0;
+            let dy = ry1 - ry0;
+            let mid_x = (rx0 + rx1).mul_add(0.5, ecx);
+            let mid_y = (ry0 + ry1).mul_add(0.5, ecy);
+            draw_arrowhead(mid_x, mid_y, dx, dy, 8.0, color);
+        }
     }
 }
 
 fn draw_trajectory(waypoints: &[glam::DVec2], game: &Game, color: Color) {
     let sw = screen_width();
     let sh = screen_height();
-    for pair in waypoints.windows(2) {
+    let count = waypoints.len();
+    for (idx, pair) in waypoints.windows(2).enumerate() {
         let (x0, y0) = game.camera.world_to_screen(pair[0], sw, sh);
         let (x1, y1) = game.camera.world_to_screen(pair[1], sw, sh);
-        draw_line(x0, y0, x1, y1, 1.5, color);
+        draw_line(x0, y0, x1, y1, 2.0, color);
+
+        // Draw direction arrows at ~25%, 50%, 75% of the path
+        if count > 3 {
+            let frac = (idx + 1) as f32 / count as f32;
+            if (frac - 0.25).abs() < 0.5 / count as f32
+                || (frac - 0.5).abs() < 0.5 / count as f32
+                || (frac - 0.75).abs() < 0.5 / count as f32
+            {
+                let dx = x1 - x0;
+                let dy = y1 - y0;
+                let mid_x = (x0 + x1) * 0.5;
+                let mid_y = (y0 + y1) * 0.5;
+                draw_arrowhead(mid_x, mid_y, dx, dy, 8.0, color);
+            }
+        }
     }
+}
+
+fn draw_arrowhead(x: f32, y: f32, dx: f32, dy: f32, size: f32, color: Color) {
+    let len = dx.hypot(dy);
+    if len < 0.001 {
+        return;
+    }
+    let (nx, ny) = (dx / len, dy / len);
+    let (px, py) = (-ny * size * 0.5, nx * size * 0.5);
+    let tip_x = nx.mul_add(size, x);
+    let tip_y = ny.mul_add(size, y);
+    draw_triangle(
+        Vec2::new(tip_x, tip_y),
+        Vec2::new(x + px, y + py),
+        Vec2::new(x - px, y - py),
+        color,
+    );
 }
 
 fn draw_ship(game: &Game) {

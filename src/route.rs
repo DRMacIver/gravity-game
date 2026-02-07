@@ -15,6 +15,7 @@ pub enum RouteMetric {
 }
 
 /// A single hop in a planned multi-hop route.
+#[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub struct RouteHop {
     pub body_idx: usize,
@@ -26,6 +27,7 @@ pub struct RouteHop {
 }
 
 /// A complete multi-hop route from source to destination.
+#[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub struct Route {
     pub hops: Vec<RouteHop>,

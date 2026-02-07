@@ -6,6 +6,7 @@ use crate::orbit::{orbital_speed, G};
 use crate::ship::{nav_options, Ship};
 use crate::world::SolarSystem;
 
+#[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub struct TransferOption {
     pub label: String,

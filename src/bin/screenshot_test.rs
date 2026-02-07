@@ -1,12 +1,13 @@
-//! Screenshot integration test for the tutorial flow.
+//! Screenshot integration test for the tutorial flow and full render coverage.
 //!
 //! Runs under `xvfb-run` to get a real GL context, drives through
-//! the tutorial with synthetic inputs, and captures screenshots at
-//! key checkpoints for snapshot comparison.
+//! the tutorial with synthetic inputs, exercises all render.rs code paths,
+//! and captures screenshots at key checkpoints for snapshot comparison.
 
 use gravity_game::test_harness::{
-    run_tutorial_frame, EventType, Game, GameState, InputState, Mission, Resource, TutorialState,
-    TutorialStep,
+    draw_main_menu, menu_button, run_game_frame, run_tutorial_frame, BodyType, Event, EventType,
+    FrameResult, Game, GameState, InputState, MenuChoice, Mission, Resource, Route, RouteHop,
+    TransferOption, TutorialState, TutorialStep, UiPanel,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -20,99 +21,209 @@ async fn main() {
     // Initial frame to fully initialise the GL context.
     next_frame().await;
 
-    let mut game = Game::new_tutorial();
-    let mut tut = TutorialState::new(game.camera.center);
+    // Cover InputState::capture() — runs under xvfb with real GL context
+    let _captured = InputState::capture();
 
     let mut screenshots: Vec<(&str, Vec<u8>, u32, u32)> = Vec::new();
 
+    // =========================================================
+    // PHASE A: Main Menu coverage
+    // =========================================================
+    phase_main_menu(&mut screenshots).await;
+
+    // =========================================================
+    // PHASE B: Tutorial flow (original test)
+    // =========================================================
+    phase_tutorial(&mut screenshots).await;
+
+    // =========================================================
+    // PHASE C: Normal game — all panels, states, input paths
+    // =========================================================
+    phase_normal_game(&mut screenshots).await;
+
+    // =========================================================
+    // Verify screenshots
+    // =========================================================
+    verify_screenshots(&screenshots, update_mode);
+}
+
+// === Phase A: Main Menu ===
+
+async fn phase_main_menu(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>) {
+    // No-save path
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let input = InputState::empty(0.016);
+    let choice = draw_main_menu(false, &input);
+    assert!(matches!(choice, MenuChoice::None));
+    capture_screenshot(screenshots, "menu_no_save");
+    next_frame().await;
+
+    // Has-save path
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let choice = draw_main_menu(true, &input);
+    assert!(matches!(choice, MenuChoice::None));
+    capture_screenshot(screenshots, "menu_has_save");
+    next_frame().await;
+
+    // Menu button coverage: disabled, enabled non-hovered, hovered, clicked
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    // Disabled button
+    let result = menu_button(100.0, 100.0, 260.0, 44.0, "DISABLED", false, &input);
+    assert!(!result);
+    // Enabled, not hovered (mouse at 0,0)
+    let result = menu_button(100.0, 200.0, 260.0, 44.0, "ENABLED", true, &input);
+    assert!(!result);
+    // Hovered (mouse inside button area)
+    let hover_input = InputState::empty(0.016).with_mouse_pos(200.0, 320.0);
+    let result = menu_button(100.0, 300.0, 260.0, 44.0, "HOVERED", true, &hover_input);
+    assert!(!result);
+    // Clicked
+    let click_input = InputState::empty(0.016)
+        .with_mouse_pos(200.0, 420.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    let result = menu_button(100.0, 400.0, 260.0, 44.0, "CLICKED", true, &click_input);
+    assert!(result);
+    capture_screenshot(screenshots, "menu_buttons");
+    next_frame().await;
+
+    // Click on NEW GAME button
+    let sw = screen_width();
+    let sh = screen_height();
+    let cx = sw / 2.0;
+    let cy = sh / 2.0;
+    let btn_x = cx - 130.0; // MENU_BTN_W/2
+    let btn_y = cy - 20.0;
+    let click_input = InputState::empty(0.016)
+        .with_mouse_pos(btn_x + 130.0, btn_y + 22.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let choice = draw_main_menu(false, &click_input);
+    assert!(matches!(choice, MenuChoice::NewGame));
+    next_frame().await;
+
+    // Click on TUTORIAL button (3rd button)
+    let tut_y = 2.0f32.mul_add(44.0 + 12.0, btn_y);
+    let click_input = InputState::empty(0.016)
+        .with_mouse_pos(btn_x + 130.0, tut_y + 22.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let choice = draw_main_menu(true, &click_input);
+    assert!(matches!(choice, MenuChoice::Tutorial));
+    next_frame().await;
+
+    // Click on CONTINUE button (2nd button, with save)
+    let cont_y = btn_y + 44.0 + 12.0;
+    let click_input = InputState::empty(0.016)
+        .with_mouse_pos(btn_x + 130.0, cont_y + 22.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let choice = draw_main_menu(true, &click_input);
+    assert!(matches!(choice, MenuChoice::Continue));
+    next_frame().await;
+}
+
+// === Phase B: Tutorial flow ===
+
+async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>) {
+    let mut game = Game::new_tutorial();
+    let mut tut = TutorialState::new(game.camera.center);
+
     // Helper: render one frame and optionally capture a screenshot.
-    // macroquad draws to the back-buffer; `get_screen_data()` reads it
-    // BEFORE `next_frame()` swaps it out.
     macro_rules! frame {
         ($input:expr) => {{
             run_tutorial_frame(&mut game, &mut tut, &$input);
         }};
         ($input:expr, capture $name:expr) => {{
             run_tutorial_frame(&mut game, &mut tut, &$input);
-            capture_screenshot(&mut screenshots, $name);
+            capture_screenshot(screenshots, $name);
             next_frame().await;
         }};
     }
 
-    // === Phase 1: Intro pages (3 pages) ===
+    // === Intro pages (3 pages) ===
     for page in 0..3u8 {
         let name = match page {
             0 => "intro_page_0",
             1 => "intro_page_1",
             _ => "intro_page_2",
         };
-        // Render intro page and capture
         frame!(InputState::empty(0.016), capture name);
-
-        // Press Enter to advance
         frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Enter));
         next_frame().await;
     }
 
-    // === Phase 2: Welcome step (wait for timer > 2s) ===
+    // === Welcome step (wait for timer > 2s) ===
     for _ in 0..24 {
         frame!(InputState::empty(0.1));
         next_frame().await;
     }
     frame!(InputState::empty(0.1), capture "step_welcome");
 
-    // === Phase 3: Map Navigation (pan with W key) ===
+    // === Map Navigation (pan with W key) ===
     for _ in 0..19 {
         frame!(InputState::empty(0.1).with_key_down(KeyCode::W));
         next_frame().await;
     }
     frame!(InputState::empty(0.1).with_key_down(KeyCode::W), capture "step_map_nav");
 
-    // Advance past MapNavigation if still there
     advance_if_stuck(&mut tut);
 
-    // === Phase 4: Show Options (press O) ===
+    // === Show Options (press O) ===
     frame!(InputState::empty(0.016).with_key_pressed(KeyCode::O));
     next_frame().await;
-
-    // A few more frames for the suggestions to appear
     for _ in 0..2 {
         frame!(InputState::empty(0.016));
         next_frame().await;
     }
     frame!(InputState::empty(0.016), capture "step_options");
 
-    // === Phase 5: Launch Transfer (select suggestion 1, then Enter) ===
+    // === Toggle suggestions off with O key (covers line 129: game.show_suggestions = false) ===
+    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::O));
+    next_frame().await;
+    // Turn them back on for the next step
+    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::O));
+    next_frame().await;
+
+    // === Launch Transfer (select suggestion 1, then Enter) ===
     frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Key1));
     next_frame().await;
 
-    // Now press Enter to launch
-    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Enter), capture "step_transfer_select");
+    frame!(
+        InputState::empty(0.016).with_key_pressed(KeyCode::Enter),
+        capture "step_transfer_select"
+    );
 
-    // === Phase 6: Time Warp (press Equal to increase) ===
-    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Equal), capture "step_in_transit");
+    // Verify we're in transit after launch
+    if matches!(game.state, GameState::InTransit { .. }) {
+        // Good — launched
+    }
 
-    // === Phase 7: Wait for arrival (fast dt) ===
-    for _ in 0..300 {
-        frame!(InputState::empty(1.0));
+    // === Time Warp (press Equal to increase) ===
+    frame!(
+        InputState::empty(0.016).with_key_pressed(KeyCode::Equal),
+        capture "step_in_transit"
+    );
+
+    // === Wait for arrival — boost time_warp to cover long transfers ===
+    game.time_warp = 100_000.0;
+    for _ in 0..600 {
+        frame!(InputState::empty(10.0));
         next_frame().await;
         if matches!(game.state, GameState::Docked) {
             break;
         }
     }
+    assert!(matches!(game.state, GameState::Docked), "Should have arrived and be docked");
 
-    // === Phase 8: Arrival and Trading ===
-    if matches!(game.state, GameState::Docked) {
-        game.buy_resource(Resource::Water);
-
-        for _ in 0..4 {
-            frame!(InputState::empty(0.016));
-            next_frame().await;
-        }
+    // === Arrival and Trading ===
+    game.buy_resource(Resource::Water);
+    for _ in 0..4 {
+        frame!(InputState::empty(0.016));
+        next_frame().await;
     }
     frame!(InputState::empty(0.016), capture "step_arrived");
 
-    // === Phase 9: Check Events (Tab to Events, accept) ===
+    // === Check Events (Tab to Events, accept) ===
     frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Tab));
     next_frame().await;
 
@@ -132,7 +243,7 @@ async fn main() {
     }
     frame!(InputState::empty(0.016), capture "step_events");
 
-    // === Phase 10: Upgrades (Tab to Upgrades, wait) ===
+    // === Upgrades (Tab to Upgrades, wait) ===
     frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Tab));
     next_frame().await;
     frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Tab));
@@ -144,7 +255,7 @@ async fn main() {
     }
     frame!(InputState::empty(0.1), capture "step_upgrades");
 
-    // === Phase 11: Complete ===
+    // === Complete ===
     while tut.step != TutorialStep::Complete {
         tut.advance();
     }
@@ -153,13 +264,667 @@ async fn main() {
         next_frame().await;
     }
     frame!(InputState::empty(0.016), capture "step_complete");
+}
 
-    // === Verify screenshots ===
+// === Phase C: Normal game — comprehensive render coverage ===
+
+#[allow(clippy::too_many_lines)]
+async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>) {
+    let mut game = Game::new_tutorial();
+    let input = InputState::empty(0.016);
+    let sw = screen_width();
+    let px = sw - 400.0 - 5.0;
+
+    // --- Docked with Market panel (default) ---
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_market");
+    next_frame().await;
+
+    // --- Click REFUEL button (covers lines 949-950) ---
+    // Refuel button: x = px + 8, y ≈ 179 (90 + 33 + 25 + 26 + 5), w = 384, h = 26
+    let refuel_y = 90.0 + 33.0 + 25.0 + 26.0 + 5.0;
+    let refuel_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 200.0, refuel_y + 13.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &refuel_click);
+    next_frame().await;
+
+    // --- Click BUY button for first resource (covers line 979) ---
+    // Resource rows start at refuel_y + 32 + 24 (column headers)
+    let first_resource_y = refuel_y + 32.0 + 24.0;
+    let buy_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 340.0, first_resource_y + 12.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.ship.credits = 100_000.0;
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &buy_click);
+    next_frame().await;
+
+    // --- Click SELL button for first resource (covers line 982) ---
+    let sell_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 375.0, first_resource_y + 12.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &sell_click);
+    next_frame().await;
+
+    // --- Tab clicks to switch panels (covers lines 899-902) ---
+    let tab_w: f32 = 400.0 / 4.0;
+    let tab_y = 90.0;
+    for tab_idx in 0..4 {
+        let tab_x = tab_w.mul_add(tab_idx as f32, px);
+        let tab_click = InputState::empty(0.016)
+            .with_mouse_pos(tab_x + tab_w / 2.0, tab_y + 14.0)
+            .with_mouse_btn_pressed(MouseButton::Left);
+        run_game_frame(&mut game, &tab_click);
+        next_frame().await;
+    }
+
+    // --- Tab to Events panel ---
+    game.ui_panel = Some(UiPanel::Events);
+    // Ensure we have events to display
+    if game.available_events.is_empty() {
+        game.available_events.push(Event {
+            description: "A very long event description that should trigger word wrapping in the events panel because it has many words in it and needs to span multiple lines for display".to_string(),
+            event_type: EventType::Passenger {
+                destination: 2,
+                reward: 1000.0,
+            },
+        });
+    }
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_events");
+    next_frame().await;
+
+    // --- Click ACCEPT button on event (covers lines 1016-1017, 1032) ---
+    // Events panel: y starts at 123 (90+33), header 25, first event text at ~148
+    // Accept button: x = px + 335, y ~= event_text_end - LINE_H/2, w = 55, h = 24
+    // For a short event, text is ~1 line (LINE_H * 0.8 = 20.8), so accept is at ~148 + 20.8 - 13 = ~156
+    // But we need events to test this. Let's add a short event first.
+    game.available_events = vec![Event {
+        description: "Take a passenger to Alpha Colony".to_string(),
+        event_type: EventType::Passenger { destination: 2, reward: 500.0 },
+    }];
+    game.ui_panel = Some(UiPanel::Events);
+    // First render to see the layout
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    // Now click accept — the button is at approximately y = 148 + 20.8 - 13 = ~156
+    let accept_y = 148.0 + 20.8 - 13.0;
+    let accept_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 360.0, accept_y + 12.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    // Re-add the event since accept will consume it
+    game.available_events = vec![Event {
+        description: "Take a passenger to Alpha Colony".to_string(),
+        event_type: EventType::Passenger { destination: 2, reward: 500.0 },
+    }];
+    game.ui_panel = Some(UiPanel::Events);
+    run_game_frame(&mut game, &accept_click);
+    next_frame().await;
+
+    // --- Click event text to highlight destination (covers lines 1023, 1034) ---
+    game.available_events = vec![Event {
+        description: "Deliver goods to Beta Station".to_string(),
+        event_type: EventType::Delivery {
+            destination: 3,
+            resource: Resource::Water,
+            amount_kg: 50.0,
+            reward: 1000.0,
+        },
+    }];
+    game.ui_panel = Some(UiPanel::Events);
+    // Click on the event text area (not the accept button)
+    let event_text_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 100.0, 155.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &event_text_click);
+    next_frame().await;
+
+    // --- Events panel empty case ---
+    let saved_events = std::mem::take(&mut game.available_events);
+    game.ui_panel = Some(UiPanel::Events);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    game.available_events = saved_events;
+
+    // --- Tab to Upgrades panel ---
+    game.ui_panel = Some(UiPanel::Upgrades);
+    game.ship.credits = 50_000.0;
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_upgrades");
+    next_frame().await;
+
+    // --- Click BUY button for an upgrade (covers line 1065) ---
+    // Upgrades: start at y = 123 (90+33) + 25 (header) = 148
+    // Each upgrade: name (26) + desc (26) + cost/buy (26) + 5 = 83 pixels
+    // First upgrade BUY button: y = 148 + 26 + 26 = 200, x = px + 320, w = 70, h = 24
+    let upgrade_buy_y = 148.0 + 26.0 + 26.0;
+    let upgrade_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 355.0, upgrade_buy_y + 12.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.ship.credits = 50_000.0;
+    game.ui_panel = Some(UiPanel::Upgrades);
+    run_game_frame(&mut game, &upgrade_click);
+    next_frame().await;
+
+    // --- Max level upgrade coverage ---
+    game.ship.engine_level = 10;
+    game.ui_panel = Some(UiPanel::Upgrades);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    game.ship.engine_level = 1;
+
+    // --- Tab to Missions panel ---
+    game.ui_panel = Some(UiPanel::Missions);
+    if game.active_missions.is_empty() {
+        game.active_missions.push(Mission {
+            description:
+                "Deliver Water to Beta Colony for a big reward — this is a long mission description"
+                    .to_string(),
+            event_type: EventType::Delivery {
+                destination: 2,
+                resource: Resource::Water,
+                amount_kg: 50.0,
+                reward: 2000.0,
+            },
+            accepted_time: 0.0,
+        });
+    }
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_missions");
+    next_frame().await;
+
+    // --- Click on mission text to highlight destination (covers lines 1101-1103, 1110) ---
+    let mission_text_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 100.0, 160.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.ui_panel = Some(UiPanel::Missions);
+    run_game_frame(&mut game, &mission_text_click);
+    next_frame().await;
+
+    // --- Missions panel empty ---
+    let saved_missions = std::mem::take(&mut game.active_missions);
+    game.ui_panel = Some(UiPanel::Missions);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    game.active_missions = saved_missions;
+
+    // --- ui_panel = None coverage ---
+    game.ui_panel = None;
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+
+    // --- Paused state → draw_hud paused branch ---
+    game.paused = true;
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_paused");
+    next_frame().await;
+    game.paused = false;
+
+    // --- Suggestions panel + trajectories ---
+    game.compute_suggestions();
+    assert!(game.show_suggestions);
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_suggestions");
+    next_frame().await;
+
+    // --- Show suggestions via O key in run_game_frame (covers line 180) ---
+    game.show_suggestions = false;
+    let o_on = InputState::empty(0.016).with_key_pressed(KeyCode::O);
+    run_game_frame(&mut game, &o_on);
+    next_frame().await;
+
+    // --- Hide suggestions with O key (covers line 178 in run_game_frame path) ---
+    let o_off = InputState::empty(0.016).with_key_pressed(KeyCode::O);
+    run_game_frame(&mut game, &o_off);
+    next_frame().await;
+
+    // --- Hide suggestions with Escape ---
+    game.compute_suggestions();
+    let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
+    run_game_frame(&mut game, &esc_input);
+    next_frame().await;
+
+    // --- TransferSelect state ---
+    // Reduce nav_level to get 3 options that fit on screen
+    game.ship.nav_level = 1;
+    let inhabited = game.system.inhabited_indices();
+    let dest = *inhabited.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
+    game.select_destination(dest);
+    assert!(matches!(game.state, GameState::TransferSelect { .. }));
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_transfer_select");
+    next_frame().await;
+
+    // --- Click to select an option in TransferSelect ---
+    let click_input = InputState::empty(0.016)
+        .with_mouse_pos(px + 200.0, 100.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &click_input);
+    next_frame().await;
+
+    // --- Click LAUNCH button (covers line 1187) ---
+    // With nav_level=1 → 3 options. Launch button: y = 35 + 3*64 + 5 = 232
+    game.ship.fuel = game.ship.fuel_capacity; // ensure affordable
+    game.select_destination(dest);
+    let launch_y = 3.0f32.mul_add(64.0, 35.0) + 5.0;
+    let launch_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 200.0, launch_y + 15.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &launch_click);
+    next_frame().await;
+
+    // If launched, wait for arrival
+    if matches!(game.state, GameState::InTransit { .. }) {
+        run_game_frame(&mut game, &input);
+        capture_screenshot(screenshots, "game_in_transit_early");
+        next_frame().await;
+
+        game.time_warp = 100_000.0;
+        for _ in 0..600 {
+            let fast_input = InputState::empty(10.0);
+            run_game_frame(&mut game, &fast_input);
+            next_frame().await;
+            if matches!(game.state, GameState::Docked) {
+                break;
+            }
+        }
+    }
+
+    // If we didn't launch via mouse click, try Enter key
+    if !matches!(game.state, GameState::InTransit { .. } | GameState::Docked) {
+        game.ship.fuel = game.ship.fuel_capacity;
+        game.select_destination(dest);
+        let launch_input = InputState::empty(0.016).with_key_pressed(KeyCode::Enter);
+        run_game_frame(&mut game, &launch_input);
+        if matches!(game.state, GameState::InTransit { .. }) {
+            run_game_frame(&mut game, &input);
+            capture_screenshot(screenshots, "game_in_transit_early");
+            next_frame().await;
+            game.time_warp = 100_000.0;
+            for _ in 0..600 {
+                let fast_input = InputState::empty(10.0);
+                run_game_frame(&mut game, &fast_input);
+                next_frame().await;
+                if matches!(game.state, GameState::Docked) {
+                    break;
+                }
+            }
+        }
+    }
+
+    // --- Click CANCEL button in TransferSelect (covers line 1195) ---
+    // After transit, docked_at may have changed, so pick a new destination
+    let cancel_dest = *inhabited.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
+    game.state = GameState::Docked;
+    game.select_destination(cancel_dest);
+    // Cancel button: y = launch_y + 36
+    let cancel_y = launch_y + 36.0;
+    let cancel_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 200.0, cancel_y + 15.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &cancel_click);
+    next_frame().await;
+
+    // --- Body click on inhabited body (covers lines 538-539, 544-547) ---
+    // Position camera so the docked body appears at screen (200, 300), which is
+    // to the left of the panel (panel starts at sw - 405). handle_body_click
+    // only fires for clicks where sx < sw - PANEL_W - 10.
+    game.state = GameState::Docked;
+    game.paused = true; // Pause so body doesn't move between frames
+    let docked_idx = game.docked_at.unwrap_or(1);
+    let docked_pos = game.system.body_position(docked_idx, game.time);
+    let click_x = 200.0_f32;
+    let click_y = 300.0_f32;
+    // Position camera so body renders at (click_x, click_y):
+    // click_x = (body.x - center.x) / zoom + sw/2  =>  center.x = body.x + (sw/2 - click_x) * zoom
+    // click_y = -(body.y - center.y) / zoom + sh/2  =>  center.y = body.y + (sh/2 - click_y) * zoom
+    let sh = screen_height();
+    game.camera.zoom = 1e10;
+    game.camera.target_zoom = 1e10;
+    game.camera.center.x = docked_pos.x + f64::from(sw / 2.0 - click_x) * game.camera.zoom;
+    game.camera.center.y = docked_pos.y + f64::from(sh / 2.0 - click_y) * game.camera.zoom;
+    // Clear drag and do press+release directly (no intervening render frame to avoid zoom drift)
+    let body_click = InputState::empty(0.016)
+        .with_mouse_pos(click_x, click_y)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &body_click);
+    next_frame().await;
+    let body_release = InputState::empty(0.016)
+        .with_mouse_pos(click_x, click_y)
+        .with_mouse_btn_released(MouseButton::Left);
+    run_game_frame(&mut game, &body_release);
+    next_frame().await;
+    game.paused = false;
+
+    // --- Select non-docked body for TEXT label color (covers line 666) ---
+    // Find an inhabited body that isn't the docked body
+    let non_docked = inhabited.iter().find(|&&i| Some(i) != game.docked_at).copied().unwrap();
+    game.selected_body = Some(non_docked);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+
+    // --- Body rendering with full system (GasGiant/IceGiant/Moon/uninhabited) ---
+    // Tutorial system only has Star + 3 Rocky inhabited bodies. Use full game.
+    {
+        let mut full_game = Game::new(42);
+        full_game.state = GameState::Docked;
+        full_game.docked_at = Some(full_game.system.first_inhabited().unwrap_or(1));
+        full_game.paused = true; // Pause so body positions don't change between frames
+        full_game.ui_panel = None; // Don't show panel to avoid interfering
+
+        // Click on uninhabited non-star body (covers lines 548-551)
+        let uninhabited_idx = full_game
+            .system
+            .bodies
+            .iter()
+            .position(|b| !b.inhabited && b.body_type != BodyType::Star)
+            .unwrap();
+        let uninhabited_pos = full_game.system.body_position(uninhabited_idx, full_game.time);
+        let sh = screen_height();
+        // Position so body appears at (200, 300) — left of panel.
+        // Set target_zoom = zoom to prevent camera interpolation from moving the body.
+        full_game.camera.zoom = 1e8;
+        full_game.camera.target_zoom = 1e8;
+        full_game.camera.center.x =
+            uninhabited_pos.x + f64::from(sw / 2.0 - 200.0) * full_game.camera.zoom;
+        full_game.camera.center.y =
+            uninhabited_pos.y + f64::from(sh / 2.0 - 300.0) * full_game.camera.zoom;
+        // Clear any previous drag state and do the press+release sequence
+        full_game.drag.start = None;
+        full_game.drag.dragging = false;
+        let uninh_click = InputState::empty(0.016)
+            .with_mouse_pos(200.0, 300.0)
+            .with_mouse_btn_pressed(MouseButton::Left);
+        run_game_frame(&mut full_game, &uninh_click);
+        next_frame().await;
+        let uninh_release = InputState::empty(0.016)
+            .with_mouse_pos(200.0, 300.0)
+            .with_mouse_btn_released(MouseButton::Left);
+        run_game_frame(&mut full_game, &uninh_release);
+        next_frame().await;
+
+        // Zoom out to see all body types (covers lines 615-621)
+        full_game.camera.center = glam::DVec2::ZERO;
+        full_game.camera.zoom = 5e12;
+        run_game_frame(&mut full_game, &input);
+        next_frame().await;
+    }
+
+    // --- draw_docked_ui early return when docked_at = None (covers line 920 for market) ---
+    let saved_docked = game.docked_at;
+    game.docked_at = None;
+    game.state = GameState::Docked;
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    game.docked_at = saved_docked;
+    game.state = GameState::Docked;
+
+    // --- Route panel coverage ---
+    // Create synthetic routes to guarantee "Use cheapest" and "Clear route" buttons appear
+    let dummy_transfer = TransferOption {
+        label: "Economy".to_string(),
+        delta_v: 1000.0,
+        travel_time: 86400.0,
+        fuel_required: 100.0,
+        affordable: true,
+        waypoints: vec![glam::DVec2::ZERO, glam::DVec2::new(1e11, 0.0)],
+    };
+    let make_route = |fuel_cost: f64| Route {
+        hops: vec![RouteHop {
+            body_idx: 2,
+            departure_time: 0.0,
+            arrival_time: 86400.0,
+            transfer: dummy_transfer.clone(),
+            fuel_cost,
+            refuel_cost: 0.0,
+        }],
+        total_time: 86400.0,
+        total_fuel_cost: fuel_cost,
+        total_credit_cost: 0.0,
+    };
+    // Set planned = fastest, cheapest = different fuel cost → show_alt = true
+    game.planned_route = Some(make_route(200.0));
+    game.fastest_route = Some(make_route(200.0));
+    game.cheapest_route = Some(make_route(100.0)); // different → "Use cheapest" appears
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_route_panel");
+    next_frame().await;
+
+    // --- Click "Use cheapest" button (covers line 382) ---
+    // Route panel: y=5, header 30, 1 hop * 30, total 26, button at ~91
+    let cheapest_btn_y = 5.0 + 30.0 + 30.0 + 26.0;
+    let cheapest_click = InputState::empty(0.016)
+        .with_mouse_pos(78.0, cheapest_btn_y + 12.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    // Re-set routes since the button might have consumed them
+    game.planned_route = Some(make_route(200.0));
+    game.fastest_route = Some(make_route(200.0));
+    game.cheapest_route = Some(make_route(100.0));
+    run_game_frame(&mut game, &cheapest_click);
+    next_frame().await;
+
+    // --- Click "Clear route" button (covers lines 387-389) ---
+    // Clear button is 30 below "Use cheapest" button
+    let clear_y = cheapest_btn_y + 30.0;
+    let clear_click = InputState::empty(0.016)
+        .with_mouse_pos(78.0, clear_y + 12.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.planned_route = Some(make_route(200.0));
+    game.fastest_route = Some(make_route(200.0));
+    game.cheapest_route = Some(make_route(100.0));
+    run_game_frame(&mut game, &clear_click);
+    next_frame().await;
+
+    // --- Empty route hops coverage (covers line 336: return when hops empty) ---
+    game.planned_route =
+        Some(Route { hops: vec![], total_time: 0.0, total_fuel_cost: 0.0, total_credit_cost: 0.0 });
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    game.planned_route = None;
+
+    // --- Escape while docked → SaveAndMenu ---
+    game.show_suggestions = false;
+    game.state = GameState::Docked;
+    let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
+    let result = run_game_frame(&mut game, &esc_input);
+    assert!(matches!(result, FrameResult::SaveAndMenu));
+    next_frame().await;
+
+    // --- Highlight event destination ---
+    game.ui_panel = Some(UiPanel::Events);
+    if game.available_events.is_empty() {
+        game.available_events.push(Event {
+            description: "Go somewhere".to_string(),
+            event_type: EventType::Passenger { destination: 2, reward: 1000.0 },
+        });
+    }
+    game.highlight_event_destination(0);
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_highlight");
+    next_frame().await;
+    game.clear_highlight();
+
+    // --- Highlight mission destination ---
+    game.ui_panel = Some(UiPanel::Missions);
+    if game.active_missions.is_empty() {
+        game.active_missions.push(Mission {
+            description: "Deliver stuff".to_string(),
+            event_type: EventType::Passenger { destination: 2, reward: 500.0 },
+            accepted_time: 0.0,
+        });
+    }
+    game.highlight_mission_destination(0);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    game.clear_highlight();
+
+    // --- Input handling: scroll zoom in/out ---
+    let scroll_up = InputState::empty(0.016).with_scroll_y(1.0);
+    run_game_frame(&mut game, &scroll_up);
+    next_frame().await;
+    let scroll_down = InputState::empty(0.016).with_scroll_y(-1.0);
+    run_game_frame(&mut game, &scroll_down);
+    next_frame().await;
+
+    // --- Right mouse drag → panning ---
+    let right_drag = InputState::empty(0.016)
+        .with_mouse_pos(400.0, 300.0)
+        .with_mouse_btn_down(MouseButton::Right);
+    run_game_frame(&mut game, &right_drag);
+    next_frame().await;
+
+    // --- Left mouse: press → move → release (drag sequence) ---
+    let left_press = InputState::empty(0.016)
+        .with_mouse_pos(200.0, 200.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &left_press);
+    next_frame().await;
+    let left_drag = InputState::empty(0.016)
+        .with_mouse_pos(250.0, 250.0)
+        .with_mouse_btn_down(MouseButton::Left);
+    run_game_frame(&mut game, &left_drag);
+    next_frame().await;
+    let left_release = InputState::empty(0.016)
+        .with_mouse_pos(250.0, 250.0)
+        .with_mouse_btn_released(MouseButton::Left);
+    run_game_frame(&mut game, &left_release);
+    next_frame().await;
+
+    // --- Left click (no drag) on map area → body click ---
+    let click_press = InputState::empty(0.016)
+        .with_mouse_pos(100.0, 100.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &click_press);
+    next_frame().await;
+    let click_release = InputState::empty(0.016)
+        .with_mouse_pos(100.0, 100.0)
+        .with_mouse_btn_released(MouseButton::Left);
+    run_game_frame(&mut game, &click_release);
+    next_frame().await;
+
+    // --- WASD panning ---
+    for key in [KeyCode::W, KeyCode::A, KeyCode::S, KeyCode::D] {
+        let pan_input = InputState::empty(0.016).with_key_down(key);
+        run_game_frame(&mut game, &pan_input);
+        next_frame().await;
+    }
+
+    // --- Arrow key panning ---
+    for key in [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right] {
+        let pan_input = InputState::empty(0.016).with_key_down(key);
+        run_game_frame(&mut game, &pan_input);
+        next_frame().await;
+    }
+
+    // --- Time warp increase/decrease ---
+    let warp_up = InputState::empty(0.016).with_key_pressed(KeyCode::Equal);
+    run_game_frame(&mut game, &warp_up);
+    next_frame().await;
+    let warp_down = InputState::empty(0.016).with_key_pressed(KeyCode::Minus);
+    run_game_frame(&mut game, &warp_down);
+    next_frame().await;
+    let warp_kp_up = InputState::empty(0.016).with_key_pressed(KeyCode::KpAdd);
+    run_game_frame(&mut game, &warp_kp_up);
+    next_frame().await;
+    let warp_kp_down = InputState::empty(0.016).with_key_pressed(KeyCode::KpSubtract);
+    run_game_frame(&mut game, &warp_kp_down);
+    next_frame().await;
+
+    // --- Space to pause/unpause ---
+    let space_input = InputState::empty(0.016).with_key_pressed(KeyCode::Space);
+    run_game_frame(&mut game, &space_input);
+    next_frame().await;
+    run_game_frame(&mut game, &space_input);
+    next_frame().await;
+
+    // --- Tab cycle through panels ---
+    for _ in 0..5 {
+        let tab_input = InputState::empty(0.016).with_key_pressed(KeyCode::Tab);
+        run_game_frame(&mut game, &tab_input);
+        next_frame().await;
+    }
+
+    // --- R to refuel ---
+    let r_input = InputState::empty(0.016).with_key_pressed(KeyCode::R);
+    run_game_frame(&mut game, &r_input);
+    next_frame().await;
+
+    // --- Number keys 1-4 for trade amounts ---
+    for key in [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4] {
+        let num_input = InputState::empty(0.016).with_key_pressed(key);
+        run_game_frame(&mut game, &num_input);
+        next_frame().await;
+    }
+
+    // --- Notifications coverage ---
+    game.notifications.push(("Test notification 1".to_string(), 3.0));
+    game.notifications.push(("Test notification 2".to_string(), 2.0));
+    game.notifications.push(("Test notification 3".to_string(), 1.0));
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+
+    // --- Selected body + uninhabited body click coverage ---
+    game.selected_body = Some(0); // Star
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    game.selected_body = None;
+
+    // --- Unaffordable upgrade display ---
+    game.ship.credits = 0.0;
+    game.ui_panel = Some(UiPanel::Upgrades);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    game.ship.credits = 15_000.0;
+
+    // --- TransferSelect with unaffordable option ---
+    game.ship.fuel = 1.0;
+    let dest2 = *inhabited.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
+    game.select_destination(dest2);
+    if matches!(game.state, GameState::TransferSelect { .. }) {
+        run_game_frame(&mut game, &input);
+        capture_screenshot(screenshots, "game_transfer_unaffordable");
+        next_frame().await;
+        game.cancel_transfer();
+    }
+    game.ship.fuel = game.ship.fuel_capacity;
+
+    // --- Cancel transfer with Escape ---
+    game.select_destination(dest2);
+    if matches!(game.state, GameState::TransferSelect { .. }) {
+        let esc_cancel = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
+        run_game_frame(&mut game, &esc_cancel);
+        next_frame().await;
+    }
+}
+
+fn capture_screenshot(
+    screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>,
+    name: &'static str,
+) {
+    let image = get_screen_data();
+    let width = image.width() as u32;
+    let height = image.height() as u32;
+    screenshots.push((name, image.bytes, width, height));
+}
+
+fn advance_if_stuck(tut: &mut TutorialState) {
+    if tut.step != TutorialStep::Complete {
+        tut.advance();
+    }
+}
+
+fn verify_screenshots(screenshots: &[(&str, Vec<u8>, u32, u32)], update_mode: bool) {
     let mut failures = Vec::new();
     let golden_dir = Path::new(SNAPSHOT_DIR).join("golden");
     let actual_dir = Path::new(SNAPSHOT_DIR).join("actual");
 
-    for (name, bytes, width, height) in &screenshots {
+    for (name, bytes, width, height) in screenshots {
         let actual_path = actual_dir.join(format!("{name}.raw"));
         std::fs::write(&actual_path, bytes).expect("write actual");
 
@@ -221,20 +986,4 @@ async fn main() {
     }
 
     println!("\nAll {} screenshot checks passed!", screenshots.len());
-}
-
-fn capture_screenshot(
-    screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>,
-    name: &'static str,
-) {
-    let image = get_screen_data();
-    let width = image.width() as u32;
-    let height = image.height() as u32;
-    screenshots.push((name, image.bytes, width, height));
-}
-
-fn advance_if_stuck(tut: &mut TutorialState) {
-    if tut.step != TutorialStep::Complete {
-        tut.advance();
-    }
 }

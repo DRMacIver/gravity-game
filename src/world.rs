@@ -10,6 +10,7 @@ const STAR_MASS: f64 = 1.989e30;
 const GAS_GIANT_MASS: f64 = 1.898e27;
 const ICE_GIANT_MASS: f64 = 8.681e25;
 
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BodyType {
     Star,
@@ -20,6 +21,7 @@ pub enum BodyType {
     Planetoid,
 }
 
+#[allow(missing_docs)]
 impl BodyType {
     pub const fn render_radius(self) -> f64 {
         match self {

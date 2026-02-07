@@ -33,7 +33,91 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Requires the `gui` feature to be enabled.
 #[cfg(feature = "gui")]
 pub async fn run() {
-    render::run_app().await;
+    use macroquad::prelude::*;
+
+    use game::Game;
+    use input_state::InputState;
+    use render::{draw_main_menu, run_game_frame, run_tutorial_frame, FrameResult, MenuChoice};
+    use tutorial::TutorialState;
+
+    enum AppScreen {
+        MainMenu,
+        Playing(Game),
+        Tutorial(Game, TutorialState),
+    }
+
+    env_logger::init();
+    let save_path = save::default_save_path();
+    let mut screen = AppScreen::MainMenu;
+
+    loop {
+        match screen {
+            AppScreen::MainMenu => {
+                let input = InputState::capture();
+                clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+                let has_save = save::save_exists(&save_path);
+                let choice = draw_main_menu(has_save, &input);
+                match choice {
+                    MenuChoice::NewGame => {
+                        let seed = macroquad::miniquad::date::now() as u64;
+                        screen = AppScreen::Playing(Game::new(seed));
+                    }
+                    MenuChoice::Continue => {
+                        if has_save {
+                            match save::load_game(&save_path) {
+                                Ok(game) => screen = AppScreen::Playing(game),
+                                Err(e) => {
+                                    draw_text(
+                                        &format!("Load failed: {e}"),
+                                        screen_width() / 2.0 - 100.0,
+                                        screen_height() / 2.0 + 140.0,
+                                        20.0,
+                                        Color::new(1.0, 0.2, 0.2, 1.0),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    MenuChoice::Tutorial => {
+                        let game = Game::new_tutorial();
+                        let tut = TutorialState::new(game.camera.center);
+                        screen = AppScreen::Tutorial(game, tut);
+                    }
+                    MenuChoice::None => {}
+                }
+                next_frame().await;
+            }
+            AppScreen::Playing(ref mut game) => {
+                let input = InputState::capture();
+                let result = run_game_frame(game, &input);
+                // Manual save: Ctrl+S or F5
+                let ctrl = input.is_key_down(KeyCode::LeftControl)
+                    || input.is_key_down(KeyCode::RightControl);
+                if (ctrl && input.is_key_pressed(KeyCode::S)) || input.is_key_pressed(KeyCode::F5) {
+                    let _ = save::save_game(game, &save_path);
+                    game.notifications.push(("Game saved".to_string(), 3.0));
+                }
+                match result {
+                    FrameResult::SaveAndMenu => {
+                        if let AppScreen::Playing(ref mut g) = screen {
+                            let _ = save::save_game(g, &save_path);
+                        }
+                        screen = AppScreen::MainMenu;
+                    }
+                    FrameResult::Continue => {}
+                }
+                next_frame().await;
+            }
+            AppScreen::Tutorial(ref mut game, ref mut tut) => {
+                let input = InputState::capture();
+                let exit = run_tutorial_frame(game, tut, &input);
+                if exit {
+                    screen = AppScreen::MainMenu;
+                }
+                next_frame().await;
+            }
+        }
+    }
 }
 
 /// Re-exports for the screenshot integration test binary.
@@ -45,7 +129,12 @@ pub mod test_harness {
     pub use crate::events::{Event, EventType, Mission};
     pub use crate::game::{Camera, DragState, Game, GameState, SuggestedTransfer, UiPanel};
     pub use crate::input_state::InputState;
-    pub use crate::render::{run_game_frame, run_tutorial_frame, FrameResult};
+    pub use crate::render::{
+        draw_main_menu, menu_button, run_game_frame, run_tutorial_frame, FrameResult, MenuChoice,
+    };
+    pub use crate::route::{Route, RouteHop};
     pub use crate::ship::UpgradeType;
+    pub use crate::transfer::TransferOption;
     pub use crate::tutorial::{TutorialPhase, TutorialState, TutorialStep};
+    pub use crate::world::BodyType;
 }

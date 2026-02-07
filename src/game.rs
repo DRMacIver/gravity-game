@@ -63,7 +63,7 @@ impl Camera {
     }
 
     pub fn update(&mut self, dt: f64) {
-        let ratio = (dt * 8.0).min(1.0);
+        let ratio = (dt * 4.0).min(1.0);
         self.zoom += (self.target_zoom - self.zoom) * ratio;
     }
 }
