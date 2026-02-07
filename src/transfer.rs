@@ -69,9 +69,7 @@ pub fn compute_transfers(
             let fuel_required = ship.fuel_for_delta_v(delta_v).unwrap_or(f64::INFINITY);
             let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
 
-            // Predict where the destination will be when the ship arrives
-            let arrival_pos = system.body_position(to_idx, current_time + travel_time);
-            let arrival_angle = arrival_pos.y.atan2(arrival_pos.x);
+            let arrival_angle = to_pos.y.atan2(to_pos.x);
             let waypoints = compute_waypoints(departure_angle, r1, arrival_angle, r2);
 
             TransferOption {

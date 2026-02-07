@@ -153,7 +153,7 @@ pub fn run_tutorial_frame(game: &mut Game, tut: &mut TutorialState, input: &Inpu
 
         // Check advancement
         if tut.check_advance(game) {
-            tut.advance();
+            tut.advance_with_credits(game.ship.credits);
         }
         tut.step_timer += f64::from(input.frame_time());
 
@@ -161,11 +161,12 @@ pub fn run_tutorial_frame(game: &mut Game, tut: &mut TutorialState, input: &Inpu
         if input.is_key_pressed(KeyCode::Enter)
             && !matches!(game.state, GameState::TransferSelect { .. })
         {
-            tut.advance();
+            tut.advance_with_credits(game.ship.credits);
         }
     }
-    // Escape exits tutorial (shared between intro and playing)
-    input.is_key_pressed(KeyCode::Escape)
+    // Double-Esc exits tutorial
+    let esc_pressed = input.is_key_pressed(KeyCode::Escape);
+    tut.handle_escape(esc_pressed, f64::from(input.frame_time()))
 }
 
 /// Process one game frame. Returns whether to save-and-menu.
@@ -212,25 +213,24 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
 
 fn draw_tutorial_overlay(tut: &TutorialState) {
     let sw = screen_width();
-    // Semi-transparent banner at top
-    draw_rectangle(0.0, 0.0, sw, 80.0, Color::new(0.0, 0.05, 0.1, 0.85));
-    draw_line(0.0, 80.0, sw, 80.0, 1.0, BORDER);
+    draw_rectangle(0.0, 0.0, sw, 45.0, Color::new(0.0, 0.05, 0.1, 0.85));
+    draw_line(0.0, 45.0, sw, 45.0, 1.0, BORDER);
 
-    // Step counter
     let step_text = format!("Step {}/{}", tut.step_number(), tut.total_steps());
-    draw_text(&step_text, 10.0, 24.0, 18.0, DIM_TEXT);
+    draw_text(&step_text, 10.0, 18.0, 18.0, DIM_TEXT);
 
-    // Main instruction
-    draw_text(tut.instruction_text(), 10.0, 52.0, 22.0, BRIGHT);
-
-    // Hint
-    if let Some(hint) = tut.hint_text() {
-        draw_text(hint, 10.0, 74.0, 16.0, DIM_TEXT);
+    if tut.is_esc_pending() {
+        draw_text("Press Esc again to exit", sw - 260.0, 18.0, 16.0, WARNING);
+    } else {
+        draw_text("[Enter] Next  [Esc] Exit", sw - 260.0, 18.0, 16.0, DIM_TEXT);
     }
 
-    // Controls
-    let controls = "[Enter] Next  [Esc] Exit";
-    draw_text(controls, sw - 280.0, 24.0, 16.0, DIM_TEXT);
+    if let Some(hint) = tut.hint_text() {
+        let text = format!("{}  ({})", tut.instruction_text(), hint);
+        draw_text(&text, 10.0, 38.0, 20.0, BRIGHT);
+    } else {
+        draw_text(tut.instruction_text(), 10.0, 38.0, 20.0, BRIGHT);
+    }
 }
 
 fn draw_tutorial_intro(tut: &TutorialState) {

@@ -1,6 +1,6 @@
 use glam::DVec2;
 
-use crate::game::{Game, GameState};
+use crate::game::{Game, GameState, UiPanel};
 
 #[allow(missing_docs)]
 /// Phase of the tutorial — intro pages, then playing.
@@ -15,26 +15,28 @@ pub enum TutorialPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TutorialStep {
     Welcome,
+    ViewMarket,
+    BuyGoods,
     MapNavigation,
-    ShowOptions,
+    SelectDestination,
     LaunchTransfer,
-    TimeWarp,
-    ArrivalAndTrading,
-    CheckEvents,
-    Upgrades,
+    InTransit,
+    SellGoods,
+    Explore,
     Complete,
 }
 
 impl TutorialStep {
     const ALL: &'static [Self] = &[
         Self::Welcome,
+        Self::ViewMarket,
+        Self::BuyGoods,
         Self::MapNavigation,
-        Self::ShowOptions,
+        Self::SelectDestination,
         Self::LaunchTransfer,
-        Self::TimeWarp,
-        Self::ArrivalAndTrading,
-        Self::CheckEvents,
-        Self::Upgrades,
+        Self::InTransit,
+        Self::SellGoods,
+        Self::Explore,
         Self::Complete,
     ];
 
@@ -59,7 +61,7 @@ pub const fn intro_page_text(page: u8) -> &'static str {
     match page {
         0 => "GRAVITY\n\nYou are a space trader in a small solar system.\nBuy resources at stations where they're cheap,\nfly to stations where they're expensive,\nand sell for profit.",
         1 => "CONTROLS\n\nDrag or WASD to pan the map. Scroll to zoom.\nClick bodies to select destinations.\nPress Enter to launch transfers.\n+/- to speed up or slow down time.",
-        _ => "YOUR SHIP\n\nYour ship uses rocket fuel for each transfer.\nHeavier cargo means more fuel needed.\nPlan your routes and manage your fuel carefully!\n\nPress Enter to begin.",
+        _ => "YOUR MISSION\n\nBuy Water at your starting station (it's cheap here).\nFly to another station and sell it for a profit.\nThen explore the system and build your trading empire!\n\nPress Enter to begin.",
     }
 }
 
@@ -70,6 +72,8 @@ pub struct TutorialState {
     pub step_timer: f64,
     pub initial_camera: DVec2,
     pub phase: TutorialPhase,
+    pub esc_timer: f64,
+    pub step_credits: f64,
 }
 
 #[allow(missing_docs)]
@@ -80,6 +84,8 @@ impl TutorialState {
             step_timer: 0.0,
             initial_camera: camera_pos,
             phase: TutorialPhase::Intro(0),
+            esc_timer: 0.0,
+            step_credits: 0.0,
         }
     }
 
@@ -103,62 +109,91 @@ impl TutorialState {
     pub fn check_advance(&self, game: &Game) -> bool {
         match self.step {
             TutorialStep::Welcome => self.step_timer > 2.0,
+            TutorialStep::ViewMarket => {
+                matches!(game.ui_panel, Some(UiPanel::Market)) && self.step_timer > 1.0
+            }
+            TutorialStep::BuyGoods => game.ship.cargo_mass() > 0.0,
             TutorialStep::MapNavigation => {
                 let moved = game.camera.center.distance(self.initial_camera) > 1e8;
                 moved && self.step_timer > 1.0
             }
-            TutorialStep::ShowOptions => !game.suggested_transfers.is_empty(),
+            TutorialStep::SelectDestination => {
+                matches!(game.state, GameState::TransferSelect { .. })
+                    || !game.suggested_transfers.is_empty()
+            }
             TutorialStep::LaunchTransfer => matches!(game.state, GameState::InTransit { .. }),
-            TutorialStep::TimeWarp => {
-                game.time_warp > 1.0 && matches!(game.state, GameState::Docked)
+            TutorialStep::InTransit => {
+                matches!(game.state, GameState::Docked) && self.step_timer > 0.5
             }
-            TutorialStep::ArrivalAndTrading => {
-                matches!(game.state, GameState::Docked) && game.ship.cargo_mass() > 0.0
+            TutorialStep::SellGoods => {
+                matches!(game.state, GameState::Docked) && game.ship.credits > self.step_credits
             }
-            TutorialStep::CheckEvents => !game.active_missions.is_empty(),
-            TutorialStep::Upgrades => self.step_timer > 3.0,
+            TutorialStep::Explore => self.step_timer > 3.0,
             TutorialStep::Complete => false,
+        }
+    }
+
+    /// Advance to the next tutorial step, tracking credits.
+    pub fn advance_with_credits(&mut self, credits: f64) {
+        if self.step != TutorialStep::Complete {
+            self.step = self.step.next();
+            self.step_timer = 0.0;
+            self.step_credits = credits;
         }
     }
 
     /// Advance to the next tutorial step.
     pub fn advance(&mut self) {
-        if self.step != TutorialStep::Complete {
-            self.step = self.step.next();
-            self.step_timer = 0.0;
-        }
+        self.advance_with_credits(0.0);
     }
 
     /// Get instruction text for the current step.
     pub const fn instruction_text(&self) -> &'static str {
         match self.step {
-            TutorialStep::Welcome => "Welcome to Gravity! A space trading adventure awaits.",
-            TutorialStep::MapNavigation => "Drag the map or use WASD to pan. Scroll to zoom.",
-            TutorialStep::ShowOptions => "Press O to see transfer destinations.",
-            TutorialStep::LaunchTransfer => "Select a transfer option and press Enter to launch.",
-            TutorialStep::TimeWarp => "Press + to speed up time, - to slow down.",
-            TutorialStep::ArrivalAndTrading => "You've arrived! Buy resources with B, sell with S.",
-            TutorialStep::CheckEvents => "Press Tab to see Events. Accept a mission!",
-            TutorialStep::Upgrades => {
-                "Press Tab to see Upgrades. Upgrade your ship when you can afford it."
+            TutorialStep::Welcome => {
+                "You're a space trader docked at Alpha Station. Let's make some money."
             }
-            TutorialStep::Complete => "Tutorial complete! Press Escape to return to menu.",
+            TutorialStep::ViewMarket => {
+                "This is the Market panel. You can buy and sell resources here."
+            }
+            TutorialStep::BuyGoods => "Water is cheap here. Buy some to sell elsewhere!",
+            TutorialStep::MapNavigation => {
+                "Good. Now find somewhere to sell. Drag or WASD to pan, scroll to zoom."
+            }
+            TutorialStep::SelectDestination => {
+                "Click on a body to plan a route, or press O for suggestions."
+            }
+            TutorialStep::LaunchTransfer => "Choose a transfer option and press Enter to launch.",
+            TutorialStep::InTransit => {
+                "You're on your way! Watch your ship follow the transfer orbit."
+            }
+            TutorialStep::SellGoods => {
+                "You've arrived! Open the Market and sell your goods for a profit."
+            }
+            TutorialStep::Explore => {
+                "Well done! Check Events (Tab) for missions, or Upgrades for your ship."
+            }
+            TutorialStep::Complete => "Tutorial complete! You're ready to trade across the system.",
         }
     }
 
     /// Get optional hint text for the current step.
     pub const fn hint_text(&self) -> Option<&'static str> {
         match self.step {
-            TutorialStep::Welcome => Some("Press Enter to continue."),
-            TutorialStep::MapNavigation => Some("You can also drag with the mouse to pan."),
-            TutorialStep::ShowOptions => Some("The O key shows the cheapest routes from here."),
-            TutorialStep::LaunchTransfer => {
-                Some("Choose an affordable option (not red) and press Enter.")
+            TutorialStep::ViewMarket => Some("The Market tab shows buy and sell prices."),
+            TutorialStep::BuyGoods => Some("Click B next to Water to buy. Keys 1-4 set amount."),
+            TutorialStep::MapNavigation => Some("You can also drag with the mouse."),
+            TutorialStep::SelectDestination => {
+                Some("Press O to see the cheapest transfer options.")
             }
-            TutorialStep::TimeWarp => Some("Higher warp speeds up travel significantly."),
-            TutorialStep::ArrivalAndTrading => Some("Use keys 1-4 to change trade amounts."),
-            TutorialStep::CheckEvents => Some("Missions reward credits on completion."),
-            TutorialStep::Upgrades | TutorialStep::Complete => None,
+            TutorialStep::LaunchTransfer => {
+                Some("Pick an affordable option (not red) and press Enter.")
+            }
+            TutorialStep::InTransit => Some("Press + to speed up time, - to slow down."),
+            TutorialStep::SellGoods => {
+                Some("Press Tab for Market, then click S next to a resource.")
+            }
+            TutorialStep::Welcome | TutorialStep::Explore | TutorialStep::Complete => None,
         }
     }
 
@@ -177,13 +212,34 @@ impl TutorialState {
     pub fn is_complete(&self) -> bool {
         self.step == TutorialStep::Complete
     }
+
+    /// Handle escape key for double-press confirmation.
+    /// Returns `true` if the tutorial should exit (second press within window).
+    pub fn handle_escape(&mut self, esc_pressed: bool, dt: f64) -> bool {
+        if self.esc_timer > 0.0 {
+            self.esc_timer += dt;
+            if self.esc_timer > 3.0 {
+                self.esc_timer = 0.0;
+            } else if esc_pressed {
+                return true;
+            }
+        } else if esc_pressed {
+            self.esc_timer = f64::MIN_POSITIVE;
+        }
+        false
+    }
+
+    /// Whether the first Esc was pressed and waiting for confirmation.
+    pub fn is_esc_pending(&self) -> bool {
+        self.esc_timer > 0.0 && self.esc_timer <= 3.0
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::economy::Resource;
-    use crate::events::{EventType, Mission};
+    use crate::game::SuggestedTransfer;
     use crate::transfer::TransferOption;
 
     #[test]
@@ -194,6 +250,8 @@ mod tests {
         assert_eq!(tut.initial_camera, DVec2::ZERO);
         assert!(tut.is_intro());
         assert_eq!(tut.phase, TutorialPhase::Intro(0));
+        assert!((tut.esc_timer - 0.0).abs() < 0.001);
+        assert!((tut.step_credits - 0.0).abs() < 0.001);
     }
 
     #[test]
@@ -201,6 +259,13 @@ mod tests {
         for page in 0..3 {
             assert!(!intro_page_text(page).is_empty());
         }
+    }
+
+    #[test]
+    fn test_intro_page_3_mission_text() {
+        let text = intro_page_text(2);
+        assert!(text.contains("YOUR MISSION"));
+        assert!(text.contains("Water"));
     }
 
     #[test]
@@ -234,19 +299,21 @@ mod tests {
         let mut tut = TutorialState::new(DVec2::ZERO);
         assert_eq!(tut.step, TutorialStep::Welcome);
         tut.advance();
+        assert_eq!(tut.step, TutorialStep::ViewMarket);
+        tut.advance();
+        assert_eq!(tut.step, TutorialStep::BuyGoods);
+        tut.advance();
         assert_eq!(tut.step, TutorialStep::MapNavigation);
         tut.advance();
-        assert_eq!(tut.step, TutorialStep::ShowOptions);
+        assert_eq!(tut.step, TutorialStep::SelectDestination);
         tut.advance();
         assert_eq!(tut.step, TutorialStep::LaunchTransfer);
         tut.advance();
-        assert_eq!(tut.step, TutorialStep::TimeWarp);
+        assert_eq!(tut.step, TutorialStep::InTransit);
         tut.advance();
-        assert_eq!(tut.step, TutorialStep::ArrivalAndTrading);
+        assert_eq!(tut.step, TutorialStep::SellGoods);
         tut.advance();
-        assert_eq!(tut.step, TutorialStep::CheckEvents);
-        tut.advance();
-        assert_eq!(tut.step, TutorialStep::Upgrades);
+        assert_eq!(tut.step, TutorialStep::Explore);
         tut.advance();
         assert_eq!(tut.step, TutorialStep::Complete);
     }
@@ -268,6 +335,14 @@ mod tests {
     }
 
     #[test]
+    fn test_advance_with_credits_tracks() {
+        let mut tut = TutorialState::new(DVec2::ZERO);
+        tut.advance_with_credits(5000.0);
+        assert!((tut.step_credits - 5000.0).abs() < 0.001);
+        assert_eq!(tut.step, TutorialStep::ViewMarket);
+    }
+
+    #[test]
     fn test_instruction_text_nonempty() {
         let mut tut = TutorialState::new(DVec2::ZERO);
         for _ in 0..TutorialStep::ALL.len() {
@@ -280,7 +355,7 @@ mod tests {
     fn test_step_number_and_total() {
         let mut tut = TutorialState::new(DVec2::ZERO);
         assert_eq!(tut.step_number(), 1);
-        assert_eq!(tut.total_steps(), 9);
+        assert_eq!(tut.total_steps(), 10);
         tut.advance();
         assert_eq!(tut.step_number(), 2);
     }
@@ -299,6 +374,40 @@ mod tests {
         let mut tut = TutorialState::new(game.camera.center);
         assert!(!tut.check_advance(&game));
         tut.step_timer = 3.0;
+        assert!(tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_view_market_advance() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::ViewMarket;
+        tut.step_timer = 2.0;
+        // No panel open
+        game.ui_panel = None;
+        assert!(!tut.check_advance(&game));
+        // Open market panel
+        game.ui_panel = Some(UiPanel::Market);
+        assert!(tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_view_market_needs_timer() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::ViewMarket;
+        tut.step_timer = 0.5;
+        game.ui_panel = Some(UiPanel::Market);
+        assert!(!tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_buy_goods_advance() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::BuyGoods;
+        assert!(!tut.check_advance(&game));
+        game.ship.add_cargo(Resource::Water, 50.0);
         assert!(tut.check_advance(&game));
     }
 
@@ -327,12 +436,28 @@ mod tests {
     }
 
     #[test]
-    fn test_show_options_advance() {
+    fn test_select_destination_advance_transfer_select() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::SelectDestination;
+        assert!(!tut.check_advance(&game));
+        // Enter TransferSelect
+        game.ship.exhaust_velocity = 500_000.0;
+        game.ship.fuel_capacity = 100_000.0;
+        game.ship.fuel = 100_000.0;
+        let inhabited = game.system.inhabited_indices();
+        let dest = *inhabited.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
+        game.select_destination(dest);
+        assert!(tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_select_destination_advance_suggestions() {
         let mut game = Game::new_tutorial();
         let mut tut = TutorialState::new(game.camera.center);
-        tut.step = TutorialStep::ShowOptions;
+        tut.step = TutorialStep::SelectDestination;
         assert!(!tut.check_advance(&game));
-        game.suggested_transfers.push(crate::game::SuggestedTransfer {
+        game.suggested_transfers.push(SuggestedTransfer {
             body_idx: 2,
             option: TransferOption {
                 label: "test".to_string(),
@@ -365,46 +490,88 @@ mod tests {
     }
 
     #[test]
-    fn test_time_warp_advance() {
-        let mut game = Game::new(42);
-        let mut tut = TutorialState::new(game.camera.center);
-        tut.step = TutorialStep::TimeWarp;
-        // Default warp is > 1 and game is Docked, so should auto-advance
-        assert!(tut.check_advance(&game));
-        // If time_warp is exactly 1.0 and docked, should NOT advance
-        game.time_warp = 1.0;
-        assert!(!tut.check_advance(&game));
-    }
-
-    #[test]
-    fn test_arrival_trading_advance() {
-        let mut game = Game::new(42);
-        let mut tut = TutorialState::new(game.camera.center);
-        tut.step = TutorialStep::ArrivalAndTrading;
-        assert!(!tut.check_advance(&game));
-        game.ship.add_cargo(Resource::Water, 50.0);
-        assert!(tut.check_advance(&game));
-    }
-
-    #[test]
-    fn test_check_events_advance() {
-        let mut game = Game::new(42);
-        let mut tut = TutorialState::new(game.camera.center);
-        tut.step = TutorialStep::CheckEvents;
-        assert!(!tut.check_advance(&game));
-        game.active_missions.push(Mission {
-            description: "test".to_string(),
-            event_type: EventType::Passenger { destination: 5, reward: 1000.0 },
-            accepted_time: 0.0,
-        });
-        assert!(tut.check_advance(&game));
-    }
-
-    #[test]
-    fn test_upgrades_advance() {
+    fn test_in_transit_advance() {
         let game = Game::new(42);
         let mut tut = TutorialState::new(game.camera.center);
-        tut.step = TutorialStep::Upgrades;
+        tut.step = TutorialStep::InTransit;
+        tut.step_timer = 1.0;
+        // Already docked and timer > 0.5 → should advance
+        assert!(tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_in_transit_needs_timer() {
+        let game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::InTransit;
+        tut.step_timer = 0.2;
+        // Docked but timer too short
+        assert!(!tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_in_transit_not_while_flying() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::InTransit;
+        tut.step_timer = 1.0;
+        game.state = GameState::InTransit {
+            from: 1,
+            to: 2,
+            transfer: TransferOption {
+                label: "test".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1000.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![],
+            },
+            elapsed: 0.0,
+        };
+        assert!(!tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_sell_goods_advance() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::SellGoods;
+        tut.step_credits = 10_000.0;
+        // Credits need to be higher than step_credits
+        game.ship.credits = 9000.0;
+        assert!(!tut.check_advance(&game));
+        game.ship.credits = 11_000.0;
+        assert!(tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_sell_goods_not_while_in_transit() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::SellGoods;
+        tut.step_credits = 10_000.0;
+        game.ship.credits = 20_000.0;
+        game.state = GameState::InTransit {
+            from: 1,
+            to: 2,
+            transfer: TransferOption {
+                label: "test".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1000.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![],
+            },
+            elapsed: 0.0,
+        };
+        assert!(!tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_explore_advance() {
+        let game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::Explore;
         assert!(!tut.check_advance(&game));
         tut.step_timer = 4.0;
         assert!(tut.check_advance(&game));
@@ -436,49 +603,62 @@ mod tests {
     }
 
     #[test]
-    fn test_time_warp_does_not_advance_while_in_transit() {
-        let mut game = Game::new(42);
-        let mut tut = TutorialState::new(game.camera.center);
-        tut.step = TutorialStep::TimeWarp;
-        // In transit with time_warp > 1 should NOT advance
-        game.time_warp = 2.0;
-        game.state = GameState::InTransit {
-            from: 1,
-            to: 2,
-            transfer: TransferOption {
-                label: "test".to_string(),
-                delta_v: 1000.0,
-                travel_time: 1000.0,
-                fuel_required: 100.0,
-                affordable: true,
-                waypoints: vec![],
-            },
-            elapsed: 0.0,
-        };
-        assert!(!tut.check_advance(&game));
+    fn test_esc_single_no_exit() {
+        let mut tut = TutorialState::new(DVec2::ZERO);
+        let exit = tut.handle_escape(true, 0.016);
+        assert!(!exit);
+        assert!(tut.is_esc_pending());
     }
 
     #[test]
-    fn test_arrival_and_trading_requires_docked() {
-        let mut game = Game::new(42);
-        let mut tut = TutorialState::new(game.camera.center);
-        tut.step = TutorialStep::ArrivalAndTrading;
-        // In transit with cargo should NOT advance
-        game.ship.add_cargo(Resource::Water, 50.0);
-        game.state = GameState::InTransit {
-            from: 1,
-            to: 2,
-            transfer: TransferOption {
-                label: "test".to_string(),
-                delta_v: 1000.0,
-                travel_time: 1000.0,
-                fuel_required: 100.0,
-                affordable: true,
-                waypoints: vec![],
-            },
-            elapsed: 0.0,
-        };
-        assert!(!tut.check_advance(&game));
+    fn test_esc_double_exits() {
+        let mut tut = TutorialState::new(DVec2::ZERO);
+        tut.handle_escape(true, 0.016);
+        let exit = tut.handle_escape(true, 0.5);
+        assert!(exit);
+    }
+
+    #[test]
+    fn test_esc_timeout_resets() {
+        let mut tut = TutorialState::new(DVec2::ZERO);
+        tut.handle_escape(true, 0.016);
+        assert!(tut.is_esc_pending());
+        // Accumulate time beyond 3 seconds
+        tut.handle_escape(false, 3.5);
+        assert!(!tut.is_esc_pending());
+        assert!((tut.esc_timer - 0.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_esc_no_press() {
+        let mut tut = TutorialState::new(DVec2::ZERO);
+        let exit = tut.handle_escape(false, 0.016);
+        assert!(!exit);
+        assert!(!tut.is_esc_pending());
+    }
+
+    #[test]
+    fn test_esc_pending_increments_timer() {
+        let mut tut = TutorialState::new(DVec2::ZERO);
+        tut.handle_escape(true, 0.016);
+        let initial = tut.esc_timer;
+        assert!(initial > 0.0);
+        // Tick without pressing
+        tut.handle_escape(false, 1.0);
+        assert!(tut.is_esc_pending());
+        assert!(tut.esc_timer >= initial + 1.0);
+    }
+
+    #[test]
+    fn test_step_index() {
+        assert_eq!(TutorialStep::Welcome.index(), 0);
+        assert_eq!(TutorialStep::Complete.index(), 9);
+    }
+
+    #[test]
+    fn test_step_next_from_last() {
+        let next = TutorialStep::Complete.next();
+        assert_eq!(next, TutorialStep::Complete);
     }
 
     #[test]
@@ -486,8 +666,8 @@ mod tests {
         let mut game = Game::new_tutorial();
         let mut tut = TutorialState::new(game.camera.center);
 
-        // Advance to TimeWarp step
-        tut.step = TutorialStep::TimeWarp;
+        // Advance to InTransit step
+        tut.step = TutorialStep::InTransit;
 
         // Set up and launch a transfer
         let inhabited = game.system.inhabited_indices();
@@ -496,8 +676,8 @@ mod tests {
         game.launch_transfer();
         assert!(matches!(game.state, GameState::InTransit { .. }));
 
-        // Set time_warp > 1 — TimeWarp should NOT advance (still in transit)
-        game.time_warp = 4.0;
+        // InTransit step should NOT advance while still flying
+        tut.step_timer = 1.0;
         assert!(!tut.check_advance(&game));
 
         // Simulate arrival
@@ -507,31 +687,19 @@ mod tests {
         }
         assert!(matches!(game.state, GameState::Docked));
 
-        // Now TimeWarp should advance (docked + time_warp > 1)
-        game.time_warp = 4.0;
+        // Now InTransit should advance (docked + timer > 0.5)
+        tut.step_timer = 1.0;
         assert!(tut.check_advance(&game));
 
-        // Advance and check ArrivalAndTrading
-        tut.advance();
-        assert_eq!(tut.step, TutorialStep::ArrivalAndTrading);
+        // Advance to SellGoods
+        tut.advance_with_credits(game.ship.credits);
+        assert_eq!(tut.step, TutorialStep::SellGoods);
 
-        // No cargo yet — should not advance
+        // Credits same as step_credits → should not advance
         assert!(!tut.check_advance(&game));
 
-        // Buy cargo
-        game.buy_resource(Resource::Water);
+        // Sell something to increase credits
+        game.ship.credits += 500.0;
         assert!(tut.check_advance(&game));
-    }
-
-    #[test]
-    fn test_step_index() {
-        assert_eq!(TutorialStep::Welcome.index(), 0);
-        assert_eq!(TutorialStep::Complete.index(), 8);
-    }
-
-    #[test]
-    fn test_step_next_from_last() {
-        let next = TutorialStep::Complete.next();
-        assert_eq!(next, TutorialStep::Complete);
     }
 }

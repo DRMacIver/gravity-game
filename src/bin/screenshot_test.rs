@@ -32,7 +32,7 @@ async fn main() {
     phase_main_menu(&mut screenshots).await;
 
     // =========================================================
-    // PHASE B: Tutorial flow (original test)
+    // PHASE B: Tutorial flow (new narrative flow)
     // =========================================================
     phase_tutorial(&mut screenshots).await;
 
@@ -159,7 +159,28 @@ async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>
     }
     frame!(InputState::empty(0.1), capture "step_welcome");
 
-    // === Map Navigation (pan with W key) ===
+    // === ViewMarket step (default panel is Market, wait for timer > 1s) ===
+    // The tutorial game starts with Market panel open by default
+    game.ui_panel = Some(UiPanel::Market);
+    for _ in 0..14 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+    }
+    frame!(InputState::empty(0.1), capture "step_view_market");
+
+    advance_if_stuck(&mut tut);
+
+    // === BuyGoods step (buy some Water) ===
+    game.buy_resource(Resource::Water);
+    for _ in 0..2 {
+        frame!(InputState::empty(0.016));
+        next_frame().await;
+    }
+    frame!(InputState::empty(0.016), capture "step_buy_goods");
+
+    advance_if_stuck(&mut tut);
+
+    // === MapNavigation step (pan with W key) ===
     for _ in 0..19 {
         frame!(InputState::empty(0.1).with_key_down(KeyCode::W));
         next_frame().await;
@@ -168,23 +189,23 @@ async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>
 
     advance_if_stuck(&mut tut);
 
-    // === Show Options (press O) ===
+    // === SelectDestination step (press O for suggestions) ===
     frame!(InputState::empty(0.016).with_key_pressed(KeyCode::O));
     next_frame().await;
     for _ in 0..2 {
         frame!(InputState::empty(0.016));
         next_frame().await;
     }
-    frame!(InputState::empty(0.016), capture "step_options");
+    frame!(InputState::empty(0.016), capture "step_select_dest");
 
-    // === Toggle suggestions off with O key (covers line 129: game.show_suggestions = false) ===
+    // === Toggle suggestions off with O key (covers show_suggestions = false) ===
     frame!(InputState::empty(0.016).with_key_pressed(KeyCode::O));
     next_frame().await;
     // Turn them back on for the next step
     frame!(InputState::empty(0.016).with_key_pressed(KeyCode::O));
     next_frame().await;
 
-    // === Launch Transfer (select suggestion 1, then Enter) ===
+    // === LaunchTransfer step (select suggestion 1, then Enter) ===
     frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Key1));
     next_frame().await;
 
@@ -193,12 +214,7 @@ async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>
         capture "step_transfer_select"
     );
 
-    // Verify we're in transit after launch
-    if matches!(game.state, GameState::InTransit { .. }) {
-        // Good — launched
-    }
-
-    // === Time Warp (press Equal to increase) ===
+    // === InTransit step (press Equal to increase warp, wait for arrival) ===
     frame!(
         InputState::empty(0.016).with_key_pressed(KeyCode::Equal),
         capture "step_in_transit"
@@ -214,45 +230,22 @@ async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>
     }
     assert!(matches!(game.state, GameState::Docked), "Should have arrived and be docked");
 
-    // === Arrival and Trading ===
-    game.buy_resource(Resource::Water);
+    // === SellGoods step (sell Water for profit) ===
+    game.sell_resource(Resource::Water);
     for _ in 0..4 {
         frame!(InputState::empty(0.016));
         next_frame().await;
     }
-    frame!(InputState::empty(0.016), capture "step_arrived");
+    frame!(InputState::empty(0.016), capture "step_sell_goods");
 
-    // === Check Events (Tab to Events, accept) ===
-    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Tab));
-    next_frame().await;
+    advance_if_stuck(&mut tut);
 
-    if !game.available_events.is_empty() {
-        game.accept_event(0);
-    }
-    if game.active_missions.is_empty() {
-        game.active_missions.push(Mission {
-            description: "Test mission".to_string(),
-            event_type: EventType::Passenger { destination: 2, reward: 1000.0 },
-            accepted_time: 0.0,
-        });
-    }
-    for _ in 0..4 {
-        frame!(InputState::empty(0.016));
-        next_frame().await;
-    }
-    frame!(InputState::empty(0.016), capture "step_events");
-
-    // === Upgrades (Tab to Upgrades, wait) ===
-    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Tab));
-    next_frame().await;
-    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Tab));
-    next_frame().await;
-
+    // === Explore step (wait for timer > 3s) ===
     for _ in 0..39 {
         frame!(InputState::empty(0.1));
         next_frame().await;
     }
-    frame!(InputState::empty(0.1), capture "step_upgrades");
+    frame!(InputState::empty(0.1), capture "step_explore");
 
     // === Complete ===
     while tut.step != TutorialStep::Complete {
@@ -263,6 +256,20 @@ async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>
         next_frame().await;
     }
     frame!(InputState::empty(0.016), capture "step_complete");
+
+    // === Double-Esc test ===
+    // First Esc — should show pending state
+    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Escape));
+    next_frame().await;
+    assert!(tut.is_esc_pending());
+    frame!(InputState::empty(0.016), capture "step_esc_pending");
+
+    // Let timer expire (>3s)
+    for _ in 0..40 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+    }
+    assert!(!tut.is_esc_pending());
 }
 
 // === Phase C: Normal game — comprehensive render coverage ===
