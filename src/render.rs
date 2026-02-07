@@ -685,11 +685,8 @@ fn draw_system_map(game: &Game) {
                 draw_trajectory(&options[*selected].waypoints, game, TRAJECTORY);
             }
         }
-        GameState::InTransit { to, ref transfer, .. } => {
-            // Smoothly adjust the entire trajectory to track the moving body.
-            let dest_pos = game.system.body_position(*to, game.time);
-            let wps = crate::transfer::adjust_waypoints(&transfer.waypoints, dest_pos);
-            draw_trajectory(&wps, game, TRAJECTORY);
+        GameState::InTransit { ref transfer, .. } => {
+            draw_trajectory(&transfer.waypoints, game, TRAJECTORY);
         }
         GameState::Docked => {}
     }

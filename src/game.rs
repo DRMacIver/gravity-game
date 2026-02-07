@@ -7,7 +7,7 @@ use crate::orbit::AU;
 use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
 use crate::ship::{Ship, UpgradeType};
-use crate::transfer::{adjust_waypoints, compute_transfers, interpolate_position, TransferOption};
+use crate::transfer::{compute_transfers, interpolate_position, TransferOption};
 use crate::world::SolarSystem;
 
 #[allow(missing_docs)]
@@ -513,11 +513,9 @@ impl Game {
 
     pub fn ship_position(&self) -> DVec2 {
         match &self.state {
-            GameState::InTransit { to, ref transfer, elapsed, .. } => {
+            GameState::InTransit { ref transfer, elapsed, .. } => {
                 let fraction = elapsed / transfer.travel_time;
-                let dest_pos = self.system.body_position(*to, self.time);
-                let adjusted = adjust_waypoints(&transfer.waypoints, dest_pos);
-                interpolate_position(&adjusted, fraction)
+                interpolate_position(&transfer.waypoints, fraction)
             }
             _ => {
                 self.docked_at.map_or(DVec2::ZERO, |idx| self.system.body_position(idx, self.time))
