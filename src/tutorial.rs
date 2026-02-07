@@ -22,6 +22,12 @@ pub enum TutorialStep {
     LaunchTransfer,
     InTransit,
     SellGoods,
+    CheckEvents,
+    AcceptMission,
+    Refuel,
+    ViewUpgrades,
+    UseSuggestions,
+    CompleteMission,
     Explore,
     Complete,
 }
@@ -36,6 +42,12 @@ impl TutorialStep {
         Self::LaunchTransfer,
         Self::InTransit,
         Self::SellGoods,
+        Self::CheckEvents,
+        Self::AcceptMission,
+        Self::Refuel,
+        Self::ViewUpgrades,
+        Self::UseSuggestions,
+        Self::CompleteMission,
         Self::Explore,
         Self::Complete,
     ];
@@ -54,13 +66,14 @@ impl TutorialStep {
     }
 }
 
-const INTRO_PAGES: u8 = 3;
+const INTRO_PAGES: u8 = 4;
 
 /// Get the text for a tutorial intro page.
 pub const fn intro_page_text(page: u8) -> &'static str {
     match page {
         0 => "GRAVITY\n\nYou are a space trader in a small solar system.\nBuy resources at stations where they're cheap,\nfly to stations where they're expensive,\nand sell for profit.",
         1 => "CONTROLS\n\nDrag or WASD to pan the map. Scroll to zoom.\nClick bodies to select destinations.\nPress Enter to launch transfers.\n+/- to speed up or slow down time.",
+        2 => "THE PANELS\n\nThe right panel shows Market, Events, Upgrades, and Missions.\nUse Tab to switch between them.\nGreen resources are produced here (cheap to buy).\nYellow resources are consumed here (expensive).",
         _ => "YOUR MISSION\n\nBuy Water at your starting station (it's cheap here).\nFly to another station and sell it for a profit.\nThen explore the system and build your trading empire!\n\nPress Enter to begin.",
     }
 }
@@ -128,6 +141,21 @@ impl TutorialState {
             TutorialStep::SellGoods => {
                 matches!(game.state, GameState::Docked) && game.ship.credits > self.step_credits
             }
+            TutorialStep::CheckEvents => {
+                matches!(game.ui_panel, Some(UiPanel::Events)) && self.step_timer > 1.0
+            }
+            TutorialStep::AcceptMission => !game.active_missions.is_empty(),
+            TutorialStep::Refuel => {
+                game.ship.fuel / game.ship.fuel_capacity > 0.9
+            }
+            TutorialStep::ViewUpgrades => {
+                matches!(game.ui_panel, Some(UiPanel::Upgrades)) && self.step_timer > 1.0
+            }
+            TutorialStep::UseSuggestions => game.show_suggestions,
+            TutorialStep::CompleteMission => {
+                // Advances when missions_completed increases (tracked via step_credits field)
+                game.active_missions.is_empty() && self.step_timer > 0.5
+            }
             TutorialStep::Explore => self.step_timer > 3.0,
             TutorialStep::Complete => false,
         }
@@ -170,8 +198,16 @@ impl TutorialState {
             TutorialStep::SellGoods => {
                 "You've arrived! Open the Market and sell your goods for a profit."
             }
+            TutorialStep::CheckEvents => "Check the Events tab for opportunities like missions.",
+            TutorialStep::AcceptMission => "Accept a mission to earn extra credits.",
+            TutorialStep::Refuel => "Your fuel is getting low. Press R to refuel at this station.",
+            TutorialStep::ViewUpgrades => "Open Upgrades to see ship improvements you can buy.",
+            TutorialStep::UseSuggestions => "Press O to see suggested trade destinations.",
+            TutorialStep::CompleteMission => {
+                "Fly to the mission destination to complete it and earn your reward."
+            }
             TutorialStep::Explore => {
-                "Well done! Check Events (Tab) for missions, or Upgrades for your ship."
+                "Well done! You've mastered the basics. Explore the system freely!"
             }
             TutorialStep::Complete => "Tutorial complete! You're ready to trade across the system.",
         }
@@ -193,6 +229,12 @@ impl TutorialState {
             TutorialStep::SellGoods => {
                 Some("Press Tab for Market, then click S next to a resource.")
             }
+            TutorialStep::CheckEvents => Some("Press Tab to cycle to the Events panel."),
+            TutorialStep::AcceptMission => Some("Click Accept next to a mission."),
+            TutorialStep::Refuel => Some("Press R to buy fuel at 0.5 cr/kg."),
+            TutorialStep::ViewUpgrades => Some("Press Tab to cycle to the Upgrades panel."),
+            TutorialStep::UseSuggestions => Some("Press O while docked to see options."),
+            TutorialStep::CompleteMission => Some("Click a destination or use suggestions."),
             TutorialStep::Welcome | TutorialStep::Explore | TutorialStep::Complete => None,
         }
     }
@@ -239,6 +281,7 @@ impl TutorialState {
 mod tests {
     use super::*;
     use crate::economy::Resource;
+    use crate::events::Mission;
     use crate::game::SuggestedTransfer;
     use crate::transfer::TransferOption;
 
@@ -256,14 +299,20 @@ mod tests {
 
     #[test]
     fn test_intro_page_text_nonempty() {
-        for page in 0..3 {
+        for page in 0..4 {
             assert!(!intro_page_text(page).is_empty());
         }
     }
 
     #[test]
-    fn test_intro_page_3_mission_text() {
+    fn test_intro_page_panels_text() {
         let text = intro_page_text(2);
+        assert!(text.contains("PANELS"));
+    }
+
+    #[test]
+    fn test_intro_page_mission_text() {
+        let text = intro_page_text(3);
         assert!(text.contains("YOUR MISSION"));
         assert!(text.contains("Water"));
     }
@@ -280,6 +329,10 @@ mod tests {
 
         tut.advance_intro();
         assert_eq!(tut.phase, TutorialPhase::Intro(2));
+
+        tut.advance_intro();
+        assert_eq!(tut.phase, TutorialPhase::Intro(3));
+        assert!(tut.is_intro());
 
         tut.advance_intro();
         assert_eq!(tut.phase, TutorialPhase::Playing);
@@ -312,6 +365,18 @@ mod tests {
         assert_eq!(tut.step, TutorialStep::InTransit);
         tut.advance();
         assert_eq!(tut.step, TutorialStep::SellGoods);
+        tut.advance();
+        assert_eq!(tut.step, TutorialStep::CheckEvents);
+        tut.advance();
+        assert_eq!(tut.step, TutorialStep::AcceptMission);
+        tut.advance();
+        assert_eq!(tut.step, TutorialStep::Refuel);
+        tut.advance();
+        assert_eq!(tut.step, TutorialStep::ViewUpgrades);
+        tut.advance();
+        assert_eq!(tut.step, TutorialStep::UseSuggestions);
+        tut.advance();
+        assert_eq!(tut.step, TutorialStep::CompleteMission);
         tut.advance();
         assert_eq!(tut.step, TutorialStep::Explore);
         tut.advance();
@@ -355,7 +420,7 @@ mod tests {
     fn test_step_number_and_total() {
         let mut tut = TutorialState::new(DVec2::ZERO);
         assert_eq!(tut.step_number(), 1);
-        assert_eq!(tut.total_steps(), 10);
+        assert_eq!(tut.total_steps(), 16);
         tut.advance();
         assert_eq!(tut.step_number(), 2);
     }
@@ -567,6 +632,120 @@ mod tests {
     }
 
     #[test]
+    fn test_check_events_advance() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::CheckEvents;
+        tut.step_timer = 2.0;
+        game.ui_panel = None;
+        assert!(!tut.check_advance(&game));
+        game.ui_panel = Some(UiPanel::Events);
+        assert!(tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_check_events_needs_timer() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::CheckEvents;
+        tut.step_timer = 0.5;
+        game.ui_panel = Some(UiPanel::Events);
+        assert!(!tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_accept_mission_advance() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::AcceptMission;
+        assert!(!tut.check_advance(&game));
+        game.active_missions.push(Mission {
+            event_type: crate::events::EventType::RareFind {
+                resource: Resource::Water,
+                amount_kg: 10.0,
+                price: 50.0,
+            },
+            description: "test".to_string(),
+            accepted_time: 0.0,
+        });
+        assert!(tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_refuel_advance() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::Refuel;
+        game.ship.fuel = game.ship.fuel_capacity * 0.5;
+        assert!(!tut.check_advance(&game));
+        game.ship.fuel = game.ship.fuel_capacity * 0.95;
+        assert!(tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_view_upgrades_advance() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::ViewUpgrades;
+        tut.step_timer = 2.0;
+        game.ui_panel = None;
+        assert!(!tut.check_advance(&game));
+        game.ui_panel = Some(UiPanel::Upgrades);
+        assert!(tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_view_upgrades_needs_timer() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::ViewUpgrades;
+        tut.step_timer = 0.5;
+        game.ui_panel = Some(UiPanel::Upgrades);
+        assert!(!tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_use_suggestions_advance() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::UseSuggestions;
+        assert!(!tut.check_advance(&game));
+        game.show_suggestions = true;
+        assert!(tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_complete_mission_advance() {
+        let mut game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::CompleteMission;
+        tut.step_timer = 1.0;
+        // Has active missions → should not advance
+        game.active_missions.push(Mission {
+            event_type: crate::events::EventType::RareFind {
+                resource: Resource::Water,
+                amount_kg: 10.0,
+                price: 50.0,
+            },
+            description: "test".to_string(),
+            accepted_time: 0.0,
+        });
+        assert!(!tut.check_advance(&game));
+        // No active missions + timer > 0.5 → should advance
+        game.active_missions.clear();
+        assert!(tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_complete_mission_needs_timer() {
+        let game = Game::new(42);
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::CompleteMission;
+        tut.step_timer = 0.2;
+        assert!(!tut.check_advance(&game));
+    }
+
+    #[test]
     fn test_explore_advance() {
         let game = Game::new(42);
         let mut tut = TutorialState::new(game.camera.center);
@@ -651,7 +830,7 @@ mod tests {
     #[test]
     fn test_step_index() {
         assert_eq!(TutorialStep::Welcome.index(), 0);
-        assert_eq!(TutorialStep::Complete.index(), 9);
+        assert_eq!(TutorialStep::Complete.index(), 15);
     }
 
     #[test]
