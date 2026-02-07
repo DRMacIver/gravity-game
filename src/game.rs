@@ -244,6 +244,18 @@ impl Game {
             }
         }
 
+        // Check for expired missions
+        let mut expired = Vec::new();
+        for (i, mission) in self.active_missions.iter().enumerate() {
+            if mission.is_expired(self.time) {
+                expired.push(i);
+            }
+        }
+        for &i in expired.iter().rev() {
+            self.active_missions.remove(i);
+            self.notifications.push(("Mission expired — too late!".to_string(), 5.0));
+        }
+
         if let GameState::InTransit { from: _, to, ref transfer, ref mut elapsed } = self.state {
             *elapsed += game_dt;
             if *elapsed >= transfer.travel_time {
@@ -575,6 +587,23 @@ impl Game {
                 }
                 EventType::BroadcastRequest { .. } => {
                     self.notifications.push(("Noted broadcast request".to_string(), 3.0));
+                }
+                EventType::Distress { .. } => {
+                    self.active_missions.push(Mission {
+                        description: event.description.clone(),
+                        event_type: event.event_type,
+                        accepted_time: self.time,
+                    });
+                    self.notifications.push(("Distress mission accepted! Hurry!".to_string(), 3.0));
+                }
+                EventType::Smuggle { .. } => {
+                    self.active_missions.push(Mission {
+                        description: event.description.clone(),
+                        event_type: event.event_type,
+                        accepted_time: self.time,
+                    });
+                    self.notifications
+                        .push(("Smuggling contract accepted. Be careful.".to_string(), 3.0));
                 }
                 _ => {
                     self.active_missions.push(Mission {
@@ -1023,6 +1052,53 @@ mod tests {
         game.accept_event(0);
         assert!(game.ship.cargo_amount(Resource::Water) > 0.0);
         assert!(game.ship.credits < credits_before);
+    }
+
+    #[test]
+    fn test_accept_distress_event() {
+        let mut game = Game::new(42);
+        game.available_events = vec![crate::events::Event {
+            description: "Distress!".to_string(),
+            event_type: EventType::Distress { destination: 2, reward: 5000.0, deadline: 1e7 },
+        }];
+        game.accept_event(0);
+        assert_eq!(game.active_missions.len(), 1);
+        assert!(game.notifications.iter().any(|(s, _)| s.contains("Distress")));
+    }
+
+    #[test]
+    fn test_accept_smuggle_event() {
+        let mut game = Game::new(42);
+        game.available_events = vec![crate::events::Event {
+            description: "Smuggle!".to_string(),
+            event_type: EventType::Smuggle {
+                destination: 2,
+                resource: Resource::Electronics,
+                amount_kg: 50.0,
+                reward: 10000.0,
+                fine_chance: 0.2,
+            },
+        }];
+        game.accept_event(0);
+        assert_eq!(game.active_missions.len(), 1);
+        assert!(game.notifications.iter().any(|(s, _)| s.contains("Smuggling")));
+    }
+
+    #[test]
+    fn test_mission_expiry() {
+        let mut game = Game::new(42);
+        game.active_missions.push(Mission {
+            description: "Distress rescue".to_string(),
+            event_type: EventType::Distress { destination: 5, reward: 5000.0, deadline: 100.0 },
+            accepted_time: 0.0,
+        });
+        game.time = 50.0;
+        game.paused = false;
+        // Advance past deadline
+        game.time_warp = 200.0;
+        game.update(1.0);
+        assert!(game.active_missions.is_empty());
+        assert!(game.notifications.iter().any(|(s, _)| s.contains("expired")));
     }
 
     #[test]

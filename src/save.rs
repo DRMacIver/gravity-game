@@ -116,6 +116,9 @@ const fn event_kind_str(et: &EventType) -> &'static str {
         EventType::Delivery { .. } => "delivery",
         EventType::BroadcastRequest { .. } => "broadcast",
         EventType::RareFind { .. } => "rare_find",
+        EventType::Distress { .. } => "distress",
+        EventType::Smuggle { .. } => "smuggle",
+        EventType::Survey { .. } => "survey",
     }
 }
 
@@ -235,6 +238,20 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
             ),
             EventType::RareFind { resource, amount_kg, price } => {
                 (None, Some(*price), Some(resource.name()), Some(*amount_kg), None, None)
+            }
+            EventType::Distress { destination, reward, deadline } => {
+                (Some(*destination), Some(*reward), None, None, None, Some(*deadline))
+            }
+            EventType::Smuggle { destination, resource, amount_kg, reward, fine_chance } => (
+                Some(*destination),
+                Some(*reward),
+                Some(resource.name()),
+                Some(*amount_kg),
+                Some(*fine_chance),
+                None,
+            ),
+            EventType::Survey { destination, reward } => {
+                (Some(*destination), Some(*reward), None, None, None, None)
             }
         };
         conn.execute(
@@ -466,6 +483,32 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
                         .ok_or_else(|| SaveError::Corrupt("missing resource".into()))?,
                     amount_kg: amount.ok_or_else(|| SaveError::Corrupt("missing amount".into()))?,
                     price: reward.ok_or_else(|| SaveError::Corrupt("missing price".into()))?,
+                },
+                "distress" => EventType::Distress {
+                    destination: dest
+                        .ok_or_else(|| SaveError::Corrupt("missing destination".into()))?
+                        as usize,
+                    reward: reward.ok_or_else(|| SaveError::Corrupt("missing reward".into()))?,
+                    deadline: deadline
+                        .ok_or_else(|| SaveError::Corrupt("missing deadline".into()))?,
+                },
+                "smuggle" => EventType::Smuggle {
+                    destination: dest
+                        .ok_or_else(|| SaveError::Corrupt("missing destination".into()))?
+                        as usize,
+                    resource: res_name
+                        .as_deref()
+                        .and_then(Resource::from_name)
+                        .ok_or_else(|| SaveError::Corrupt("missing resource".into()))?,
+                    amount_kg: amount.ok_or_else(|| SaveError::Corrupt("missing amount".into()))?,
+                    reward: reward.ok_or_else(|| SaveError::Corrupt("missing reward".into()))?,
+                    fine_chance: bonus.unwrap_or(0.2),
+                },
+                "survey" => EventType::Survey {
+                    destination: dest
+                        .ok_or_else(|| SaveError::Corrupt("missing destination".into()))?
+                        as usize,
+                    reward: reward.ok_or_else(|| SaveError::Corrupt("missing reward".into()))?,
                 },
                 other => return Err(SaveError::Corrupt(format!("unknown event kind: {other}"))),
             };
@@ -801,6 +844,24 @@ mod tests {
                 price: 0.0,
             }),
             "rare_find"
+        );
+        assert_eq!(
+            event_kind_str(&EventType::Distress { destination: 0, reward: 0.0, deadline: 0.0 }),
+            "distress"
+        );
+        assert_eq!(
+            event_kind_str(&EventType::Smuggle {
+                destination: 0,
+                resource: Resource::Water,
+                amount_kg: 0.0,
+                reward: 0.0,
+                fine_chance: 0.0,
+            }),
+            "smuggle"
+        );
+        assert_eq!(
+            event_kind_str(&EventType::Survey { destination: 0, reward: 0.0 }),
+            "survey"
         );
     }
 

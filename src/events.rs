@@ -9,15 +9,20 @@ pub enum EventType {
     Delivery { destination: usize, resource: Resource, amount_kg: f64, reward: f64 },
     BroadcastRequest { body: usize, resource: Resource, bonus_multiplier: f64, deadline: f64 },
     RareFind { resource: Resource, amount_kg: f64, price: f64 },
+    Distress { destination: usize, reward: f64, deadline: f64 },
+    Smuggle { destination: usize, resource: Resource, amount_kg: f64, reward: f64, fine_chance: f64 },
+    Survey { destination: usize, reward: f64 },
 }
 
 impl EventType {
     /// Returns the destination body index for events that have one.
     pub const fn destination_body(&self) -> Option<usize> {
         match self {
-            Self::Passenger { destination, .. } | Self::Delivery { destination, .. } => {
-                Some(*destination)
-            }
+            Self::Passenger { destination, .. }
+            | Self::Delivery { destination, .. }
+            | Self::Distress { destination, .. }
+            | Self::Smuggle { destination, .. }
+            | Self::Survey { destination, .. } => Some(*destination),
             Self::BroadcastRequest { body, .. } => Some(*body),
             Self::RareFind { .. } => None,
         }
@@ -37,6 +42,16 @@ pub struct Mission {
     pub description: String,
     pub event_type: EventType,
     pub accepted_time: f64,
+}
+
+impl Mission {
+    /// Check if a timed mission has expired.
+    pub fn is_expired(&self, current_time: f64) -> bool {
+        match &self.event_type {
+            EventType::Distress { deadline, .. } => current_time > *deadline,
+            _ => false,
+        }
+    }
 }
 
 /// Generate random events available at a given body.
@@ -109,12 +124,76 @@ pub fn generate_events(
         let amount_kg = rng.gen_range(5.0, 50.0);
         let price = resource.base_price() * rng.gen_range(0.1, 0.4);
         let res_name = resource.name();
+        let stories = [
+            format!("A salvager pulls alongside with {amount_kg:.0} kg of {res_name}. \"Found this floating in the debris field. It's yours for {price:.1} cr/kg.\""),
+            format!("An old prospector docks with a battered cargo pod. Inside: {amount_kg:.0} kg of {res_name}. They'll part with it for {price:.1} cr/kg."),
+        ];
         events.push(Event {
-            description: format!(
-                "Salvager offers {amount_kg:.0} kg of {res_name} at {price:.1} cr/kg"
-            ),
+            description: stories[rng.gen_range(0.0, stories.len() as f64) as usize % stories.len()].clone(),
             event_type: EventType::RareFind { resource, amount_kg, price },
         });
+    }
+
+    // Distress signal (15% chance)
+    if rng.gen_bool(0.15) {
+        let dest = pick_different(rng, &inhabited, body_idx);
+        let reward = rng.gen_range(2000.0, 10000.0);
+        let deadline = current_time + rng.gen_range(5e5, 3e6);
+        let dest_name = &system.bodies[dest].name;
+        let stories = [
+            format!("DISTRESS: A research vessel near {dest_name} reports failing life support. Reward: {reward:.0} cr. Time is critical!"),
+            format!("MAYDAY from {dest_name}: A mining crew is trapped after a hull breach. {reward:.0} cr reward if you reach them in time."),
+            format!("Emergency beacon detected near {dest_name}. Civilian transport needs rescue. {reward:.0} cr for rapid response."),
+        ];
+        events.push(Event {
+            description: stories[rng.gen_range(0.0, stories.len() as f64) as usize % stories.len()].clone(),
+            event_type: EventType::Distress { destination: dest, reward, deadline },
+        });
+    }
+
+    // Smuggling opportunity (10% chance)
+    if rng.gen_bool(0.1) {
+        let dest = pick_different(rng, &inhabited, body_idx);
+        let resource = *rng.pick(ALL_RESOURCES);
+        let amount_kg = rng.gen_range(30.0, 150.0);
+        let reward = amount_kg * resource.base_price() * rng.gen_range(2.5, 4.0);
+        let dest_name = &system.bodies[dest].name;
+        let res_name = resource.name();
+        let stories = [
+            format!("A shady figure whispers: \"Get {amount_kg:.0} kg of {res_name} to {dest_name}. {reward:.0} cr, no questions asked. But the authorities might have questions...\""),
+            format!("An encrypted message: \"Deliver {amount_kg:.0} kg {res_name} to {dest_name}. Payment: {reward:.0} cr. 20% interception risk.\""),
+        ];
+        events.push(Event {
+            description: stories[rng.gen_range(0.0, stories.len() as f64) as usize % stories.len()].clone(),
+            event_type: EventType::Smuggle {
+                destination: dest,
+                resource,
+                amount_kg,
+                reward,
+                fine_chance: 0.2,
+            },
+        });
+    }
+
+    // Survey mission (10% chance — uninhabited bodies)
+    if rng.gen_bool(0.1) {
+        let uninhabited: Vec<usize> = system.bodies.iter().enumerate()
+            .filter(|(i, b)| !b.inhabited && *i != 0 && b.orbit.is_some())
+            .map(|(i, _)| i)
+            .collect();
+        if !uninhabited.is_empty() {
+            let dest = *rng.pick(&uninhabited);
+            let reward = rng.gen_range(3000.0, 8000.0);
+            let dest_name = &system.bodies[dest].name;
+            let stories = [
+                format!("Survey Contract: Conduct a close-range scan of {dest_name}. {reward:.0} cr upon completion. No one's been there in years."),
+                format!("The Science Guild wants data on {dest_name}. Fly there and report back for {reward:.0} cr."),
+            ];
+            events.push(Event {
+                description: stories[rng.gen_range(0.0, stories.len() as f64) as usize % stories.len()].clone(),
+                event_type: EventType::Survey { destination: dest, reward },
+            });
+        }
     }
 
     events
@@ -146,6 +225,34 @@ pub fn check_mission_complete(
         EventType::Delivery { destination, resource, amount_kg, reward } => {
             if current_body == *destination && cargo_has(*resource) >= *amount_kg {
                 Some(MissionResult { reward: *reward, remove_cargo: Some((*resource, *amount_kg)) })
+            } else {
+                None
+            }
+        }
+        EventType::Distress { destination, reward, .. } => {
+            if current_body == *destination {
+                Some(MissionResult { reward: *reward, remove_cargo: None })
+            } else {
+                None
+            }
+        }
+        EventType::Smuggle { destination, resource, amount_kg, reward, fine_chance } => {
+            if current_body == *destination && cargo_has(*resource) >= *amount_kg {
+                // Smuggling has a chance of a fine
+                let effective_reward = if *fine_chance > 0.0 {
+                    // Deterministic for now: reduce reward by expected fine
+                    *reward * (1.0 - fine_chance * 0.5)
+                } else {
+                    *reward
+                };
+                Some(MissionResult { reward: effective_reward, remove_cargo: Some((*resource, *amount_kg)) })
+            } else {
+                None
+            }
+        }
+        EventType::Survey { destination, reward } => {
+            if current_body == *destination {
+                Some(MissionResult { reward: *reward, remove_cargo: None })
             } else {
                 None
             }
@@ -326,6 +433,134 @@ mod tests {
     fn test_destination_body_rare_find() {
         let et = EventType::RareFind { resource: Resource::Data, amount_kg: 10.0, price: 50.0 };
         assert_eq!(et.destination_body(), None);
+    }
+
+    #[test]
+    fn test_distress_mission_complete() {
+        let mission = Mission {
+            description: "test distress".to_string(),
+            event_type: EventType::Distress { destination: 5, reward: 5000.0, deadline: 1e7 },
+            accepted_time: 0.0,
+        };
+        let result = check_mission_complete(&mission, 5, |_| 0.0);
+        assert!(result.is_some());
+        assert!((result.unwrap().reward - 5000.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_distress_mission_wrong_destination() {
+        let mission = Mission {
+            description: "test distress".to_string(),
+            event_type: EventType::Distress { destination: 5, reward: 5000.0, deadline: 1e7 },
+            accepted_time: 0.0,
+        };
+        assert!(check_mission_complete(&mission, 3, |_| 0.0).is_none());
+    }
+
+    #[test]
+    fn test_distress_expired() {
+        let mission = Mission {
+            description: "test distress".to_string(),
+            event_type: EventType::Distress { destination: 5, reward: 5000.0, deadline: 1000.0 },
+            accepted_time: 0.0,
+        };
+        assert!(mission.is_expired(2000.0));
+        assert!(!mission.is_expired(500.0));
+    }
+
+    #[test]
+    fn test_passenger_not_expired() {
+        let mission = Mission {
+            description: "test".to_string(),
+            event_type: EventType::Passenger { destination: 5, reward: 1000.0 },
+            accepted_time: 0.0,
+        };
+        assert!(!mission.is_expired(1e10));
+    }
+
+    #[test]
+    fn test_smuggle_mission_complete() {
+        let mission = Mission {
+            description: "test smuggle".to_string(),
+            event_type: EventType::Smuggle {
+                destination: 5,
+                resource: Resource::Electronics,
+                amount_kg: 50.0,
+                reward: 10000.0,
+                fine_chance: 0.2,
+            },
+            accepted_time: 0.0,
+        };
+        let result = check_mission_complete(&mission, 5, |r| {
+            if r == Resource::Electronics { 60.0 } else { 0.0 }
+        });
+        assert!(result.is_some());
+        let r = result.unwrap();
+        assert!(r.reward > 0.0);
+        assert!(r.reward < 10000.0); // Reduced by fine chance
+        assert!(r.remove_cargo.is_some());
+    }
+
+    #[test]
+    fn test_smuggle_insufficient_cargo() {
+        let mission = Mission {
+            description: "test smuggle".to_string(),
+            event_type: EventType::Smuggle {
+                destination: 5,
+                resource: Resource::Electronics,
+                amount_kg: 50.0,
+                reward: 10000.0,
+                fine_chance: 0.2,
+            },
+            accepted_time: 0.0,
+        };
+        assert!(check_mission_complete(&mission, 5, |_| 10.0).is_none());
+    }
+
+    #[test]
+    fn test_survey_mission_complete() {
+        let mission = Mission {
+            description: "test survey".to_string(),
+            event_type: EventType::Survey { destination: 5, reward: 3000.0 },
+            accepted_time: 0.0,
+        };
+        let result = check_mission_complete(&mission, 5, |_| 0.0);
+        assert!(result.is_some());
+        assert!((result.unwrap().reward - 3000.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_survey_wrong_destination() {
+        let mission = Mission {
+            description: "test survey".to_string(),
+            event_type: EventType::Survey { destination: 5, reward: 3000.0 },
+            accepted_time: 0.0,
+        };
+        assert!(check_mission_complete(&mission, 3, |_| 0.0).is_none());
+    }
+
+    #[test]
+    fn test_destination_body_distress() {
+        let et = EventType::Distress { destination: 5, reward: 5000.0, deadline: 1e7 };
+        assert_eq!(et.destination_body(), Some(5));
+    }
+
+    #[test]
+    fn test_destination_body_smuggle() {
+        let et = EventType::Smuggle {
+            destination: 8,
+            resource: Resource::Electronics,
+            amount_kg: 50.0,
+            reward: 10000.0,
+            fine_chance: 0.2,
+        };
+        assert_eq!(et.destination_body(), Some(8));
+    }
+
+    #[test]
+    fn test_destination_body_survey() {
+        let et = EventType::Survey { destination: 12, reward: 3000.0 };
+        assert_eq!(et.destination_body(), Some(12));
     }
 
     #[test]
