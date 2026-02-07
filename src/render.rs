@@ -984,11 +984,19 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
             draw_text(&format!("{:.1}", entry.sell_price), px + 210.0, y + 18.0, 17.0, TEXT);
             draw_text(&format!("{have:.0}"), px + 270.0, y + 18.0, 17.0, TEXT);
 
-            if simple_button(px + 325.0, y, 30.0, 24.0, "B", input) {
+            // B = buy trade_amount, BA = buy max, S = sell trade_amount, SA = sell all
+            let btn_x = px + 310.0;
+            if simple_button(btn_x, y, 22.0, 24.0, "B", input) {
                 game.buy_resource(entry.resource);
             }
-            if simple_button(px + 360.0, y, 30.0, 24.0, "S", input) {
+            if simple_button(btn_x + 24.0, y, 22.0, 24.0, "+", input) {
+                game.buy_max_resource(entry.resource);
+            }
+            if simple_button(btn_x + 50.0, y, 22.0, 24.0, "S", input) {
                 game.sell_resource(entry.resource);
+            }
+            if simple_button(btn_x + 74.0, y, 22.0, 24.0, "-", input) {
+                game.sell_all_resource(entry.resource);
             }
             y += LINE_H;
         }

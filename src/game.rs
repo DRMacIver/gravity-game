@@ -429,7 +429,11 @@ impl Game {
             if let Some(market) = &self.system.bodies[body_idx].market {
                 if let Some(price) = market.buy_price(resource) {
                     let total_cost = price * amount;
-                    if self.ship.credits >= total_cost && self.ship.add_cargo(resource, amount) {
+                    if self.ship.credits < total_cost {
+                        self.notifications.push(("Not enough credits".to_string(), 3.0));
+                    } else if !self.ship.add_cargo(resource, amount) {
+                        self.notifications.push(("Cargo hold full".to_string(), 3.0));
+                    } else {
                         self.ship.credits -= total_cost;
                     }
                 }
@@ -440,6 +444,7 @@ impl Game {
     pub fn sell_resource(&mut self, resource: Resource) {
         let amount = self.trade_amount.min(self.ship.cargo_amount(resource));
         if amount < 0.01 {
+            self.notifications.push(("Nothing to sell".to_string(), 3.0));
             return;
         }
         if let Some(body_idx) = self.docked_at {
@@ -448,6 +453,53 @@ impl Game {
                     let total_value = price * amount;
                     if self.ship.remove_cargo(resource, amount) {
                         self.ship.credits += total_value;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Buy as much of a resource as credits and cargo space allow.
+    pub fn buy_max_resource(&mut self, resource: Resource) {
+        if let Some(body_idx) = self.docked_at {
+            if let Some(market) = &self.system.bodies[body_idx].market {
+                if let Some(price) = market.buy_price(resource) {
+                    let max_by_credits = self.ship.credits / price;
+                    let max_by_space = self.ship.cargo_space_remaining();
+                    let amount = max_by_credits.min(max_by_space).floor();
+                    if amount < 1.0 {
+                        if max_by_credits < 1.0 {
+                            self.notifications.push(("Not enough credits".to_string(), 3.0));
+                        } else {
+                            self.notifications.push(("Cargo hold full".to_string(), 3.0));
+                        }
+                        return;
+                    }
+                    if self.ship.add_cargo(resource, amount) {
+                        self.ship.credits -= price * amount;
+                        self.notifications
+                            .push((format!("Bought {amount:.0} kg {}", resource.name()), 3.0));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sell all of a resource in the cargo hold.
+    pub fn sell_all_resource(&mut self, resource: Resource) {
+        let amount = self.ship.cargo_amount(resource);
+        if amount < 0.01 {
+            self.notifications.push(("Nothing to sell".to_string(), 3.0));
+            return;
+        }
+        if let Some(body_idx) = self.docked_at {
+            if let Some(market) = &self.system.bodies[body_idx].market {
+                if let Some(price) = market.sell_price(resource) {
+                    let total_value = price * amount;
+                    if self.ship.remove_cargo(resource, amount) {
+                        self.ship.credits += total_value;
+                        self.notifications
+                            .push((format!("Sold {amount:.0} kg for {total_value:.0} cr"), 3.0));
                     }
                 }
             }
@@ -669,6 +721,72 @@ mod tests {
         assert!(game.ship.credits < start_credits);
         assert!(game.ship.cargo_amount(Resource::Water) > 0.0);
         game.sell_resource(Resource::Water);
+    }
+
+    #[test]
+    fn test_buy_not_enough_credits() {
+        let mut game = Game::new(42);
+        game.ship.credits = 0.0;
+        game.buy_resource(Resource::Data); // Expensive resource
+        assert!(game.notifications.iter().any(|(s, _)| s.contains("Not enough credits")));
+    }
+
+    #[test]
+    fn test_buy_cargo_full() {
+        let mut game = Game::new(42);
+        game.ship.credits = 1_000_000.0;
+        game.ship.add_cargo(Resource::Water, game.ship.cargo_capacity);
+        game.buy_resource(Resource::Data);
+        assert!(game.notifications.iter().any(|(s, _)| s.contains("Cargo hold full")));
+    }
+
+    #[test]
+    fn test_sell_nothing() {
+        let mut game = Game::new(42);
+        game.sell_resource(Resource::Data);
+        assert!(game.notifications.iter().any(|(s, _)| s.contains("Nothing to sell")));
+    }
+
+    #[test]
+    fn test_buy_max_resource() {
+        let mut game = Game::new(42);
+        game.ship.credits = 1_000_000.0;
+        game.buy_max_resource(Resource::Water);
+        assert!(game.ship.cargo_amount(Resource::Water) > 0.0);
+        assert!(game.notifications.iter().any(|(s, _)| s.contains("Bought")));
+    }
+
+    #[test]
+    fn test_buy_max_no_credits() {
+        let mut game = Game::new(42);
+        game.ship.credits = 0.0;
+        game.buy_max_resource(Resource::Water);
+        assert!(game.notifications.iter().any(|(s, _)| s.contains("Not enough credits")));
+    }
+
+    #[test]
+    fn test_buy_max_cargo_full() {
+        let mut game = Game::new(42);
+        game.ship.credits = 1_000_000.0;
+        game.ship.add_cargo(Resource::Water, game.ship.cargo_capacity);
+        game.buy_max_resource(Resource::Data);
+        assert!(game.notifications.iter().any(|(s, _)| s.contains("Cargo hold full")));
+    }
+
+    #[test]
+    fn test_sell_all_resource() {
+        let mut game = Game::new(42);
+        game.ship.add_cargo(Resource::Water, 100.0);
+        game.sell_all_resource(Resource::Water);
+        assert!(game.ship.cargo_amount(Resource::Water) < 0.01);
+        assert!(game.notifications.iter().any(|(s, _)| s.contains("Sold")));
+    }
+
+    #[test]
+    fn test_sell_all_nothing() {
+        let mut game = Game::new(42);
+        game.sell_all_resource(Resource::Data);
+        assert!(game.notifications.iter().any(|(s, _)| s.contains("Nothing to sell")));
     }
 
     #[test]
