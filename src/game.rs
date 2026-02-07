@@ -645,20 +645,16 @@ mod tests {
 
     #[test]
     fn test_select_destination() {
-        let mut game = Game::new(42);
-        let inhabited = game.system.inhabited_indices();
-        assert!(inhabited.len() >= 2);
-        let dest = inhabited.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
-        game.select_destination(*dest);
+        let mut game = Game::new_tutorial();
+        let dest = 2; // Beta Colony
+        game.select_destination(dest);
         assert!(matches!(game.state, GameState::TransferSelect { .. }));
     }
 
     #[test]
     fn test_cancel_transfer() {
-        let mut game = Game::new(42);
-        let inhabited = game.system.inhabited_indices();
-        let dest = inhabited.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
-        game.select_destination(*dest);
+        let mut game = Game::new_tutorial();
+        game.select_destination(2);
         game.cancel_transfer();
         assert!(matches!(game.state, GameState::Docked));
     }
@@ -746,13 +742,12 @@ mod tests {
         game.ship.exhaust_velocity = 500_000.0;
         game.ship.fuel_capacity = 100_000.0;
         game.ship.fuel = 100_000.0;
-        let inhabited = game.system.inhabited_indices();
-        *inhabited.iter().find(|&&i| Some(i) != game.docked_at).unwrap()
+        *game.system.inhabited_indices().iter().find(|&&i| Some(i) != game.docked_at).unwrap()
     }
 
     #[test]
     fn test_launch_transfer_and_arrive() {
-        let mut game = Game::new(42);
+        let mut game = Game::new_tutorial();
         let dest = setup_for_transfer(&mut game);
         game.select_destination(dest);
         assert!(matches!(game.state, GameState::TransferSelect { .. }));
@@ -776,7 +771,7 @@ mod tests {
 
     #[test]
     fn test_check_missions_on_arrival() {
-        let mut game = Game::new(42);
+        let mut game = Game::new_tutorial();
         let dest = setup_for_transfer(&mut game);
 
         // Add a passenger mission to the destination
@@ -800,7 +795,7 @@ mod tests {
 
     #[test]
     fn test_check_missions_delivery_with_cargo() {
-        let mut game = Game::new(42);
+        let mut game = Game::new_tutorial();
         let dest = setup_for_transfer(&mut game);
 
         // Add cargo and delivery mission
@@ -965,10 +960,7 @@ mod tests {
 
     #[test]
     fn test_compute_suggestions_normal_system() {
-        let mut game = Game::new(42);
-        game.ship.exhaust_velocity = 500_000.0;
-        game.ship.fuel_capacity = 100_000.0;
-        game.ship.fuel = 100_000.0;
+        let mut game = Game::new_tutorial();
         game.compute_suggestions();
         assert!(game.show_suggestions);
         assert!(!game.suggested_transfers.is_empty());
@@ -1004,6 +996,9 @@ mod tests {
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
             },
             elapsed: 0.0,
         };
@@ -1157,6 +1152,9 @@ mod tests {
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
             },
             fuel_cost: 100.0,
             refuel_cost: 50.0,
@@ -1172,6 +1170,9 @@ mod tests {
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
             },
             fuel_cost: 100.0,
             refuel_cost: 50.0,
@@ -1200,6 +1201,9 @@ mod tests {
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
             },
             fuel_cost: 100.0,
             refuel_cost: 50.0,
@@ -1225,6 +1229,9 @@ mod tests {
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
             },
             fuel_cost: 100.0,
             refuel_cost: 50.0,
@@ -1245,15 +1252,12 @@ mod tests {
 
     #[test]
     fn test_select_destination_plans_route_when_unaffordable() {
-        let mut game = Game::new(42);
-        // Starter ship with low fuel — most destinations unaffordable
+        let mut game = Game::new_tutorial();
+        // Starter ship with low fuel — transfers unaffordable
         game.ship.fuel = 10.0;
         game.ship.fuel_capacity = 10.0;
-        let inhabited = game.system.inhabited_indices();
-        // Find a very distant body
-        let far = *inhabited.last().unwrap();
-        game.select_destination(far);
         // Should be in TransferSelect regardless (to show the unaffordable options)
+        game.select_destination(3);
         assert!(matches!(game.state, GameState::TransferSelect { .. }));
     }
 

@@ -365,31 +365,29 @@ impl SolarSystem {
                 market: Some(Market::generate(SettlementType::MiningOutpost, &mut rng)),
             },
             // Beta Colony — 1.5 AU, Trade Station
+            // Positioned so that a near-Hohmann transfer from Alpha at t=0 is feasible.
+            // Ideal start angle ≈ 59° for a 225-day Hohmann from 0.8→1.5 AU.
             Body {
                 name: "Beta Colony".to_string(),
                 mass: 5.972e24 * 1.2,
                 radius: 6e6 * 1.1,
                 body_type: BodyType::Rocky,
                 parent: Some(0),
-                orbit: Some(OrbitalElements::new(AU * 1.5, 0.02, PI * 2.0 / 3.0, PI, STAR_MASS)),
+                orbit: Some(OrbitalElements::new(AU * 1.5, 0.02, 0.0, 1.033, STAR_MASS)),
                 inhabited: true,
                 settlement: Some(SettlementType::TradeStation),
                 market: Some(Market::generate(SettlementType::TradeStation, &mut rng)),
             },
             // Gamma Hub — 3.0 AU, Tech Hub
+            // Positioned for a near-Hohmann from Alpha at t=0.
+            // Ideal start angle ≈ 89° for a 478-day Hohmann from 0.8→3.0 AU.
             Body {
                 name: "Gamma Hub".to_string(),
                 mass: 5.972e24 * 0.8,
                 radius: 6e6 * 0.9,
                 body_type: BodyType::Rocky,
                 parent: Some(0),
-                orbit: Some(OrbitalElements::new(
-                    AU * 3.0,
-                    0.02,
-                    PI * 4.0 / 3.0,
-                    PI * 0.5,
-                    STAR_MASS,
-                )),
+                orbit: Some(OrbitalElements::new(AU * 3.0, 0.02, 0.0, 1.558, STAR_MASS)),
                 inhabited: true,
                 settlement: Some(SettlementType::TechHub),
                 market: Some(Market::generate(SettlementType::TechHub, &mut rng)),

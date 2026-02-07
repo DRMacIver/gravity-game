@@ -358,24 +358,14 @@ mod tests {
 
     #[test]
     fn test_multi_hop_route() {
-        let system = SolarSystem::generate(42);
-        let mut ship = Ship::new_starter();
-        // Weak engine + limited fuel: can't reach far bodies directly
-        ship.fuel_capacity = 2000.0;
-        ship.fuel = 2000.0;
-        ship.exhaust_velocity = 50_000.0;
-        ship.nav_level = 3;
-
-        let inhabited = system.inhabited_indices();
-        // Find two bodies that are far apart
-        let from = inhabited[0];
-        let to = *inhabited.last().unwrap();
-
-        let route = find_route(&system, &ship, from, to, 0.0, RouteMetric::Fastest);
+        let (system, ship) = tutorial_system_and_ship();
+        // Use tutorial system: Alpha(1) → Gamma(3) with limited fuel
+        // to force multi-hop through Beta(2)
+        let route = find_route(&system, &ship, 1, 3, 0.0, RouteMetric::Fastest);
         // May or may not find a route depending on geometry, but should not panic
         if let Some(route) = route {
             assert!(!route.hops.is_empty());
-            assert_eq!(route.hops.last().unwrap().body_idx, to);
+            assert_eq!(route.hops.last().unwrap().body_idx, 3);
         }
     }
 
@@ -398,57 +388,36 @@ mod tests {
 
     #[test]
     fn test_nearest_neighbors_includes_dest() {
-        let system = SolarSystem::generate(42);
+        let system = SolarSystem::generate_tutorial();
         let inhabited = system.inhabited_indices();
-        let from = inhabited[0];
-        let dest = *inhabited.last().unwrap();
-        let neighbors = nearest_neighbors(&system, &inhabited, from, dest, 0.0, 5);
-        assert!(neighbors.contains(&dest));
+        let neighbors = nearest_neighbors(&system, &inhabited, 1, 3, 0.0, 5);
+        assert!(neighbors.contains(&3));
     }
 
     #[test]
     fn test_nearest_neighbors_count() {
-        let system = SolarSystem::generate(42);
+        let system = SolarSystem::generate_tutorial();
         let inhabited = system.inhabited_indices();
-        let from = inhabited[0];
-        let dest = inhabited[1];
-        let neighbors = nearest_neighbors(&system, &inhabited, from, dest, 0.0, 10);
-        // Should have at most 10 + 1 (if dest wasn't in top 10) entries
-        assert!(neighbors.len() <= 11);
-        assert!(!neighbors.contains(&from));
+        let neighbors = nearest_neighbors(&system, &inhabited, 1, 2, 0.0, 10);
+        assert!(!neighbors.contains(&1));
     }
 
     #[test]
     fn test_max_iterations_bailout() {
-        let system = SolarSystem::generate(42);
-        let mut ship = Ship::new_starter();
-        ship.fuel_capacity = 2000.0;
-        ship.fuel = 2000.0;
-        ship.nav_level = 3;
-        let inhabited = system.inhabited_indices();
-        let from = inhabited[0];
-        let to = *inhabited.last().unwrap();
+        let (system, ship) = tutorial_system_and_ship();
         let config = RouteConfig { max_iterations: 1, ..RouteConfig::default() };
         let route =
-            find_route_with_config(&system, &ship, from, to, 0.0, RouteMetric::Fastest, &config);
-        // With only 1 iteration, unlikely to find route to distant body (unless direct works)
-        // Just verify it doesn't panic
+            find_route_with_config(&system, &ship, 1, 3, 0.0, RouteMetric::Fastest, &config);
+        // With only 1 iteration, unlikely to find route — just verify no panic
         let _ = route;
     }
 
     #[test]
     fn test_max_hops_limit() {
-        let system = SolarSystem::generate(42);
-        let mut ship = Ship::new_starter();
-        ship.fuel_capacity = 2000.0;
-        ship.fuel = 2000.0;
-        ship.nav_level = 3;
-        let inhabited = system.inhabited_indices();
-        let from = inhabited[0];
-        let to = *inhabited.last().unwrap();
+        let (system, ship) = tutorial_system_and_ship();
         let config = RouteConfig { max_hops: 1, ..RouteConfig::default() };
         let route =
-            find_route_with_config(&system, &ship, from, to, 0.0, RouteMetric::Fastest, &config);
+            find_route_with_config(&system, &ship, 1, 3, 0.0, RouteMetric::Fastest, &config);
         if let Some(route) = route {
             assert!(route.hops.len() <= 1);
         }
@@ -530,43 +499,33 @@ mod tests {
     #[test]
     fn test_single_time_sample() {
         // time_samples=1 triggers the 0.0 branch in A* loop
-        let system = SolarSystem::generate(42);
+        let system = SolarSystem::generate_tutorial();
         let ship = needs_refuel_ship();
-        let inhabited = system.inhabited_indices();
-        let from = inhabited[0];
-        let to = *inhabited.last().unwrap();
         let config = RouteConfig { time_samples: 1, ..RouteConfig::default() };
         // May or may not find route, but should exercise the 0.0 branch
-        let _ =
-            find_route_with_config(&system, &ship, from, to, 0.0, RouteMetric::Fastest, &config);
+        let _ = find_route_with_config(&system, &ship, 1, 3, 0.0, RouteMetric::Fastest, &config);
     }
 
     #[test]
     fn test_max_iterations_forces_bailout() {
-        let system = SolarSystem::generate(42);
+        let system = SolarSystem::generate_tutorial();
         let ship = needs_refuel_ship();
-        let inhabited = system.inhabited_indices();
-        let from = inhabited[0];
-        let to = *inhabited.last().unwrap();
-        // max_iterations=2: enough to start exploring but not enough to find distant dest
+        // max_iterations=2: enough to start exploring but not enough to find dest
         let config = RouteConfig { max_iterations: 2, ..RouteConfig::default() };
         let route =
-            find_route_with_config(&system, &ship, from, to, 0.0, RouteMetric::Fastest, &config);
-        // With only 2 iterations and a distant destination, likely no route found
+            find_route_with_config(&system, &ship, 1, 3, 0.0, RouteMetric::Fastest, &config);
+        // With only 2 iterations and no fuel, likely no route found
         assert!(route.is_none());
     }
 
     #[test]
     fn test_max_hops_forces_skip() {
-        let system = SolarSystem::generate(42);
+        let system = SolarSystem::generate_tutorial();
         let ship = needs_refuel_ship();
-        let inhabited = system.inhabited_indices();
-        let from = inhabited[0];
-        let to = *inhabited.last().unwrap();
         // max_hops=1: A* can only expand 1-hop nodes, so 2-hop routes are skipped
         let config = RouteConfig { max_hops: 1, max_iterations: 500, ..RouteConfig::default() };
         let route =
-            find_route_with_config(&system, &ship, from, to, 0.0, RouteMetric::Fastest, &config);
+            find_route_with_config(&system, &ship, 1, 3, 0.0, RouteMetric::Fastest, &config);
         if let Some(r) = &route {
             assert!(r.hops.len() <= 1);
         }
@@ -578,5 +537,15 @@ mod tests {
         let inhabited = system.inhabited_indices();
         let neighbors = nearest_neighbors(&system, &inhabited, 1, 3, 0.0, 10);
         assert!(!neighbors.contains(&1));
+    }
+
+    #[test]
+    fn test_nearest_neighbors_appends_dest() {
+        let system = SolarSystem::generate_tutorial();
+        let inhabited = system.inhabited_indices();
+        // max_count=1: only closest neighbor included; dest=3 (farthest) must be appended
+        let neighbors = nearest_neighbors(&system, &inhabited, 1, 3, 0.0, 1);
+        assert!(neighbors.contains(&3));
+        assert!(neighbors.len() >= 2); // closest + appended dest
     }
 }

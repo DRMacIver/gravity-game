@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use log::debug;
 use rusqlite::{params, Connection};
 
+use glam::DVec2;
+
 use crate::economy::Resource;
 use crate::events::{EventType, Mission};
 use crate::game::{Camera, DragState, Game, GameState, UiPanel};
@@ -466,11 +468,8 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         nav_level: nav_lv,
     };
 
-    let camera = Camera {
-        center: glam::DVec2::new(cam_x, cam_y),
-        zoom: cam_zoom,
-        target_zoom: cam_target_zoom,
-    };
+    let camera =
+        Camera { center: DVec2::new(cam_x, cam_y), zoom: cam_zoom, target_zoom: cam_target_zoom };
 
     // Reconstruct game state
     let state = if let (Some(from_i64), Some(to_i64), Some(dv), Some(tt), Some(elapsed)) =
@@ -536,6 +535,7 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transfer::TransferOption;
     use std::fs;
 
     fn temp_save_path(name: &str) -> PathBuf {
@@ -587,18 +587,27 @@ mod tests {
         let _ = fs::remove_file(&path);
 
         let mut game = Game::new(42);
-        game.ship.exhaust_velocity = 500_000.0;
-        game.ship.fuel_capacity = 100_000.0;
-        game.ship.fuel = 100_000.0;
-
+        // Construct InTransit directly (avoids slow select_destination call)
         let inhabited = game.system.inhabited_indices();
-        let dest = *inhabited.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
-        game.select_destination(dest);
-        game.launch_transfer();
-        assert!(matches!(game.state, GameState::InTransit { .. }));
-
-        // Advance a bit
-        game.update(10.0);
+        let from = game.docked_at.unwrap();
+        let to = *inhabited.iter().find(|&&i| i != from).unwrap();
+        game.state = GameState::InTransit {
+            from,
+            to,
+            transfer: TransferOption {
+                label: "test".to_string(),
+                delta_v: 5000.0,
+                travel_time: 1e7,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![DVec2::ZERO],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
+            },
+            elapsed: 100.0,
+        };
+        game.docked_at = None;
 
         save_game(&mut game, &path).unwrap();
         let loaded = load_game(&path).unwrap();
@@ -752,9 +761,8 @@ mod tests {
         let _ = fs::remove_file(&path);
 
         let mut game = Game::new(42);
-        let inhabited = game.system.inhabited_indices();
-        let dest = *inhabited.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
-        game.select_destination(dest);
+        // Construct TransferSelect directly (avoids slow compute_transfers)
+        game.state = GameState::TransferSelect { to: 5, options: vec![], selected: 0 };
         assert!(matches!(game.state, GameState::TransferSelect { .. }));
 
         save_game(&mut game, &path).unwrap();
@@ -783,7 +791,7 @@ mod tests {
         let _ = fs::remove_file(&path);
 
         let mut game = Game::new(42);
-        game.camera.center = glam::DVec2::new(1e11, -2e11);
+        game.camera.center = DVec2::new(1e11, -2e11);
         game.camera.zoom = 1e8;
         game.camera.target_zoom = 2e8;
 

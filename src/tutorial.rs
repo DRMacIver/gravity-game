@@ -437,17 +437,12 @@ mod tests {
 
     #[test]
     fn test_select_destination_advance_transfer_select() {
-        let mut game = Game::new(42);
+        let mut game = Game::new_tutorial();
         let mut tut = TutorialState::new(game.camera.center);
         tut.step = TutorialStep::SelectDestination;
         assert!(!tut.check_advance(&game));
         // Enter TransferSelect
-        game.ship.exhaust_velocity = 500_000.0;
-        game.ship.fuel_capacity = 100_000.0;
-        game.ship.fuel = 100_000.0;
-        let inhabited = game.system.inhabited_indices();
-        let dest = *inhabited.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
-        game.select_destination(dest);
+        game.select_destination(2); // Beta Colony
         assert!(tut.check_advance(&game));
     }
 
@@ -466,6 +461,9 @@ mod tests {
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
             },
         });
         assert!(tut.check_advance(&game));
@@ -473,18 +471,13 @@ mod tests {
 
     #[test]
     fn test_launch_transfer_advance() {
-        let mut game = Game::new(42);
+        let mut game = Game::new_tutorial();
         let mut tut = TutorialState::new(game.camera.center);
         tut.step = TutorialStep::LaunchTransfer;
         assert!(!tut.check_advance(&game));
 
         // Set up transit
-        game.ship.exhaust_velocity = 500_000.0;
-        game.ship.fuel_capacity = 100_000.0;
-        game.ship.fuel = 100_000.0;
-        let inhabited = game.system.inhabited_indices();
-        let dest = *inhabited.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
-        game.select_destination(dest);
+        game.select_destination(2); // Beta Colony
         game.launch_transfer();
         assert!(tut.check_advance(&game));
     }
@@ -525,6 +518,9 @@ mod tests {
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
             },
             elapsed: 0.0,
         };
@@ -561,6 +557,9 @@ mod tests {
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
             },
             elapsed: 0.0,
         };

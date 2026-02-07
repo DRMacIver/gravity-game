@@ -688,6 +688,9 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
         fuel_required: 100.0,
         affordable: true,
         waypoints: vec![glam::DVec2::ZERO, glam::DVec2::new(1e11, 0.0)],
+        departure_vel: DVec2::ZERO,
+        orbital_vel: DVec2::ZERO,
+        arrival_pos: DVec2::ZERO,
     };
     let make_route = |fuel_cost: f64| Route {
         hops: vec![RouteHop {

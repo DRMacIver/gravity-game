@@ -15,9 +15,24 @@ pub struct TransferOption {
     pub fuel_required: f64,
     pub affordable: bool,
     pub waypoints: Vec<DVec2>,
+    /// Departure velocity from the Lambert solver (for verification).
+    pub departure_vel: DVec2,
+    /// Orbital velocity at departure (for verification).
+    pub orbital_vel: DVec2,
+    /// Target arrival position (where the body will be at arrival time).
+    pub arrival_pos: DVec2,
 }
 
+/// Number of Velocity Verlet steps for final trajectory rendering.
+const VERLET_STEPS: i32 = 200;
+/// Coarser step count for the travel-time search phase.
+const VERLET_STEPS_FAST: i32 = 50;
+
 /// Compute transfer options between two bodies.
+///
+/// Each option has a unique trajectory computed via Lambert's problem:
+/// the departure velocity is found so that the ship arrives at the
+/// destination body's future position after the given travel time.
 pub fn compute_transfers(
     system: &SolarSystem,
     ship: &Ship,
@@ -26,59 +41,62 @@ pub fn compute_transfers(
     current_time: f64,
 ) -> Vec<TransferOption> {
     let from_pos = system.body_position(from_idx, current_time);
-    let to_pos = system.body_position(to_idx, current_time);
-
     let r1 = from_pos.length().max(1.0);
-    let r2 = to_pos.length().max(1.0);
+    let r2 = system.approx_star_distance(to_idx).max(1.0);
 
-    // Use the destination's semi-major axis as the target radius so the
-    // trajectory lands exactly on the rendered orbit.  The departure uses the
-    // ship's actual distance from the star.
-    let a2 = system.approx_star_distance(to_idx).max(r2);
-
-    let a_transfer = (r1 + a2) / 2.0;
+    // Hohmann time as a scaling reference
+    let a_transfer = (r1 + r2) / 2.0;
     let hohmann_time = PI * (a_transfer.powi(3) / (G * system.star_mass)).sqrt();
 
-    // Hohmann delta-v (two impulses)
-    let a1 = system.approx_star_distance(from_idx).max(r1);
-    let v1 = orbital_speed(system.star_mass, r1, a1);
-    let v_transfer_depart = orbital_speed(system.star_mass, r1, a_transfer);
-    let dv1 = (v_transfer_depart - v1).abs();
+    // Departure orbital velocity (for delta-v calculation)
+    let orbital_vel = departure_velocity(system, from_idx, current_time);
 
-    let v2 = orbital_speed(system.star_mass, r2, a2);
-    let v_transfer_arrive = orbital_speed(system.star_mass, r2, a_transfer);
-    let dv2 = (v2 - v_transfer_arrive).abs();
+    // Find the travel time that minimises departure delta-v (coarse search)
+    let base_time = find_min_energy_time(
+        system,
+        to_idx,
+        current_time,
+        system.star_mass,
+        from_pos,
+        orbital_vel,
+        hohmann_time,
+    );
 
-    // Add escape/capture delta-v for moons
+    // Moon escape/capture costs
     let escape_dv = escape_delta_v(system, from_idx);
     let capture_dv = escape_delta_v(system, to_idx);
 
-    let base_dv = (dv1 + dv2 + escape_dv + capture_dv).max(100.0);
-
     let num_options = nav_options(ship.nav_level);
-
-    let time_multipliers: &[f64] = &[1.5, 1.0, 0.6, 0.35, 0.2, 0.1, 0.05];
-    let dv_multipliers: &[f64] = &[0.8, 1.0, 1.6, 2.8, 5.0, 10.0, 20.0];
+    // Multipliers relative to the optimal base time.
+    // 1.0 = cheapest (optimal), decreasing = faster & more expensive.
+    let time_multipliers: &[f64] = &[1.0, 0.8, 0.6, 0.4, 0.25, 0.12, 0.06];
     let labels: &[&str] =
-        &["Slow Drift", "Economy", "Standard", "Express", "Fast", "Emergency", "Maximum Burn"];
-
+        &["Economy", "Standard", "Express", "Fast", "Rapid", "Emergency", "Maximum Burn"];
     let offset = (7 - num_options.min(7)) / 2;
-
-    // Simulate the Hohmann trajectory once — all options share this shape.
-    // The Hohmann transfer is the unique ellipse tangent to both orbits.
-    let orbital_vel = departure_velocity(system, from_idx, current_time);
-    let prograde = prograde_direction(from_pos, orbital_vel);
-    let departure_vel = orbital_vel + prograde * (v_transfer_depart - orbital_vel.length());
-    let hohmann_waypoints =
-        simulate_transfer(system.star_mass, from_pos, departure_vel, hohmann_time);
 
     (0..num_options.min(7))
         .map(|i| {
             let idx = offset + i;
-            let travel_time = hohmann_time * time_multipliers[idx];
-            let delta_v = base_dv * dv_multipliers[idx];
+            let travel_time = base_time * time_multipliers[idx];
+            let arrival_pos = system.body_position(to_idx, current_time + travel_time);
+
+            // Solve Lambert (high-fidelity) to find departure velocity
+            let dep_vel = solve_lambert(
+                system.star_mass,
+                from_pos,
+                arrival_pos,
+                travel_time,
+                orbital_vel,
+                VERLET_STEPS,
+            );
+
+            // Delta-v = change from orbital velocity + moon escape/capture
+            let transfer_dv = (dep_vel - orbital_vel).length();
+            let delta_v = (transfer_dv + escape_dv + capture_dv).max(100.0);
             let fuel_required = ship.fuel_for_delta_v(delta_v).unwrap_or(f64::INFINITY);
             let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
+
+            let waypoints = simulate_transfer(system.star_mass, from_pos, dep_vel, travel_time);
 
             TransferOption {
                 label: labels[idx].to_string(),
@@ -86,10 +104,54 @@ pub fn compute_transfers(
                 travel_time,
                 fuel_required,
                 affordable,
-                waypoints: hohmann_waypoints.clone(),
+                waypoints,
+                departure_vel: dep_vel,
+                orbital_vel,
+                arrival_pos,
             }
         })
         .collect()
+}
+
+/// Search over travel times to find the one with minimum departure delta-v.
+///
+/// Uses a coarse Lambert solve (fewer Verlet steps) for speed.
+/// Only accepts solutions where the Lambert solver actually converges
+/// (endpoint error < 5% of target distance).
+fn find_min_energy_time(
+    system: &SolarSystem,
+    to_idx: usize,
+    current_time: f64,
+    star_mass: f64,
+    from_pos: DVec2,
+    orbital_vel: DVec2,
+    hohmann_time: f64,
+) -> f64 {
+    let mut best_time = hohmann_time;
+    let mut best_dv = f64::INFINITY;
+
+    // Sample 40 travel times from 10% to 200% of Hohmann time
+    for i in 0..40 {
+        let frac = 1.9f64.mul_add(f64::from(i) / 39.0, 0.1);
+        let t = hohmann_time * frac;
+        let arrival_pos = system.body_position(to_idx, current_time + t);
+        let dep_vel =
+            solve_lambert(star_mass, from_pos, arrival_pos, t, orbital_vel, VERLET_STEPS_FAST);
+
+        // Verify the Lambert solver actually converged for this time
+        let endpoint = integrate_endpoint(star_mass, from_pos, dep_vel, t, VERLET_STEPS_FAST);
+        let error_frac = endpoint.distance(arrival_pos) / arrival_pos.length();
+        if error_frac > 0.05 {
+            continue; // skip times where solver didn't converge
+        }
+
+        let dv = (dep_vel - orbital_vel).length();
+        if dv < best_dv {
+            best_dv = dv;
+            best_time = t;
+        }
+    }
+    best_time
 }
 
 /// Compute escape delta-v for a moon (to leave its parent's gravity well).
@@ -149,10 +211,139 @@ fn prograde_direction(pos: DVec2, vel: DVec2) -> DVec2 {
     }
 }
 
+/// Solve Lambert's problem: find departure velocity from `from_pos` that arrives
+/// at `to_pos` after `travel_time` under the star's gravity.
+///
+/// Tries multiple initial guesses (prograde, aim-toward-target, blends) and
+/// picks the converging solution with the lowest endpoint error.
+/// `steps` controls Verlet fidelity.
+fn solve_lambert(
+    star_mass: f64,
+    from_pos: DVec2,
+    to_pos: DVec2,
+    travel_time: f64,
+    orbital_vel: DVec2,
+    steps: i32,
+) -> DVec2 {
+    let r1 = from_pos.length();
+    let r2 = to_pos.length();
+    let a_guess = (r1 + r2) / 2.0;
+    let speed = orbital_speed(star_mass, r1, a_guess);
+    let speed_hi = orbital_speed(star_mass, r1, r1.max(r2));
+
+    let prograde = prograde_direction(from_pos, orbital_vel);
+    let aim = (to_pos - from_pos).normalize_or_zero();
+
+    // Multiple initial guesses to avoid local minima and wrong branches
+    let guesses = [
+        prograde * speed,
+        (prograde + aim).normalize_or_zero() * speed,
+        aim * speed,
+        prograde * speed_hi,
+        (prograde + aim).normalize_or_zero() * speed_hi,
+    ];
+
+    let mut best_vel = guesses[0];
+    let mut best_error = f64::INFINITY;
+
+    for guess in guesses {
+        let vel = newton_lambert(star_mass, from_pos, to_pos, travel_time, guess, steps);
+        let end = integrate_endpoint(star_mass, from_pos, vel, travel_time, steps);
+        let err = end.distance(to_pos);
+        if err < best_error {
+            best_error = err;
+            best_vel = vel;
+        }
+    }
+
+    best_vel
+}
+
+/// Single Newton-Raphson Lambert iteration from an initial velocity guess.
+/// Returns the best velocity found (may not fully converge).
+fn newton_lambert(
+    star_mass: f64,
+    from_pos: DVec2,
+    to_pos: DVec2,
+    travel_time: f64,
+    initial_vel: DVec2,
+    steps: i32,
+) -> DVec2 {
+    let mut vel = initial_vel;
+    let mut prev_error = f64::INFINITY;
+
+    for _ in 0..30 {
+        let end = integrate_endpoint(star_mass, from_pos, vel, travel_time, steps);
+        let error = end - to_pos;
+        let err_len = error.length();
+
+        if err_len < 1e6 {
+            break;
+        }
+
+        // If error is growing, stop (diverging)
+        if err_len > prev_error * 2.0 {
+            break;
+        }
+        prev_error = err_len;
+
+        // Numerical Jacobian
+        let h = vel.length() * 1e-7;
+        let end_x =
+            integrate_endpoint(star_mass, from_pos, vel + DVec2::new(h, 0.0), travel_time, steps);
+        let end_y =
+            integrate_endpoint(star_mass, from_pos, vel + DVec2::new(0.0, h), travel_time, steps);
+        let j11 = (end_x.x - end.x) / h;
+        let j12 = (end_y.x - end.x) / h;
+        let j21 = (end_x.y - end.y) / h;
+        let j22 = (end_y.y - end.y) / h;
+        let det = j11.mul_add(j22, -(j12 * j21));
+        if det.abs() < 1e-30 {
+            break;
+        }
+
+        let dvx = j22.mul_add(error.x, -(j12 * error.y)) / det;
+        let dvy = j11.mul_add(error.y, -(j21 * error.x)) / det;
+
+        // Damped Newton step: limit step size to half the current speed
+        let dv_mag = dvx.hypot(dvy);
+        let max_step = vel.length() * 0.5;
+        let scale = if dv_mag > max_step { max_step / dv_mag } else { 1.0 };
+        vel.x -= dvx * scale;
+        vel.y -= dvy * scale;
+    }
+    vel
+}
+
+/// Integrate under stellar gravity and return only the final position.
+fn integrate_endpoint(
+    star_mass: f64,
+    departure_pos: DVec2,
+    departure_vel: DVec2,
+    travel_time: f64,
+    steps: i32,
+) -> DVec2 {
+    let dt = travel_time / f64::from(steps);
+    let mut pos = departure_pos;
+    let mut vel = departure_vel;
+    for _ in 0..steps {
+        let r_sq = pos.length_squared();
+        let r_len = r_sq.sqrt();
+        let accel = -pos * (G * star_mass / (r_len * r_sq));
+        let half_vel = vel + accel * (dt * 0.5);
+        pos += half_vel * dt;
+        let r_sq_new = pos.length_squared();
+        let r_len_new = r_sq_new.sqrt();
+        let accel_new = -pos * (G * star_mass / (r_len_new * r_sq_new));
+        vel = half_vel + accel_new * (dt * 0.5);
+    }
+    pos
+}
+
 /// Simulate a transfer trajectory under the star's gravity using Velocity Verlet.
 ///
 /// Starts at `departure_pos` with `departure_vel` and integrates for
-/// `travel_time` seconds, recording 61 waypoints.
+/// `travel_time` seconds, recording 201 waypoints.
 fn simulate_transfer(
     star_mass: f64,
     departure_pos: DVec2,
@@ -209,11 +400,9 @@ mod tests {
 
     #[test]
     fn test_compute_transfers() {
-        let system = SolarSystem::generate(42);
+        let system = SolarSystem::generate_tutorial();
         let ship = Ship::new_starter();
-        let inhabited = system.inhabited_indices();
-        assert!(inhabited.len() >= 2);
-        let options = compute_transfers(&system, &ship, inhabited[0], inhabited[1], 0.0);
+        let options = compute_transfers(&system, &ship, 1, 2, 0.0);
         assert!(!options.is_empty());
         for opt in &options {
             assert!(opt.delta_v > 0.0);
@@ -225,10 +414,9 @@ mod tests {
 
     #[test]
     fn test_transfer_options_ordered() {
-        let system = SolarSystem::generate(42);
+        let system = SolarSystem::generate_tutorial();
         let ship = Ship::new_starter();
-        let inhabited = system.inhabited_indices();
-        let options = compute_transfers(&system, &ship, inhabited[0], inhabited[1], 0.0);
+        let options = compute_transfers(&system, &ship, 1, 2, 0.0);
         for w in options.windows(2) {
             assert!(w[1].delta_v >= w[0].delta_v);
         }
@@ -471,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn test_transfer_options_share_waypoints() {
+    fn test_transfer_options_have_unique_trajectories() {
         let system = SolarSystem::generate_tutorial();
         let mut ship = Ship::new_starter();
         ship.exhaust_velocity = 500_000.0;
@@ -480,10 +668,131 @@ mod tests {
         ship.nav_level = 3;
         let options = compute_transfers(&system, &ship, 1, 2, 0.0);
         assert!(options.len() >= 2);
-        // All options share the same Hohmann trajectory
-        let first = &options[0].waypoints;
-        for opt in &options[1..] {
-            assert_eq!(opt.waypoints.len(), first.len());
+        // Each option has its own trajectory (different travel times → different paths)
+        let first_end = *options[0].waypoints.last().unwrap();
+        let second_end = *options[1].waypoints.last().unwrap();
+        // Different endpoints because destination moved differently
+        assert!(first_end.distance(second_end) > 1e6);
+    }
+
+    #[test]
+    fn test_lambert_solver_reaches_target() {
+        let star_mass = 1.989e30;
+        let from_pos = DVec2::new(AU, 0.0);
+        let to_pos = DVec2::new(0.0, 1.5 * AU);
+        let r1 = from_pos.length();
+        let r2 = to_pos.length();
+        let a_t = (r1 + r2) / 2.0;
+        let travel_time = PI * (a_t.powi(3) / (G * star_mass)).sqrt() * 0.6;
+        let orbital_vel = DVec2::new(0.0, orbital_speed(star_mass, r1, r1));
+
+        let dep_vel =
+            solve_lambert(star_mass, from_pos, to_pos, travel_time, orbital_vel, VERLET_STEPS);
+        let endpoint = integrate_endpoint(star_mass, from_pos, dep_vel, travel_time, VERLET_STEPS);
+        let error = endpoint.distance(to_pos) / AU;
+        assert!(error < 0.01, "Lambert error: {error} AU");
+    }
+
+    #[test]
+    fn test_lambert_solver_inward() {
+        let star_mass = 1.989e30;
+        let from_pos = DVec2::new(0.0, 2.0 * AU);
+        let to_pos = DVec2::new(-AU, 0.0);
+        let r1 = from_pos.length();
+        let r2 = to_pos.length();
+        let a_t = (r1 + r2) / 2.0;
+        let travel_time = PI * (a_t.powi(3) / (G * star_mass)).sqrt() * 0.8;
+        let orbital_vel = DVec2::new(-orbital_speed(star_mass, r1, r1), 0.0);
+
+        let dep_vel =
+            solve_lambert(star_mass, from_pos, to_pos, travel_time, orbital_vel, VERLET_STEPS);
+        let endpoint = integrate_endpoint(star_mass, from_pos, dep_vel, travel_time, VERLET_STEPS);
+        let error = endpoint.distance(to_pos) / AU;
+        assert!(error < 0.01, "Lambert error: {error} AU");
+    }
+
+    #[test]
+    fn test_integrate_endpoint_matches_simulate() {
+        let star_mass = 1.989e30;
+        let (pos, vel) = hohmann_departure(AU, 2.0 * AU);
+        let time = 1e7;
+        let endpoint = integrate_endpoint(star_mass, pos, vel, time, VERLET_STEPS);
+        let waypoints = simulate_transfer(star_mass, pos, vel, time);
+        let last = *waypoints.last().unwrap();
+        assert!((endpoint - last).length() < 1.0);
+    }
+
+    #[test]
+    fn test_transfer_trajectory_ends_near_destination() {
+        let system = SolarSystem::generate_tutorial();
+        let mut ship = Ship::new_starter();
+        ship.exhaust_velocity = 500_000.0;
+        ship.fuel = 100_000.0;
+        ship.fuel_capacity = 100_000.0;
+        let options = compute_transfers(&system, &ship, 1, 2, 0.0);
+        for opt in &options {
+            let last = *opt.waypoints.last().unwrap();
+            let arrival_pos = system.body_position(2, opt.travel_time);
+            let error = last.distance(arrival_pos) / AU;
+            assert!(error < 0.02, "trajectory endpoint error: {error} AU");
         }
+    }
+
+    #[test]
+    fn test_find_min_energy_time() {
+        let system = SolarSystem::generate_tutorial();
+        let from_pos = system.body_position(1, 0.0);
+        let r1 = from_pos.length();
+        let r2 = system.approx_star_distance(2);
+        let a_t = (r1 + r2) / 2.0;
+        let hohmann_time = PI * (a_t.powi(3) / (G * system.star_mass)).sqrt();
+        let orbital_vel = departure_velocity(&system, 1, 0.0);
+
+        let best = find_min_energy_time(
+            &system,
+            2,
+            0.0,
+            system.star_mass,
+            from_pos,
+            orbital_vel,
+            hohmann_time,
+        );
+        // Optimal time should be between 10% and 200% of Hohmann time
+        assert!(best > hohmann_time * 0.09);
+        assert!(best < hohmann_time * 2.01);
+
+        // The optimal time should give a lower delta-v than Hohmann
+        let opt_arrival = system.body_position(2, best);
+        let opt_vel =
+            solve_lambert(system.star_mass, from_pos, opt_arrival, best, orbital_vel, VERLET_STEPS);
+        let opt_dv = (opt_vel - orbital_vel).length();
+
+        let hoh_arrival = system.body_position(2, hohmann_time);
+        let hoh_vel = solve_lambert(
+            system.star_mass,
+            from_pos,
+            hoh_arrival,
+            hohmann_time,
+            orbital_vel,
+            VERLET_STEPS,
+        );
+        let hoh_dv = (hoh_vel - orbital_vel).length();
+        // Allow 1% tolerance since coarse search resolution may miss the exact minimum
+        assert!(opt_dv <= hoh_dv * 1.01, "optimal dv {opt_dv} should be <= Hohmann dv {hoh_dv}");
+    }
+
+    #[test]
+    fn test_newton_lambert_singular_jacobian() {
+        // Near-zero velocity produces a degenerate Jacobian (det ≈ 0).
+        // Newton-Raphson should bail out gracefully without panicking.
+        let star_mass = 1.989e30;
+        let from_pos = DVec2::new(AU, 0.0);
+        let to_pos = DVec2::new(-AU, 0.0);
+        // Tiny initial velocity → near-singular Jacobian
+        let initial_vel = DVec2::new(1e-20, 1e-20);
+        let result = newton_lambert(star_mass, from_pos, to_pos, 1e7, initial_vel, VERLET_STEPS);
+        // Should return something finite (didn't panic or produce NaN)
+        assert!(result.x.is_finite());
+        assert!(result.y.is_finite());
     }
 }
