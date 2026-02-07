@@ -14,7 +14,6 @@ lcov.info
 screenshot.png
 
 # claude-reliability managed
-.claude-reliability/
 .claude/bin/
 .claude/*.local.md
 .claude/*.local.json
