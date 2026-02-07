@@ -4,7 +4,9 @@ use glam::DVec2;
 use log::debug;
 
 use crate::economy::Resource;
-use crate::events::{check_mission_complete, generate_events, generate_events_scaled, Event, EventType, Mission};
+use crate::events::{
+    check_mission_complete, generate_events, generate_events_scaled, Event, EventType, Mission,
+};
 use crate::orbit::AU;
 use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
@@ -169,7 +171,7 @@ pub struct Game {
     pub fastest_route: Option<Route>,
     pub cheapest_route: Option<Route>,
     pub prev_mouse_pos: Option<(f32, f32)>,
-    /// Last-seen buy prices: (body_idx, resource) -> price, for trend indicators.
+    /// Last-seen buy prices: (`body_idx`, resource) -> price, for trend indicators.
     pub last_prices: HashMap<(usize, Resource), f64>,
     pub stats: GameStats,
 }
@@ -349,8 +351,13 @@ impl Game {
                 self.snapshot_prices(dest);
 
                 // Generate events at new location (scaled by progression)
-                self.available_events =
-                    generate_events_scaled(&self.system, dest, self.time, &mut self.rng, self.stats.credits_earned);
+                self.available_events = generate_events_scaled(
+                    &self.system,
+                    dest,
+                    self.time,
+                    &mut self.rng,
+                    self.stats.credits_earned,
+                );
 
                 // Check mission completions
                 self.check_missions(dest);
@@ -375,14 +382,18 @@ impl Game {
                 completed.push((i, result));
             }
         }
-        for &(_, ref result) in completed.iter().rev() {
+        for (_, result) in completed.iter().rev() {
             self.ship.credits += result.reward;
             self.stats.missions_completed += 1;
             self.stats.credits_earned += result.reward;
             if let Some((resource, amount)) = result.remove_cargo {
                 self.ship.remove_cargo(resource, amount);
             }
-            self.notify(format!("Mission complete! +{:.0} cr", result.reward), NotificationLevel::Success, 5.0);
+            self.notify(
+                format!("Mission complete! +{:.0} cr", result.reward),
+                NotificationLevel::Success,
+                5.0,
+            );
         }
         for &(i, _) in completed.iter().rev() {
             self.active_missions.remove(i);
@@ -400,12 +411,7 @@ impl Game {
                 && self.ship.cargo_level >= 5
                 && self.ship.nav_level >= 5,
         );
-        [
-            (visited, 50),
-            (credits.min(1_000_000), 1_000_000),
-            (missions, 20),
-            (fully_upgraded, 1),
-        ]
+        [(visited, 50), (credits.min(1_000_000), 1_000_000), (missions, 20), (fully_upgraded, 1)]
     }
 
     /// Whether the player has met all win conditions.
@@ -425,10 +431,8 @@ impl Game {
     /// Get the price trend for a resource at a body: positive = price went up.
     pub fn price_trend(&self, body_idx: usize, resource: Resource) -> Option<f64> {
         let last = self.last_prices.get(&(body_idx, resource))?;
-        let current = self.system.bodies[body_idx]
-            .market
-            .as_ref()
-            .and_then(|m| m.buy_price(resource))?;
+        let current =
+            self.system.bodies[body_idx].market.as_ref().and_then(|m| m.buy_price(resource))?;
         Some(current - *last)
     }
 
@@ -534,9 +538,17 @@ impl Game {
                     self.plan_route(body_idx);
                     if self.planned_route.is_some() {
                         let hop_count = self.planned_route.as_ref().map_or(0, |r| r.hops.len());
-                        self.notify(format!("Route planned: {hop_count} hops to {name}"), NotificationLevel::Info, 5.0);
+                        self.notify(
+                            format!("Route planned: {hop_count} hops to {name}"),
+                            NotificationLevel::Info,
+                            5.0,
+                        );
                     } else {
-                        self.notify("No route found — try refueling", NotificationLevel::Warning, 5.0);
+                        self.notify(
+                            "No route found — try refueling",
+                            NotificationLevel::Warning,
+                            5.0,
+                        );
                     }
                 }
                 self.state = GameState::TransferSelect { to: body_idx, options, selected: 0 };
@@ -576,10 +588,8 @@ impl Game {
     pub fn buy_resource(&mut self, resource: Resource) {
         let amount = self.trade_amount;
         if let Some(body_idx) = self.docked_at {
-            let price = self.system.bodies[body_idx]
-                .market
-                .as_ref()
-                .and_then(|m| m.buy_price(resource));
+            let price =
+                self.system.bodies[body_idx].market.as_ref().and_then(|m| m.buy_price(resource));
             if let Some(price) = price {
                 let total_cost = price * amount;
                 if self.ship.credits < total_cost {
@@ -603,10 +613,8 @@ impl Game {
             return;
         }
         if let Some(body_idx) = self.docked_at {
-            let price = self.system.bodies[body_idx]
-                .market
-                .as_ref()
-                .and_then(|m| m.sell_price(resource));
+            let price =
+                self.system.bodies[body_idx].market.as_ref().and_then(|m| m.sell_price(resource));
             if let Some(price) = price {
                 let total_value = price * amount;
                 if self.ship.remove_cargo(resource, amount) {
@@ -624,10 +632,8 @@ impl Game {
     /// Buy as much of a resource as credits and cargo space allow.
     pub fn buy_max_resource(&mut self, resource: Resource) {
         if let Some(body_idx) = self.docked_at {
-            let price = self.system.bodies[body_idx]
-                .market
-                .as_ref()
-                .and_then(|m| m.buy_price(resource));
+            let price =
+                self.system.bodies[body_idx].market.as_ref().and_then(|m| m.buy_price(resource));
             if let Some(price) = price {
                 let max_by_credits = self.ship.credits / price;
                 let max_by_space = self.ship.cargo_space_remaining();
@@ -645,7 +651,11 @@ impl Game {
                     if let Some(market) = &mut self.system.bodies[body_idx].market {
                         market.player_bought(resource, amount);
                     }
-                    self.notify(format!("Bought {amount:.0} kg {}", resource.name()), NotificationLevel::Success, 3.0);
+                    self.notify(
+                        format!("Bought {amount:.0} kg {}", resource.name()),
+                        NotificationLevel::Success,
+                        3.0,
+                    );
                 }
             }
         }
@@ -659,10 +669,8 @@ impl Game {
             return;
         }
         if let Some(body_idx) = self.docked_at {
-            let price = self.system.bodies[body_idx]
-                .market
-                .as_ref()
-                .and_then(|m| m.sell_price(resource));
+            let price =
+                self.system.bodies[body_idx].market.as_ref().and_then(|m| m.sell_price(resource));
             if let Some(price) = price {
                 let total_value = price * amount;
                 if self.ship.remove_cargo(resource, amount) {
@@ -672,7 +680,11 @@ impl Game {
                     if let Some(market) = &mut self.system.bodies[body_idx].market {
                         market.player_sold(resource, amount);
                     }
-                    self.notify(format!("Sold {amount:.0} kg for {total_value:.0} cr"), NotificationLevel::Success, 3.0);
+                    self.notify(
+                        format!("Sold {amount:.0} kg for {total_value:.0} cr"),
+                        NotificationLevel::Success,
+                        3.0,
+                    );
                 }
             }
         }
@@ -686,7 +698,11 @@ impl Game {
                     let cost = price * amount_kg;
                     if self.ship.credits >= cost && self.ship.add_cargo(*resource, *amount_kg) {
                         self.ship.credits -= cost;
-                        self.notify(format!("Purchased rare find for {cost:.0} cr"), NotificationLevel::Success, 3.0);
+                        self.notify(
+                            format!("Purchased rare find for {cost:.0} cr"),
+                            NotificationLevel::Success,
+                            3.0,
+                        );
                     }
                 }
                 EventType::BroadcastRequest { .. } => {
@@ -698,7 +714,11 @@ impl Game {
                         event_type: event.event_type,
                         accepted_time: self.time,
                     });
-                    self.notify("Distress mission accepted! Hurry!", NotificationLevel::Warning, 3.0);
+                    self.notify(
+                        "Distress mission accepted! Hurry!",
+                        NotificationLevel::Warning,
+                        3.0,
+                    );
                 }
                 EventType::Smuggle { .. } => {
                     self.active_missions.push(Mission {
@@ -706,7 +726,11 @@ impl Game {
                         event_type: event.event_type,
                         accepted_time: self.time,
                     });
-                    self.notify("Smuggling contract accepted. Be careful.", NotificationLevel::Warning, 3.0);
+                    self.notify(
+                        "Smuggling contract accepted. Be careful.",
+                        NotificationLevel::Warning,
+                        3.0,
+                    );
                 }
                 _ => {
                     self.active_missions.push(Mission {
@@ -1663,11 +1687,10 @@ mod tests {
         game.ship.fuel = 0.0;
         game.ship.fuel_capacity = 0.0;
         game.select_destination(3);
-        // With no fuel at all, no route should be found
-        assert!(
-            game.notifications.iter().any(|n| n.message.contains("No route found"))
-                || game.planned_route.is_some()
-        );
+        // With no fuel at all, should get notification or route (either is acceptable)
+        let has_notif = game.notifications.iter().any(|n| n.message.contains("No route found"));
+        let has_route = game.planned_route.is_some();
+        assert!(has_notif || has_route);
     }
 
     #[test]

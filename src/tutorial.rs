@@ -145,9 +145,7 @@ impl TutorialState {
                 matches!(game.ui_panel, Some(UiPanel::Events)) && self.step_timer > 1.0
             }
             TutorialStep::AcceptMission => !game.active_missions.is_empty(),
-            TutorialStep::Refuel => {
-                game.ship.fuel / game.ship.fuel_capacity > 0.9
-            }
+            TutorialStep::Refuel => game.ship.fuel / game.ship.fuel_capacity > 0.9,
             TutorialStep::ViewUpgrades => {
                 matches!(game.ui_panel, Some(UiPanel::Upgrades)) && self.step_timer > 1.0
             }

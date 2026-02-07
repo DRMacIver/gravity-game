@@ -570,6 +570,13 @@ mod tests {
         assert_eq!(roman(1), "I");
         assert_eq!(roman(4), "IV");
         assert_eq!(roman(10), "X");
+        assert_eq!(roman(18), "XVIII");
+        assert_eq!(roman(19), "XIX");
+        assert_eq!(roman(20), "XX");
+        assert_eq!(roman(21), "XXI");
+        assert_eq!(roman(22), "XXII");
+        assert_eq!(roman(23), "XXIII");
+        assert_eq!(roman(24), "XXIV");
         assert_eq!(roman(25), "XXV");
         assert_eq!(roman(26), "?");
     }

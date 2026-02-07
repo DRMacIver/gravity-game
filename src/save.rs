@@ -228,7 +228,8 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
     // Save missions
     for mission in &game.active_missions {
         let (dest, reward, resource, amount, bonus, deadline) = match &mission.event_type {
-            EventType::Passenger { destination, reward } => {
+            EventType::Passenger { destination, reward }
+            | EventType::Survey { destination, reward } => {
                 (Some(*destination), Some(*reward), None, None, None, None)
             }
             EventType::Delivery { destination, resource, amount_kg, reward } => (
@@ -261,9 +262,6 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
                 Some(*fine_chance),
                 None,
             ),
-            EventType::Survey { destination, reward } => {
-                (Some(*destination), Some(*reward), None, None, None, None)
-            }
         };
         conn.execute(
             "INSERT INTO missions (
@@ -298,7 +296,13 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
     }
 
     // Save stats
-    let visited_str: String = game.stats.bodies_visited.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",");
+    let visited_str: String = game
+        .stats
+        .bodies_visited
+        .iter()
+        .map(std::string::ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
     conn.execute(
         "INSERT INTO stats (save_id, bodies_visited, trades_completed, missions_completed, credits_earned, fuel_consumed, distance_traveled, play_time) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
@@ -589,9 +593,7 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
     };
 
     // Load market supply levels (gracefully handle missing table for old saves)
-    let has_supply_table = conn
-        .prepare("SELECT 1 FROM market_supply LIMIT 1")
-        .is_ok();
+    let has_supply_table = conn.prepare("SELECT 1 FROM market_supply LIMIT 1").is_ok();
     if has_supply_table {
         let mut stmt = conn
             .prepare("SELECT body_idx, resource, supply FROM market_supply WHERE save_id = 1")
@@ -617,10 +619,8 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
     }
 
     // Load stats (graceful if table missing for old saves)
-    let mut stats = GameStats::default();
-    let has_stats_table = conn
-        .prepare("SELECT 1 FROM stats LIMIT 1")
-        .is_ok();
+    let mut game_stats = GameStats::default();
+    let has_stats_table = conn.prepare("SELECT 1 FROM stats LIMIT 1").is_ok();
     if has_stats_table {
         if let Ok(mut stmt) = conn.prepare("SELECT bodies_visited, trades_completed, missions_completed, credits_earned, fuel_consumed, distance_traveled, play_time FROM stats WHERE save_id = 1") {
             if let Ok(Some(row)) = stmt.query_row([], |row| {
@@ -637,15 +637,15 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
                 let (visited_str, trades, missions, earned, fuel, distance, play) = row;
                 for s in visited_str.split(',') {
                     if let Ok(idx) = s.trim().parse::<usize>() {
-                        stats.bodies_visited.insert(idx);
+                        game_stats.bodies_visited.insert(idx);
                     }
                 }
-                stats.trades_completed = trades;
-                stats.missions_completed = missions;
-                stats.credits_earned = earned;
-                stats.fuel_consumed = fuel;
-                stats.distance_traveled = distance;
-                stats.play_time = play;
+                game_stats.trades_completed = trades;
+                game_stats.missions_completed = missions;
+                game_stats.credits_earned = earned;
+                game_stats.fuel_consumed = fuel;
+                game_stats.distance_traveled = distance;
+                game_stats.play_time = play;
             }
         }
     }
@@ -682,7 +682,7 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         cheapest_route: None,
         prev_mouse_pos: None,
         last_prices: HashMap::new(),
-        stats,
+        stats: game_stats,
     })
 }
 
@@ -852,6 +852,99 @@ mod tests {
     }
 
     #[test]
+    fn test_save_and_load_distress_mission() {
+        let path = temp_save_path("distress");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.active_missions.push(Mission {
+            description: "Distress signal received".to_string(),
+            event_type: EventType::Distress { destination: 7, reward: 8000.0, deadline: 2e7 },
+            accepted_time: 750.0,
+        });
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert_eq!(loaded.active_missions.len(), 1);
+        let m = &loaded.active_missions[0];
+        assert_eq!(m.description, "Distress signal received");
+        assert!((m.accepted_time - 750.0).abs() < 0.01);
+        let EventType::Distress { destination, reward, deadline } = &m.event_type else {
+            panic!("expected Distress");
+        };
+        assert_eq!(*destination, 7);
+        assert!((*reward - 8000.0).abs() < 0.01);
+        assert!((*deadline - 2e7).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_and_load_smuggle_mission() {
+        let path = temp_save_path("smuggle");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.active_missions.push(Mission {
+            description: "Smuggle electronics".to_string(),
+            event_type: EventType::Smuggle {
+                destination: 9,
+                resource: Resource::Electronics,
+                amount_kg: 50.0,
+                reward: 12000.0,
+                fine_chance: 0.3,
+            },
+            accepted_time: 1500.0,
+        });
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert_eq!(loaded.active_missions.len(), 1);
+        let m = &loaded.active_missions[0];
+        assert_eq!(m.description, "Smuggle electronics");
+        assert!((m.accepted_time - 1500.0).abs() < 0.01);
+        let EventType::Smuggle { destination, resource, amount_kg, reward, fine_chance } =
+            &m.event_type
+        else {
+            panic!("expected Smuggle");
+        };
+        assert_eq!(*destination, 9);
+        assert_eq!(*resource, Resource::Electronics);
+        assert!((*amount_kg - 50.0).abs() < 0.01);
+        assert!((*reward - 12000.0).abs() < 0.01);
+        assert!((*fine_chance - 0.3).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_and_load_survey_mission() {
+        let path = temp_save_path("survey");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.active_missions.push(Mission {
+            description: "Survey remote body".to_string(),
+            event_type: EventType::Survey { destination: 12, reward: 4000.0 },
+            accepted_time: 300.0,
+        });
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert_eq!(loaded.active_missions.len(), 1);
+        let m = &loaded.active_missions[0];
+        assert_eq!(m.description, "Survey remote body");
+        assert!((m.accepted_time - 300.0).abs() < 0.01);
+        let EventType::Survey { destination, reward } = &m.event_type else {
+            panic!("expected Survey");
+        };
+        assert_eq!(*destination, 12);
+        assert!((*reward - 4000.0).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
     fn test_save_overwrites_previous() {
         let path = temp_save_path("overwrite");
         let _ = fs::remove_file(&path);
@@ -921,10 +1014,7 @@ mod tests {
             }),
             "smuggle"
         );
-        assert_eq!(
-            event_kind_str(&EventType::Survey { destination: 0, reward: 0.0 }),
-            "survey"
-        );
+        assert_eq!(event_kind_str(&EventType::Survey { destination: 0, reward: 0.0 }), "survey");
     }
 
     #[test]

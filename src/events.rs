@@ -5,13 +5,43 @@ use crate::world::SolarSystem;
 #[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub enum EventType {
-    Passenger { destination: usize, reward: f64 },
-    Delivery { destination: usize, resource: Resource, amount_kg: f64, reward: f64 },
-    BroadcastRequest { body: usize, resource: Resource, bonus_multiplier: f64, deadline: f64 },
-    RareFind { resource: Resource, amount_kg: f64, price: f64 },
-    Distress { destination: usize, reward: f64, deadline: f64 },
-    Smuggle { destination: usize, resource: Resource, amount_kg: f64, reward: f64, fine_chance: f64 },
-    Survey { destination: usize, reward: f64 },
+    Passenger {
+        destination: usize,
+        reward: f64,
+    },
+    Delivery {
+        destination: usize,
+        resource: Resource,
+        amount_kg: f64,
+        reward: f64,
+    },
+    BroadcastRequest {
+        body: usize,
+        resource: Resource,
+        bonus_multiplier: f64,
+        deadline: f64,
+    },
+    RareFind {
+        resource: Resource,
+        amount_kg: f64,
+        price: f64,
+    },
+    Distress {
+        destination: usize,
+        reward: f64,
+        deadline: f64,
+    },
+    Smuggle {
+        destination: usize,
+        resource: Resource,
+        amount_kg: f64,
+        reward: f64,
+        fine_chance: f64,
+    },
+    Survey {
+        destination: usize,
+        reward: f64,
+    },
 }
 
 impl EventType {
@@ -149,7 +179,8 @@ pub fn generate_events_scaled(
             format!("An old prospector docks with a battered cargo pod. Inside: {amount_kg:.0} kg of {res_name}. They'll part with it for {price:.1} cr/kg."),
         ];
         events.push(Event {
-            description: stories[rng.gen_range(0.0, stories.len() as f64) as usize % stories.len()].clone(),
+            description: stories[rng.gen_range(0.0, stories.len() as f64) as usize % stories.len()]
+                .clone(),
             event_type: EventType::RareFind { resource, amount_kg, price },
         });
     }
@@ -167,7 +198,8 @@ pub fn generate_events_scaled(
             format!("Emergency beacon detected near {dest_name}. Civilian transport needs rescue. {reward:.0} cr for rapid response."),
         ];
         events.push(Event {
-            description: stories[rng.gen_range(0.0, stories.len() as f64) as usize % stories.len()].clone(),
+            description: stories[rng.gen_range(0.0, stories.len() as f64) as usize % stories.len()]
+                .clone(),
             event_type: EventType::Distress { destination: dest, reward, deadline },
         });
     }
@@ -186,7 +218,8 @@ pub fn generate_events_scaled(
             format!("An encrypted message: \"Deliver {amount_kg:.0} kg {res_name} to {dest_name}. Payment: {reward:.0} cr. 20% interception risk.\""),
         ];
         events.push(Event {
-            description: stories[rng.gen_range(0.0, stories.len() as f64) as usize % stories.len()].clone(),
+            description: stories[rng.gen_range(0.0, stories.len() as f64) as usize % stories.len()]
+                .clone(),
             event_type: EventType::Smuggle {
                 destination: dest,
                 resource,
@@ -199,7 +232,10 @@ pub fn generate_events_scaled(
 
     // Survey mission (10% chance — uninhabited bodies)
     if rng.gen_bool(0.1) {
-        let uninhabited: Vec<usize> = system.bodies.iter().enumerate()
+        let uninhabited: Vec<usize> = system
+            .bodies
+            .iter()
+            .enumerate()
             .filter(|(i, b)| !b.inhabited && *i != 0 && b.orbit.is_some())
             .map(|(i, _)| i)
             .collect();
@@ -212,7 +248,9 @@ pub fn generate_events_scaled(
                 format!("The Science Guild wants data on {dest_name}. Fly there and report back for {reward:.0} cr."),
             ];
             events.push(Event {
-                description: stories[rng.gen_range(0.0, stories.len() as f64) as usize % stories.len()].clone(),
+                description: stories
+                    [rng.gen_range(0.0, stories.len() as f64) as usize % stories.len()]
+                .clone(),
                 event_type: EventType::Survey { destination: dest, reward },
             });
         }
@@ -237,7 +275,9 @@ pub fn check_mission_complete(
     cargo_has: impl Fn(Resource) -> f64,
 ) -> Option<MissionResult> {
     match &mission.event_type {
-        EventType::Passenger { destination, reward } => {
+        EventType::Passenger { destination, reward }
+        | EventType::Distress { destination, reward, .. }
+        | EventType::Survey { destination, reward } => {
             if current_body == *destination {
                 Some(MissionResult { reward: *reward, remove_cargo: None })
             } else {
@@ -251,13 +291,6 @@ pub fn check_mission_complete(
                 None
             }
         }
-        EventType::Distress { destination, reward, .. } => {
-            if current_body == *destination {
-                Some(MissionResult { reward: *reward, remove_cargo: None })
-            } else {
-                None
-            }
-        }
         EventType::Smuggle { destination, resource, amount_kg, reward, fine_chance } => {
             if current_body == *destination && cargo_has(*resource) >= *amount_kg {
                 // Smuggling has a chance of a fine
@@ -267,14 +300,10 @@ pub fn check_mission_complete(
                 } else {
                     *reward
                 };
-                Some(MissionResult { reward: effective_reward, remove_cargo: Some((*resource, *amount_kg)) })
-            } else {
-                None
-            }
-        }
-        EventType::Survey { destination, reward } => {
-            if current_body == *destination {
-                Some(MissionResult { reward: *reward, remove_cargo: None })
+                Some(MissionResult {
+                    reward: effective_reward,
+                    remove_cargo: Some((*resource, *amount_kg)),
+                })
             } else {
                 None
             }
@@ -513,9 +542,7 @@ mod tests {
             },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |r| {
-            if r == Resource::Electronics { 60.0 } else { 0.0 }
-        });
+        let result = check_mission_complete(&mission, 5, |_| 60.0);
         assert!(result.is_some());
         let r = result.unwrap();
         assert!(r.reward > 0.0);
@@ -609,11 +636,38 @@ mod tests {
     }
 
     #[test]
+    fn test_generate_events_scaled_mid_credits() {
+        let system = SolarSystem::generate_tutorial();
+        let start = system.first_inhabited().unwrap();
+        let mut rng = Rng::new(42);
+        let events = generate_events_scaled(&system, start, 0.0, &mut rng, 100_000.0);
+        assert!(events.len() <= 10);
+    }
+
+    #[test]
     fn test_generate_events_scaled_high_credits() {
         let system = SolarSystem::generate_tutorial();
         let start = system.first_inhabited().unwrap();
         let mut rng = Rng::new(42);
         let events = generate_events_scaled(&system, start, 0.0, &mut rng, 1_000_000.0);
         assert!(events.len() <= 10);
+    }
+
+    #[test]
+    fn test_smuggle_zero_fine_chance() {
+        let mission = Mission {
+            description: "test smuggle no fine".to_string(),
+            event_type: EventType::Smuggle {
+                destination: 5,
+                resource: Resource::Electronics,
+                amount_kg: 50.0,
+                reward: 10000.0,
+                fine_chance: 0.0,
+            },
+            accepted_time: 0.0,
+        };
+        let result = check_mission_complete(&mission, 5, |_| 60.0);
+        assert!(result.is_some());
+        assert!((result.unwrap().reward - 10000.0).abs() < 0.01);
     }
 }

@@ -230,6 +230,15 @@ async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>
         capture "step_in_transit"
     );
 
+    // Small dt frames while InTransit to exercise camera follow (line 148).
+    for _ in 0..5 {
+        if !matches!(game.state, GameState::InTransit { .. }) {
+            break;
+        }
+        frame!(InputState::empty(0.001));
+        next_frame().await;
+    }
+
     // === Wait for arrival — default warp is already high (~375K) ===
     for _ in 0..600 {
         frame!(InputState::empty(10.0));
@@ -256,6 +265,17 @@ async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>
         next_frame().await;
     }
     frame!(InputState::empty(0.1), capture "step_explore");
+
+    // === Tutorial-mode O key to toggle suggestions (covers lines 136-139) ===
+    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::O));
+    next_frame().await;
+    // Toggle off
+    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::O));
+    next_frame().await;
+
+    // === Tutorial-mode Enter to skip step (covers lines 170-172) ===
+    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Enter));
+    next_frame().await;
 
     // === Complete ===
     while tut.step != TutorialStep::Complete {
@@ -297,39 +317,62 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     capture_screenshot(screenshots, "game_market");
     next_frame().await;
 
-    // --- Click REFUEL button (covers lines 949-950) ---
-    // Refuel button: x = px + 8, y ≈ 179 (90 + 33 + 25 + 26 + 5), w = 384, h = 26
-    let refuel_y = 90.0 + 33.0 + 25.0 + 26.0 + 5.0;
+    // --- Layout coordinates for inhabited body panels ---
+    // header_h=110 for inhabited bodies, tabs at y=120, after tabs y=153
+    // draw_market_panel(y=153): +25 panel header → 178, +31 trade amount → 209
+    let tabs_end_y = 110.0 + 10.0 + 33.0; // 153.0
+    let market_panel_y = tabs_end_y + 25.0 + 26.0 + 5.0; // 209 (after panel header + trade amount)
+    let refuel_btn_y = market_panel_y;
+    // After refuel(+32) + cargo(+31) + column headers(+24) = first resource at +87
+    let first_resource_y = refuel_btn_y + 32.0 + 26.0 + 5.0 + 24.0;
+
+    // --- Click REFUEL button ---
     let refuel_click = InputState::empty(0.016)
-        .with_mouse_pos(px + 200.0, refuel_y + 13.0)
+        .with_mouse_pos(px + 200.0, refuel_btn_y + 13.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     game.ui_panel = Some(UiPanel::Market);
     run_game_frame(&mut game, &refuel_click);
     next_frame().await;
 
-    // --- Click BUY button for first resource (covers line 979) ---
-    // Resource rows start at refuel_y + 32 + 24 (column headers)
-    let first_resource_y = refuel_y + 32.0 + 24.0;
+    // --- Click B (buy) button for first resource ---
+    // B button at px + 310, y = first_resource_y, w=22, h=24
     let buy_click = InputState::empty(0.016)
-        .with_mouse_pos(px + 340.0, first_resource_y + 12.0)
+        .with_mouse_pos(px + 321.0, first_resource_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     game.ship.credits = 100_000.0;
     game.ui_panel = Some(UiPanel::Market);
     run_game_frame(&mut game, &buy_click);
     next_frame().await;
 
-    // --- Click SELL button for first resource (covers line 982) ---
+    // --- Click + (buy max) button for first resource ---
+    let buy_max_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 345.0, first_resource_y + 12.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &buy_max_click);
+    next_frame().await;
+
+    // --- Click S (sell) button for first resource ---
     let sell_click = InputState::empty(0.016)
-        .with_mouse_pos(px + 375.0, first_resource_y + 12.0)
+        .with_mouse_pos(px + 371.0, first_resource_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     game.ui_panel = Some(UiPanel::Market);
     run_game_frame(&mut game, &sell_click);
     next_frame().await;
 
-    // --- Tab clicks to switch panels (covers lines 899-902) ---
-    let tab_w: f32 = 400.0 / 4.0;
-    let tab_y = 90.0;
-    for tab_idx in 0..4 {
+    // --- Click - (sell all) button for first resource ---
+    let sell_all_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 395.0, first_resource_y + 12.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &sell_all_click);
+    next_frame().await;
+
+    // --- Tab clicks to switch panels (5 tabs now: Market, Events, Upgrades, Missions, Stats) ---
+    // Tabs at y = header_h + 10 = 110 + 10 = 120 (for inhabited bodies), height 28
+    let tab_w: f32 = 400.0 / 5.0;
+    let tab_y = 120.0;
+    for tab_idx in 0..5 {
         let tab_x = tab_w.mul_add(tab_idx as f32, px);
         let tab_click = InputState::empty(0.016)
             .with_mouse_pos(tab_x + tab_w / 2.0, tab_y + 14.0)
@@ -880,9 +923,9 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     }
 
     // --- Notifications coverage ---
-    game.notifications.push(("Test notification 1".to_string(), 3.0));
-    game.notifications.push(("Test notification 2".to_string(), 2.0));
-    game.notifications.push(("Test notification 3".to_string(), 1.0));
+    game.notify("Test notification 1", gravity_game::test_harness::NotificationLevel::Info, 3.0);
+    game.notify("Test notification 2", gravity_game::test_harness::NotificationLevel::Warning, 2.0);
+    game.notify("Test notification 3", gravity_game::test_harness::NotificationLevel::Error, 1.0);
     run_game_frame(&mut game, &input);
     next_frame().await;
 
@@ -918,6 +961,174 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
         run_game_frame(&mut game, &esc_cancel);
         next_frame().await;
     }
+
+    // --- Up/Down arrow keys in TransferSelect (covers lines 481, 484) ---
+    game.ship.fuel = game.ship.fuel_capacity;
+    game.select_destination(dest2);
+    if matches!(game.state, GameState::TransferSelect { .. }) {
+        // Down to move selection down
+        let down_input = InputState::empty(0.016).with_key_pressed(KeyCode::Down);
+        run_game_frame(&mut game, &down_input);
+        next_frame().await;
+        // Up to move selection back up
+        let up_input = InputState::empty(0.016).with_key_pressed(KeyCode::Up);
+        run_game_frame(&mut game, &up_input);
+        next_frame().await;
+        // Cancel to return to docked
+        game.cancel_transfer();
+    }
+
+    // --- Cargo space warning colors (covers lines 1008, 1010) ---
+    // Fill cargo to trigger DANGER color (< 5% remaining)
+    let orig_cargo = game.ship.cargo.clone();
+    let capacity = game.ship.cargo_capacity;
+    game.ship.cargo.clear();
+    game.ship.add_cargo(Resource::Water, capacity * 0.97); // only 3% free → DANGER
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    // WARNING color (< 20% remaining)
+    game.ship.cargo.clear();
+    game.ship.add_cargo(Resource::Water, capacity * 0.85); // 15% free → WARNING
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    game.ship.cargo = orig_cargo;
+
+    // --- Price trend coverage (covers lines 1062, 1064, 1078-1079) ---
+    // Set last_prices so price_trend returns non-zero values
+    if let Some(body_idx) = game.docked_at {
+        if let Some(market) = &game.system.bodies[body_idx].market {
+            for entry in &market.entries {
+                // Set a lower "last seen" price → current looks higher → "^" trend
+                game.last_prices.insert((body_idx, entry.resource), entry.buy_price() * 0.5);
+            }
+        }
+    }
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    // Also test "v" trend: set last_prices higher than current
+    if let Some(body_idx) = game.docked_at {
+        if let Some(market) = &game.system.bodies[body_idx].market {
+            for entry in &market.entries {
+                game.last_prices.insert((body_idx, entry.resource), entry.buy_price() * 2.0);
+            }
+        }
+    }
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    // Clear trends
+    game.last_prices.clear();
+
+    // --- Suggestion number key → select_destination (covers lines 294-297) ---
+    game.compute_suggestions();
+    if !game.suggested_transfers.is_empty() {
+        let key1_input = InputState::empty(0.016).with_key_pressed(KeyCode::Key1);
+        run_game_frame(&mut game, &key1_input);
+        next_frame().await;
+        // Should have selected destination — cancel if in TransferSelect
+        if matches!(game.state, GameState::TransferSelect { .. }) {
+            game.cancel_transfer();
+        }
+    }
+
+    // --- Event accept button at correct y (covers lines 1145-1146, 1161) ---
+    // Events panel: tabs_end_y(153) + panel header(25) = 178, event text starts at 178
+    // Wrapped text ~1 line (LINE_H*0.8 = 20.8), accept button at text_end - LINE_H/2
+    let event_accept_y = tabs_end_y + 25.0 + 20.8 - 13.0; // ~185.8
+    game.available_events = vec![Event {
+        description: "Quick passenger job".to_string(),
+        event_type: EventType::Passenger { destination: 2, reward: 500.0 },
+    }];
+    game.ui_panel = Some(UiPanel::Events);
+    // Accept button: x = px + PANEL_W - 65 = px + 335, w=55, h=24
+    let event_accept_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 360.0, event_accept_y + 12.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &event_accept_click);
+    next_frame().await;
+
+    // --- Event text click to highlight (covers lines 1152, 1163) ---
+    game.available_events = vec![Event {
+        description: "Deliver goods nearby".to_string(),
+        event_type: EventType::Delivery {
+            destination: 3,
+            resource: Resource::Water,
+            amount_kg: 50.0,
+            reward: 1000.0,
+        },
+    }];
+    game.ui_panel = Some(UiPanel::Events);
+    let event_text_y = tabs_end_y + 25.0; // 178
+    let event_highlight_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 100.0, event_text_y + 10.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &event_highlight_click);
+    next_frame().await;
+    game.clear_highlight();
+
+    // --- Upgrade BUY button at correct y (covers line 1194) ---
+    // Upgrades: tabs_end_y(153) + panel header(25) = 178
+    // First upgrade: name(+26=204) + desc(+26=230) → cost/buy line at 230
+    // Button: x = px + PANEL_W - 80 = px + 320, w=70, h=24
+    game.ship.credits = 50_000.0;
+    game.ship.engine_level = 1;
+    game.ui_panel = Some(UiPanel::Upgrades);
+    let upgrade_buy_y = tabs_end_y + 25.0 + 26.0 + 26.0; // 230
+    let upgrade_buy_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 355.0, upgrade_buy_y + 12.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &upgrade_buy_click);
+    next_frame().await;
+
+    // --- Mission text click to highlight (covers lines 1232, 1239) ---
+    game.active_missions = vec![Mission {
+        description: "Deliver cargo".to_string(),
+        event_type: EventType::Passenger { destination: 2, reward: 500.0 },
+        accepted_time: 0.0,
+    }];
+    game.ui_panel = Some(UiPanel::Missions);
+    let mission_text_y = tabs_end_y + 25.0; // 178
+    let mission_highlight_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 100.0, mission_text_y + 10.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &mission_highlight_click);
+    next_frame().await;
+    game.clear_highlight();
+
+    // --- Enter to launch transfer (covers line 490) ---
+    game.ship.fuel = game.ship.fuel_capacity;
+    game.state = GameState::Docked;
+    let launch_dest = *inhabited.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
+    game.select_destination(launch_dest);
+    if matches!(game.state, GameState::TransferSelect { .. }) {
+        let enter_input = InputState::empty(0.016).with_key_pressed(KeyCode::Enter);
+        run_game_frame(&mut game, &enter_input);
+        next_frame().await;
+        // Wait for arrival if launched
+        for _ in 0..600 {
+            if matches!(game.state, GameState::Docked) {
+                break;
+            }
+            run_game_frame(&mut game, &InputState::empty(10.0));
+            next_frame().await;
+        }
+    }
+
+    // --- Stats panel with goals met (covers lines 1282-1288) ---
+    game.stats.bodies_visited = (0..60).collect();
+    game.stats.credits_earned = 2_000_000.0;
+    game.stats.missions_completed = 25;
+    game.ship.engine_level = 10;
+    game.ship.fuel_tank_level = 10;
+    game.ship.cargo_level = 10;
+    game.ship.nav_level = 10;
+    game.ui_panel = Some(UiPanel::Stats);
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_stats_complete");
+    next_frame().await;
 }
 
 fn capture_screenshot(

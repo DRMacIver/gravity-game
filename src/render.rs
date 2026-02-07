@@ -1058,10 +1058,22 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
             // Buy price with trend indicator
             let trend = game.price_trend(body_idx, entry.resource);
             let trend_str = trend.map_or(String::new(), |t| {
-                if t > 0.1 { "^".to_string() } else if t < -0.1 { "v".to_string() } else { String::new() }
+                if t > 0.1 {
+                    "^".to_string()
+                } else if t < -0.1 {
+                    "v".to_string()
+                } else {
+                    String::new()
+                }
             });
             let trend_color = if trend_str == "^" { DANGER } else { BRIGHT };
-            draw_text(&format!("{:.1}{trend_str}", entry.buy_price()), px + 135.0, y + 18.0, 17.0, TEXT);
+            draw_text(
+                &format!("{:.1}{trend_str}", entry.buy_price()),
+                px + 135.0,
+                y + 18.0,
+                17.0,
+                TEXT,
+            );
             if !trend_str.is_empty() {
                 let x_off = format!("{:.1}", entry.buy_price()).len() as f32 * 9.0;
                 draw_text(&trend_str, px + 135.0 + x_off, y + 18.0, 17.0, trend_color);
@@ -1255,10 +1267,11 @@ fn draw_stats_panel(game: &Game, px: f32, mut y: f32) {
     y += LINE_H + 4.0;
 
     let goals = game.goals_progress();
-    let labels = ["Visit 50 stations", "Earn 1,000,000 cr", "Complete 20 missions", "Fully upgrade ship"];
+    let labels =
+        ["Visit 50 stations", "Earn 1,000,000 cr", "Complete 20 missions", "Fully upgrade ship"];
     for (i, &(current, target)) in goals.iter().enumerate() {
         let done = current >= target;
-        let color = if done { ACCENT } else { DIM_TEXT };
+        let color = if done { BRIGHT } else { DIM_TEXT };
         let mark = if done { "[x]" } else { "[ ]" };
         let text = format!("{mark} {}: {current}/{target}", labels[i]);
         draw_text(&text, px + 8.0, y + LINE_H, 16.0, color);
@@ -1267,7 +1280,13 @@ fn draw_stats_panel(game: &Game, px: f32, mut y: f32) {
 
     if game.goals_met() {
         y += LINE_H;
-        draw_text("TRADE EMPIRE ACHIEVED!", px + 8.0, y + LINE_H, 20.0, Color::new(1.0, 0.85, 0.0, 1.0));
+        draw_text(
+            "TRADE EMPIRE ACHIEVED!",
+            px + 8.0,
+            y + LINE_H,
+            20.0,
+            Color::new(1.0, 0.85, 0.0, 1.0),
+        );
     }
 }
 
@@ -1471,7 +1490,7 @@ fn draw_hud(game: &Game) {
     let gauge_h = 8.0;
     let gauge_y = bar_y + 10.0;
     let fuel_frac = (game.ship.fuel / game.ship.fuel_capacity) as f32;
-    let fuel_color = if fuel_frac > 0.3 { ACCENT } else { WARNING };
+    let fuel_color = if fuel_frac > 0.3 { BRIGHT } else { WARNING };
     draw_rectangle(gauge_x, gauge_y, gauge_w, gauge_h, Color::new(0.15, 0.15, 0.15, 0.8));
     draw_rectangle(gauge_x, gauge_y, gauge_w * fuel_frac, gauge_h, fuel_color);
     draw_text("FUEL", gauge_x - 40.0, gauge_y + 8.0, 14.0, DIM_TEXT);
@@ -1496,13 +1515,26 @@ fn draw_arrival_summary(game: &Game) {
     let bw = 320.0;
     let bh = 100.0;
     draw_rectangle(cx - bw / 2.0, cy - bh / 2.0, bw, bh, Color::new(0.0, 0.05, 0.1, 0.9 * alpha));
-    draw_rectangle_lines(cx - bw / 2.0, cy - bh / 2.0, bw, bh, 1.0, Color::new(0.2, 0.5, 0.8, alpha));
+    draw_rectangle_lines(
+        cx - bw / 2.0,
+        cy - bh / 2.0,
+        bw,
+        bh,
+        1.0,
+        Color::new(0.2, 0.5, 0.8, alpha),
+    );
 
-    draw_text(&body.name, cx - bw / 2.0 + 12.0, cy - bh / 2.0 + 24.0, 24.0, Color::new(1.0, 1.0, 1.0, alpha));
+    draw_text(
+        &body.name,
+        cx - bw / 2.0 + 12.0,
+        cy - bh / 2.0 + 24.0,
+        24.0,
+        Color::new(1.0, 1.0, 1.0, alpha),
+    );
 
     if let Some(settlement) = &body.settlement {
         draw_text(
-            &format!("{:?}", settlement.settlement_type),
+            &format!("{settlement:?}"),
             cx - bw / 2.0 + 12.0,
             cy - bh / 2.0 + 48.0,
             18.0,

@@ -16,6 +16,11 @@ path = "src/main.rs"
 required-features = ["gui"]
 
 [[bin]]
+name = "dump-transfer"
+path = "src/bin/dump_transfer.rs"
+required-features = ["gui"]
+
+[[bin]]
 name = "screenshot-test"
 path = "src/bin/screenshot_test.rs"
 required-features = ["gui"]

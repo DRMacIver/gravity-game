@@ -98,7 +98,7 @@ pub async fn run() {
                     || input.is_key_down(KeyCode::RightControl);
                 if (ctrl && input.is_key_pressed(KeyCode::S)) || input.is_key_pressed(KeyCode::F5) {
                     let _ = save::save_game(game, &save_path);
-                    game.notifications.push(("Game saved".to_string(), 3.0));
+                    game.notify("Game saved", game::NotificationLevel::Info, 3.0);
                 }
                 match result {
                     FrameResult::SaveAndMenu => {
@@ -130,7 +130,9 @@ pub async fn run() {
 pub mod test_harness {
     pub use crate::economy::Resource;
     pub use crate::events::{Event, EventType, Mission};
-    pub use crate::game::{Camera, DragState, Game, GameState, SuggestedTransfer, UiPanel};
+    pub use crate::game::{
+        Camera, DragState, Game, GameState, NotificationLevel, SuggestedTransfer, UiPanel,
+    };
     pub use crate::input_state::InputState;
     pub use crate::render::{
         draw_main_menu, menu_button, run_game_frame, run_tutorial_frame, FrameResult, MenuChoice,
