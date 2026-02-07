@@ -10,6 +10,19 @@ pub enum EventType {
     RareFind { resource: Resource, amount_kg: f64, price: f64 },
 }
 
+impl EventType {
+    /// Returns the destination body index for events that have one.
+    pub const fn destination_body(&self) -> Option<usize> {
+        match self {
+            Self::Passenger { destination, .. } | Self::Delivery { destination, .. } => {
+                Some(*destination)
+            }
+            Self::BroadcastRequest { body, .. } => Some(*body),
+            Self::RareFind { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Event {
     pub event_type: EventType,
@@ -276,6 +289,40 @@ mod tests {
         };
         let result = check_mission_complete(&mission, 0, |_| 0.0);
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_destination_body_passenger() {
+        let et = EventType::Passenger { destination: 5, reward: 1000.0 };
+        assert_eq!(et.destination_body(), Some(5));
+    }
+
+    #[test]
+    fn test_destination_body_delivery() {
+        let et = EventType::Delivery {
+            destination: 10,
+            resource: Resource::Water,
+            amount_kg: 50.0,
+            reward: 2000.0,
+        };
+        assert_eq!(et.destination_body(), Some(10));
+    }
+
+    #[test]
+    fn test_destination_body_broadcast() {
+        let et = EventType::BroadcastRequest {
+            body: 7,
+            resource: Resource::Electronics,
+            bonus_multiplier: 2.0,
+            deadline: 1e7,
+        };
+        assert_eq!(et.destination_body(), Some(7));
+    }
+
+    #[test]
+    fn test_destination_body_rare_find() {
+        let et = EventType::RareFind { resource: Resource::Data, amount_kg: 10.0, price: 50.0 };
+        assert_eq!(et.destination_body(), None);
     }
 
     #[test]

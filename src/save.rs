@@ -524,6 +524,11 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         drag: DragState::new(),
         suggested_transfers: Vec::new(),
         show_suggestions: false,
+        highlighted_body: None,
+        highlight_trajectory: Vec::new(),
+        planned_route: None,
+        fastest_route: None,
+        cheapest_route: None,
     })
 }
 

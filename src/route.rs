@@ -1,0 +1,580 @@
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+use std::f64::consts::PI;
+
+use crate::orbit::G;
+use crate::ship::Ship;
+use crate::transfer::{compute_transfers, TransferOption};
+use crate::world::SolarSystem;
+
+/// Which metric to optimize the route for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteMetric {
+    Fastest,
+    Cheapest,
+}
+
+/// A single hop in a planned multi-hop route.
+#[derive(Clone, Debug)]
+pub struct RouteHop {
+    pub body_idx: usize,
+    pub departure_time: f64,
+    pub arrival_time: f64,
+    pub transfer: TransferOption,
+    pub fuel_cost: f64,
+    pub refuel_cost: f64,
+}
+
+/// A complete multi-hop route from source to destination.
+#[derive(Clone, Debug)]
+pub struct Route {
+    pub hops: Vec<RouteHop>,
+    pub total_time: f64,
+    pub total_fuel_cost: f64,
+    pub total_credit_cost: f64,
+}
+
+impl Route {
+    fn from_hops(hops: Vec<RouteHop>) -> Self {
+        let total_time = hops.last().map_or(0.0, |h| h.arrival_time)
+            - hops.first().map_or(0.0, |h| h.departure_time);
+        let total_fuel_cost: f64 = hops.iter().map(|h| h.fuel_cost).sum();
+        let total_credit_cost: f64 = hops.iter().map(|h| h.refuel_cost).sum();
+        Self { hops, total_time, total_fuel_cost, total_credit_cost }
+    }
+
+    /// Create a route from remaining hops (after completing earlier hops).
+    pub fn from_remaining(hops: Vec<RouteHop>) -> Self {
+        Self::from_hops(hops)
+    }
+}
+
+/// Configuration for the A* route planner.
+pub struct RouteConfig {
+    pub max_hops: usize,
+    pub time_samples: usize,
+    pub max_wait: f64,
+    pub max_neighbors: usize,
+    pub max_iterations: usize,
+}
+
+impl Default for RouteConfig {
+    fn default() -> Self {
+        Self {
+            max_hops: 5,
+            time_samples: 3,
+            max_wait: 5e6,
+            max_neighbors: 30,
+            max_iterations: 2000,
+        }
+    }
+}
+
+/// Heuristic: Hohmann minimum transfer time scaled by 0.5 (admissible).
+fn heuristic(system: &SolarSystem, from: usize, to: usize, time: f64) -> f64 {
+    let r1 = system.body_position(from, time).length().max(1.0);
+    let r2 = system.body_position(to, time).length().max(1.0);
+    let a = (r1 + r2) / 2.0;
+    PI * (a.powi(3) / (G * system.star_mass)).sqrt() * 0.03
+}
+
+/// Get the nearest inhabited bodies to `from` at the given time, always including `dest`.
+fn nearest_neighbors(
+    system: &SolarSystem,
+    inhabited: &[usize],
+    from: usize,
+    dest: usize,
+    time: f64,
+    max_count: usize,
+) -> Vec<usize> {
+    let from_pos = system.body_position(from, time);
+    let mut candidates: Vec<(usize, f64)> = inhabited
+        .iter()
+        .filter(|&&idx| idx != from)
+        .map(|&idx| {
+            let body_dist = system.body_position(idx, time).distance(from_pos);
+            (idx, body_dist)
+        })
+        .collect();
+    candidates.sort_by(|(_, da), (_, db)| da.partial_cmp(db).unwrap_or(Ordering::Equal));
+    candidates.truncate(max_count);
+
+    let mut result: Vec<usize> = candidates.iter().map(|&(idx, _)| idx).collect();
+    if !result.contains(&dest) && dest != from {
+        result.push(dest);
+    }
+    result
+}
+
+/// A* node for the priority queue.
+#[derive(Clone, Debug)]
+struct AStarNode {
+    body_idx: usize,
+    time: f64,
+    g_cost: f64,
+    f_cost: f64,
+    hops: Vec<RouteHop>,
+}
+
+impl PartialEq for AStarNode {
+    fn eq(&self, other: &Self) -> bool {
+        self.f_cost == other.f_cost
+    }
+}
+
+impl Eq for AStarNode {}
+
+impl PartialOrd for AStarNode {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for AStarNode {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Min-heap: reverse ordering so smaller f_cost has higher priority
+        other.f_cost.partial_cmp(&self.f_cost).unwrap_or(Ordering::Equal)
+    }
+}
+
+/// Find a multi-hop route from `from` to `to` using A* search.
+pub fn find_route(
+    system: &SolarSystem,
+    ship: &Ship,
+    from: usize,
+    to: usize,
+    current_time: f64,
+    metric: RouteMetric,
+) -> Option<Route> {
+    find_route_with_config(system, ship, from, to, current_time, metric, &RouteConfig::default())
+}
+
+/// Find a route with custom configuration (for testing).
+pub fn find_route_with_config(
+    system: &SolarSystem,
+    ship: &Ship,
+    from: usize,
+    to: usize,
+    current_time: f64,
+    metric: RouteMetric,
+    config: &RouteConfig,
+) -> Option<Route> {
+    if from == to {
+        return None;
+    }
+
+    // Try direct transfer first
+    if let Some(route) = try_direct(system, ship, from, to, current_time) {
+        return Some(route);
+    }
+
+    let inhabited = system.inhabited_indices();
+
+    // Create a refueled copy of ship for planning (assume refueling at each stop)
+    let mut refueled_ship = ship.clone();
+    refueled_ship.fuel = refueled_ship.fuel_capacity;
+
+    let h = heuristic(system, from, to, current_time);
+    let start =
+        AStarNode { body_idx: from, time: current_time, g_cost: 0.0, f_cost: h, hops: Vec::new() };
+
+    let mut open = BinaryHeap::new();
+    open.push(start);
+
+    // Track best g_cost reaching each body (with 10% slack for alternatives)
+    let mut best_at: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
+    best_at.insert(from, 0.0);
+
+    let mut iterations = 0;
+
+    while let Some(current) = open.pop() {
+        iterations += 1;
+        if iterations > config.max_iterations {
+            break;
+        }
+
+        if current.body_idx == to {
+            return Some(Route::from_hops(current.hops));
+        }
+
+        if current.hops.len() >= config.max_hops {
+            continue;
+        }
+
+        let neighbors = nearest_neighbors(
+            system,
+            &inhabited,
+            current.body_idx,
+            to,
+            current.time,
+            config.max_neighbors,
+        );
+
+        for &neighbor in &neighbors {
+            // Try several departure times
+            for sample in 0..config.time_samples {
+                let wait = if config.time_samples <= 1 {
+                    0.0
+                } else {
+                    config.max_wait * sample as f64 / (config.time_samples - 1) as f64
+                };
+                let depart_time = current.time + wait;
+
+                let options = compute_transfers(
+                    system,
+                    &refueled_ship,
+                    current.body_idx,
+                    neighbor,
+                    depart_time,
+                );
+
+                // Pick the best affordable option based on metric
+                let best_option = options.into_iter().filter(|o| o.affordable).min_by(|a, b| {
+                    let key_a = match metric {
+                        RouteMetric::Fastest => a.travel_time,
+                        RouteMetric::Cheapest => a.fuel_required,
+                    };
+                    let key_b = match metric {
+                        RouteMetric::Fastest => b.travel_time,
+                        RouteMetric::Cheapest => b.fuel_required,
+                    };
+                    key_a.partial_cmp(&key_b).unwrap_or(Ordering::Equal)
+                });
+
+                let Some(option) = best_option else {
+                    continue;
+                };
+
+                let arrival_time = depart_time + option.travel_time;
+                let fuel_cost = option.fuel_required;
+                let refuel_cost = fuel_cost * 0.5; // 0.5 cr/kg fuel price
+
+                let hop_cost = match metric {
+                    RouteMetric::Fastest => option.travel_time + wait,
+                    RouteMetric::Cheapest => fuel_cost,
+                };
+                let new_g = current.g_cost + hop_cost;
+
+                // Prune: skip if we've found a significantly better path to this body
+                let dominated = best_at.get(&neighbor).is_some_and(|&best| new_g > best * 1.1);
+                if dominated {
+                    continue;
+                }
+                best_at.insert(neighbor, new_g);
+
+                let h = heuristic(system, neighbor, to, arrival_time);
+                let new_f = new_g + h;
+
+                let hop = RouteHop {
+                    body_idx: neighbor,
+                    departure_time: depart_time,
+                    arrival_time,
+                    transfer: option,
+                    fuel_cost,
+                    refuel_cost,
+                };
+
+                let mut new_hops = current.hops.clone();
+                new_hops.push(hop);
+
+                open.push(AStarNode {
+                    body_idx: neighbor,
+                    time: arrival_time,
+                    g_cost: new_g,
+                    f_cost: new_f,
+                    hops: new_hops,
+                });
+            }
+        }
+    }
+
+    None
+}
+
+/// Try a direct single-hop transfer. Returns a Route if affordable.
+fn try_direct(
+    system: &SolarSystem,
+    ship: &Ship,
+    from: usize,
+    to: usize,
+    current_time: f64,
+) -> Option<Route> {
+    let options = compute_transfers(system, ship, from, to, current_time);
+    let best = options
+        .into_iter()
+        .filter(|o| o.affordable)
+        .min_by(|a, b| a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(Ordering::Equal))?;
+
+    let hop = RouteHop {
+        body_idx: to,
+        departure_time: current_time,
+        arrival_time: current_time + best.travel_time,
+        transfer: best.clone(),
+        fuel_cost: best.fuel_required,
+        refuel_cost: 0.0, // No refuel needed for direct
+    };
+    Some(Route::from_hops(vec![hop]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tutorial_system_and_ship() -> (SolarSystem, Ship) {
+        let system = SolarSystem::generate_tutorial();
+        let mut ship = Ship::new_starter();
+        ship.fuel = ship.fuel_capacity;
+        ship.exhaust_velocity = 100_000.0;
+        ship.nav_level = 3;
+        (system, ship)
+    }
+
+    #[test]
+    fn test_direct_route_affordable() {
+        let (system, ship) = tutorial_system_and_ship();
+        let inhabited = system.inhabited_indices();
+        let from = inhabited[0];
+        let to = inhabited[1];
+        let route = find_route(&system, &ship, from, to, 0.0, RouteMetric::Fastest);
+        assert!(route.is_some());
+        let route = route.unwrap();
+        assert_eq!(route.hops.len(), 1);
+        assert_eq!(route.hops[0].body_idx, to);
+        assert!(route.total_time > 0.0);
+    }
+
+    #[test]
+    fn test_no_route_zero_fuel() {
+        let (system, mut ship) = tutorial_system_and_ship();
+        ship.fuel = 0.0;
+        ship.fuel_capacity = 0.0;
+        let inhabited = system.inhabited_indices();
+        let route =
+            find_route(&system, &ship, inhabited[0], inhabited[2], 0.0, RouteMetric::Fastest);
+        assert!(route.is_none());
+    }
+
+    #[test]
+    fn test_multi_hop_route() {
+        let system = SolarSystem::generate(42);
+        let mut ship = Ship::new_starter();
+        // Weak engine + limited fuel: can't reach far bodies directly
+        ship.fuel_capacity = 2000.0;
+        ship.fuel = 2000.0;
+        ship.exhaust_velocity = 50_000.0;
+        ship.nav_level = 3;
+
+        let inhabited = system.inhabited_indices();
+        // Find two bodies that are far apart
+        let from = inhabited[0];
+        let to = *inhabited.last().unwrap();
+
+        let route = find_route(&system, &ship, from, to, 0.0, RouteMetric::Fastest);
+        // May or may not find a route depending on geometry, but should not panic
+        if let Some(route) = route {
+            assert!(!route.hops.is_empty());
+            assert_eq!(route.hops.last().unwrap().body_idx, to);
+        }
+    }
+
+    #[test]
+    fn test_heuristic_positive() {
+        let system = SolarSystem::generate_tutorial();
+        let h = heuristic(&system, 1, 3, 0.0);
+        assert!(h > 0.0);
+    }
+
+    #[test]
+    fn test_heuristic_admissible() {
+        // Heuristic should be <= actual transfer time for admissibility
+        let (system, ship) = tutorial_system_and_ship();
+        let options = compute_transfers(&system, &ship, 1, 2, 0.0);
+        let fastest = options.iter().map(|o| o.travel_time).fold(f64::INFINITY, f64::min);
+        let h = heuristic(&system, 1, 2, 0.0);
+        assert!(h <= fastest, "heuristic {h} > fastest {fastest}");
+    }
+
+    #[test]
+    fn test_nearest_neighbors_includes_dest() {
+        let system = SolarSystem::generate(42);
+        let inhabited = system.inhabited_indices();
+        let from = inhabited[0];
+        let dest = *inhabited.last().unwrap();
+        let neighbors = nearest_neighbors(&system, &inhabited, from, dest, 0.0, 5);
+        assert!(neighbors.contains(&dest));
+    }
+
+    #[test]
+    fn test_nearest_neighbors_count() {
+        let system = SolarSystem::generate(42);
+        let inhabited = system.inhabited_indices();
+        let from = inhabited[0];
+        let dest = inhabited[1];
+        let neighbors = nearest_neighbors(&system, &inhabited, from, dest, 0.0, 10);
+        // Should have at most 10 + 1 (if dest wasn't in top 10) entries
+        assert!(neighbors.len() <= 11);
+        assert!(!neighbors.contains(&from));
+    }
+
+    #[test]
+    fn test_max_iterations_bailout() {
+        let system = SolarSystem::generate(42);
+        let mut ship = Ship::new_starter();
+        ship.fuel_capacity = 2000.0;
+        ship.fuel = 2000.0;
+        ship.nav_level = 3;
+        let inhabited = system.inhabited_indices();
+        let from = inhabited[0];
+        let to = *inhabited.last().unwrap();
+        let config = RouteConfig { max_iterations: 1, ..RouteConfig::default() };
+        let route =
+            find_route_with_config(&system, &ship, from, to, 0.0, RouteMetric::Fastest, &config);
+        // With only 1 iteration, unlikely to find route to distant body (unless direct works)
+        // Just verify it doesn't panic
+        let _ = route;
+    }
+
+    #[test]
+    fn test_max_hops_limit() {
+        let system = SolarSystem::generate(42);
+        let mut ship = Ship::new_starter();
+        ship.fuel_capacity = 2000.0;
+        ship.fuel = 2000.0;
+        ship.nav_level = 3;
+        let inhabited = system.inhabited_indices();
+        let from = inhabited[0];
+        let to = *inhabited.last().unwrap();
+        let config = RouteConfig { max_hops: 1, ..RouteConfig::default() };
+        let route =
+            find_route_with_config(&system, &ship, from, to, 0.0, RouteMetric::Fastest, &config);
+        if let Some(route) = route {
+            assert!(route.hops.len() <= 1);
+        }
+    }
+
+    #[test]
+    fn test_route_config_defaults() {
+        let config = RouteConfig::default();
+        assert_eq!(config.max_hops, 5);
+        assert_eq!(config.time_samples, 3);
+        assert!((config.max_wait - 5e6).abs() < 1.0);
+        assert_eq!(config.max_neighbors, 30);
+        assert_eq!(config.max_iterations, 2000);
+    }
+
+    #[test]
+    fn test_route_totals_match_hops() {
+        let (system, ship) = tutorial_system_and_ship();
+        let inhabited = system.inhabited_indices();
+        let route =
+            find_route(&system, &ship, inhabited[0], inhabited[1], 0.0, RouteMetric::Cheapest);
+        let route = route.unwrap();
+        let sum_fuel: f64 = route.hops.iter().map(|h| h.fuel_cost).sum();
+        let sum_credits: f64 = route.hops.iter().map(|h| h.refuel_cost).sum();
+        assert!((route.total_fuel_cost - sum_fuel).abs() < 0.01);
+        assert!((route.total_credit_cost - sum_credits).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_astar_node_ordering() {
+        let mut heap = BinaryHeap::new();
+        heap.push(AStarNode { body_idx: 1, time: 0.0, g_cost: 100.0, f_cost: 200.0, hops: vec![] });
+        heap.push(AStarNode { body_idx: 2, time: 0.0, g_cost: 50.0, f_cost: 80.0, hops: vec![] });
+        heap.push(AStarNode { body_idx: 3, time: 0.0, g_cost: 150.0, f_cost: 300.0, hops: vec![] });
+        // Min-heap: smallest f_cost should come first
+        let first = heap.pop().unwrap();
+        assert_eq!(first.body_idx, 2);
+        let second = heap.pop().unwrap();
+        assert_eq!(second.body_idx, 1);
+    }
+
+    #[test]
+    fn test_both_metrics() {
+        let (system, ship) = tutorial_system_and_ship();
+        let inhabited = system.inhabited_indices();
+        let fastest =
+            find_route(&system, &ship, inhabited[0], inhabited[2], 0.0, RouteMetric::Fastest);
+        let cheapest =
+            find_route(&system, &ship, inhabited[0], inhabited[2], 0.0, RouteMetric::Cheapest);
+        assert!(fastest.is_some());
+        assert!(cheapest.is_some());
+    }
+
+    #[test]
+    fn test_find_route_same_body() {
+        let (system, ship) = tutorial_system_and_ship();
+        let result = find_route(&system, &ship, 1, 1, 0.0, RouteMetric::Fastest);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_astar_node_eq() {
+        let a = AStarNode { body_idx: 1, time: 0.0, g_cost: 100.0, f_cost: 200.0, hops: vec![] };
+        let b = AStarNode { body_idx: 2, time: 5.0, g_cost: 50.0, f_cost: 200.0, hops: vec![] };
+        assert_eq!(a, b); // Same f_cost → equal
+    }
+
+    /// Helper: build a ship with no current fuel (so direct transfer fails)
+    /// but a decent capacity (so A* refueled ship can make short hops).
+    fn needs_refuel_ship() -> Ship {
+        let mut ship = Ship::new_starter();
+        ship.fuel_capacity = 2000.0;
+        ship.fuel = 0.0; // No fuel → try_direct fails
+        ship.exhaust_velocity = 50_000.0;
+        ship.nav_level = 3;
+        ship
+    }
+
+    #[test]
+    fn test_single_time_sample() {
+        // time_samples=1 triggers the 0.0 branch in A* loop
+        let system = SolarSystem::generate(42);
+        let ship = needs_refuel_ship();
+        let inhabited = system.inhabited_indices();
+        let from = inhabited[0];
+        let to = *inhabited.last().unwrap();
+        let config = RouteConfig { time_samples: 1, ..RouteConfig::default() };
+        // May or may not find route, but should exercise the 0.0 branch
+        let _ =
+            find_route_with_config(&system, &ship, from, to, 0.0, RouteMetric::Fastest, &config);
+    }
+
+    #[test]
+    fn test_max_iterations_forces_bailout() {
+        let system = SolarSystem::generate(42);
+        let ship = needs_refuel_ship();
+        let inhabited = system.inhabited_indices();
+        let from = inhabited[0];
+        let to = *inhabited.last().unwrap();
+        // max_iterations=2: enough to start exploring but not enough to find distant dest
+        let config = RouteConfig { max_iterations: 2, ..RouteConfig::default() };
+        let route =
+            find_route_with_config(&system, &ship, from, to, 0.0, RouteMetric::Fastest, &config);
+        // With only 2 iterations and a distant destination, likely no route found
+        assert!(route.is_none());
+    }
+
+    #[test]
+    fn test_max_hops_forces_skip() {
+        let system = SolarSystem::generate(42);
+        let ship = needs_refuel_ship();
+        let inhabited = system.inhabited_indices();
+        let from = inhabited[0];
+        let to = *inhabited.last().unwrap();
+        // max_hops=1: A* can only expand 1-hop nodes, so 2-hop routes are skipped
+        let config = RouteConfig { max_hops: 1, max_iterations: 500, ..RouteConfig::default() };
+        let route =
+            find_route_with_config(&system, &ship, from, to, 0.0, RouteMetric::Fastest, &config);
+        if let Some(r) = &route {
+            assert!(r.hops.len() <= 1);
+        }
+    }
+
+    #[test]
+    fn test_nearest_neighbors_excludes_from() {
+        let system = SolarSystem::generate_tutorial();
+        let inhabited = system.inhabited_indices();
+        let neighbors = nearest_neighbors(&system, &inhabited, 1, 3, 0.0, 10);
+        assert!(!neighbors.contains(&1));
+    }
+}

@@ -126,6 +126,7 @@ pub async fn run_app() {
                     draw_ship(game);
                     draw_ui(game);
                     draw_suggestions_panel(game);
+                    draw_route_panel(game);
                     draw_notifications(game);
                     draw_hud(game);
                     draw_tutorial_overlay(tut);
@@ -238,6 +239,7 @@ fn run_game_frame(game: &mut Game) -> FrameResult {
     draw_ship(game);
     draw_ui(game);
     draw_suggestions_panel(game);
+    draw_route_panel(game);
     draw_notifications(game);
     draw_hud(game);
 
@@ -366,6 +368,68 @@ fn draw_suggestions_panel(game: &Game) {
     }
 
     draw_text("[Esc] Close  [1-9] Select", px + 8.0, y + 10.0, 16.0, DIM_TEXT);
+}
+
+fn draw_route_panel(game: &mut Game) {
+    let Some(route) = &game.planned_route else {
+        return;
+    };
+    if route.hops.is_empty() {
+        return;
+    }
+
+    // Draw below the suggestions panel or at the bottom-left area
+    let mut y = 5.0;
+    let hop_count = route.hops.len();
+    let panel_h = (hop_count as f32).mul_add(30.0, 110.0);
+    let panel_w = 300.0;
+    draw_panel_bg(5.0, y, panel_w, panel_h, "ROUTE PLAN");
+    y += 30.0;
+
+    // Clone data to avoid borrow issues
+    let hops_data: Vec<(usize, f64, f64)> =
+        route.hops.iter().map(|h| (h.body_idx, h.transfer.travel_time, h.fuel_cost)).collect();
+    let total_time = route.total_time;
+    let total_credit_cost = route.total_credit_cost;
+
+    // Also show cheapest if different
+    let show_alt = game.cheapest_route.as_ref().is_some_and(|c| {
+        c.hops.len() != hop_count || (c.total_fuel_cost - route.total_fuel_cost).abs() > 1.0
+    });
+
+    for (i, &(body_idx, travel_time, fuel_cost)) in hops_data.iter().enumerate() {
+        let name = &game.system.bodies[body_idx].name;
+        let time_str = Game::format_time(travel_time);
+        draw_text(
+            &format!("{}. {name} ({time_str}, {fuel_cost:.0}kg)", i + 1),
+            13.0,
+            y + 16.0,
+            16.0,
+            TEXT,
+        );
+        y += 30.0;
+    }
+
+    let total_str = Game::format_time(total_time);
+    draw_text(
+        &format!("Total: {total_str}, {total_credit_cost:.0} cr"),
+        13.0,
+        y + 16.0,
+        16.0,
+        BRIGHT,
+    );
+    y += 26.0;
+
+    if show_alt && simple_button(13.0, y, 130.0, 24.0, "Use cheapest") {
+        game.planned_route = game.cheapest_route.clone();
+    }
+
+    y += 30.0;
+    if simple_button(13.0, y, 130.0, 24.0, "Clear route") {
+        game.planned_route = None;
+        game.fastest_route = None;
+        game.cheapest_route = None;
+    }
 }
 
 fn draw_suggestions_trajectories(game: &Game) {
@@ -547,10 +611,18 @@ fn draw_system_map(game: &Game) {
             // Only draw if orbit is visible on screen
             let orbit_radius_px = (orbit.semi_major_axis / game.camera.zoom) as f32;
             if orbit_radius_px > 3.0 && orbit_radius_px < sw * 2.0 {
+                let is_highlighted_dest = game.highlighted_body == Some(i);
                 let highlighted = game.selected_body == Some(i)
                     || game.docked_at == Some(i)
-                    || transit_dest == Some(i);
-                let color = if highlighted { BRIGHT } else { ORBIT_DIM };
+                    || transit_dest == Some(i)
+                    || is_highlighted_dest;
+                let color = if is_highlighted_dest {
+                    WARNING
+                } else if highlighted {
+                    BRIGHT
+                } else {
+                    ORBIT_DIM
+                };
                 draw_orbit_ellipse(
                     px,
                     py,
@@ -599,7 +671,11 @@ fn draw_system_map(game: &Game) {
             GameState::TransferSelect { to, .. } | GameState::InTransit { to, .. }
             if *to == i
         );
+        let is_highlighted_dest = game.highlighted_body == Some(i);
 
+        if is_highlighted_dest {
+            draw_circle_lines(bx, by, size + 6.0, 2.0, WARNING);
+        }
         if is_selected || is_docked || is_transit_dest {
             draw_circle_lines(bx, by, size + 4.0, 1.5, BRIGHT);
         }
@@ -642,6 +718,23 @@ fn draw_system_map(game: &Game) {
             draw_trajectory(&transfer.waypoints, game, TRAJECTORY);
         }
         GameState::Docked => {}
+    }
+
+    // Draw highlight trajectory (event/mission destination preview)
+    if !game.highlight_trajectory.is_empty() {
+        draw_trajectory(&game.highlight_trajectory, game, WARNING);
+    }
+
+    // Draw planned route hops
+    if let Some(route) = &game.planned_route {
+        let route_color = Color::new(1.0, 0.8, 0.0, 0.4);
+        for hop in &route.hops {
+            draw_trajectory(&hop.transfer.waypoints, game, route_color);
+            // Draw marker at intermediate stop
+            let stop_pos = game.system.body_position(hop.body_idx, game.time);
+            let (sx, sy) = game.camera.world_to_screen(stop_pos, sw, sh);
+            draw_circle_lines(sx, sy, 8.0, 1.5, WARNING);
+        }
     }
 }
 
@@ -896,10 +989,12 @@ fn draw_events_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
     let events: Vec<String> = game.available_events.iter().map(|e| e.description.clone()).collect();
 
     let mut to_accept = None;
+    let mut to_highlight = None;
     for (i, desc) in events.iter().enumerate() {
         if y > sh - 40.0 {
             break;
         }
+        let event_start_y = y;
         // Word wrap the description
         let lines = wrap_text(desc, PANEL_W - 60.0, 17.0);
         for line in &lines {
@@ -909,6 +1004,13 @@ fn draw_events_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
         if simple_button(px + PANEL_W - 65.0, LINE_H.mul_add(-0.5, y), 55.0, 24.0, "Accept") {
             to_accept = Some(i);
         }
+        // Click on event text area to highlight destination
+        if is_mouse_button_pressed(MouseButton::Left) {
+            let (mx, my) = mouse_position();
+            if mx >= px + 8.0 && mx <= px + PANEL_W - 70.0 && my >= event_start_y && my <= y {
+                to_highlight = Some(i);
+            }
+        }
         y += LINE_H;
         draw_line(px + 8.0, y, px + PANEL_W - 8.0, y, 0.5, DIM_TEXT);
         y += 5.0;
@@ -916,6 +1018,8 @@ fn draw_events_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
 
     if let Some(idx) = to_accept {
         game.accept_event(idx);
+    } else if let Some(idx) = to_highlight {
+        game.highlight_event_destination(idx);
     }
 }
 
@@ -955,7 +1059,7 @@ fn draw_upgrades_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
     }
 }
 
-fn draw_missions_panel(game: &Game, px: f32, mut y: f32, sh: f32) {
+fn draw_missions_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
     let panel_h = sh - y - 5.0;
     draw_panel_bg(px, y, PANEL_W, panel_h, "ACTIVE MISSIONS");
     y += 25.0;
@@ -965,16 +1069,33 @@ fn draw_missions_panel(game: &Game, px: f32, mut y: f32, sh: f32) {
         return;
     }
 
-    for mission in &game.active_missions {
+    // Clone descriptions to avoid borrow issues
+    let descriptions: Vec<String> =
+        game.active_missions.iter().map(|m| m.description.clone()).collect();
+
+    let mut to_highlight = None;
+    for (i, desc) in descriptions.iter().enumerate() {
         if y > sh - 40.0 {
             break;
         }
-        let lines = wrap_text(&mission.description, PANEL_W - 20.0, 17.0);
+        let mission_start_y = y;
+        let lines = wrap_text(desc, PANEL_W - 20.0, 17.0);
         for line in &lines {
             draw_text(line, px + 8.0, y + 18.0, 17.0, TEXT);
             y += LINE_H * 0.8;
         }
+        // Click on mission text to highlight destination
+        if is_mouse_button_pressed(MouseButton::Left) {
+            let (mx, my) = mouse_position();
+            if mx >= px + 8.0 && mx <= px + PANEL_W - 8.0 && my >= mission_start_y && my <= y {
+                to_highlight = Some(i);
+            }
+        }
         y += LINE_H;
+    }
+
+    if let Some(idx) = to_highlight {
+        game.highlight_mission_destination(idx);
     }
 }
 

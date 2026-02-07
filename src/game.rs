@@ -5,6 +5,7 @@ use crate::economy::Resource;
 use crate::events::{check_mission_complete, generate_events, Event, EventType, Mission};
 use crate::orbit::AU;
 use crate::rng::Rng;
+use crate::route::{find_route, Route, RouteMetric};
 use crate::ship::{Ship, UpgradeType};
 use crate::transfer::{compute_transfers, interpolate_position, TransferOption};
 use crate::world::SolarSystem;
@@ -90,6 +91,11 @@ pub struct Game {
     pub drag: DragState,
     pub suggested_transfers: Vec<SuggestedTransfer>,
     pub show_suggestions: bool,
+    pub highlighted_body: Option<usize>,
+    pub highlight_trajectory: Vec<DVec2>,
+    pub planned_route: Option<Route>,
+    pub fastest_route: Option<Route>,
+    pub cheapest_route: Option<Route>,
 }
 
 impl Game {
@@ -120,6 +126,11 @@ impl Game {
             drag: DragState::new(),
             suggested_transfers: Vec::new(),
             show_suggestions: false,
+            highlighted_body: None,
+            highlight_trajectory: Vec::new(),
+            planned_route: None,
+            fastest_route: None,
+            cheapest_route: None,
         }
     }
 
@@ -161,6 +172,11 @@ impl Game {
             drag: DragState::new(),
             suggested_transfers: Vec::new(),
             show_suggestions: false,
+            highlighted_body: None,
+            highlight_trajectory: Vec::new(),
+            planned_route: None,
+            fastest_route: None,
+            cheapest_route: None,
         }
     }
 
@@ -199,6 +215,9 @@ impl Game {
                 // Check mission completions
                 self.check_missions(dest);
 
+                // Route auto-advance
+                self.advance_route(dest);
+
                 // Focus camera on destination
                 let pos = self.system.body_position(dest, self.time);
                 self.camera.center = pos;
@@ -227,18 +246,112 @@ impl Game {
         }
     }
 
+    /// Clear highlight state (called on destination selection, cancel, tab switch).
+    pub fn clear_highlight(&mut self) {
+        self.highlighted_body = None;
+        self.highlight_trajectory.clear();
+    }
+
+    /// Highlight an event's destination on the map.
+    pub fn highlight_event_destination(&mut self, event_idx: usize) {
+        if event_idx >= self.available_events.len() {
+            return;
+        }
+        let dest = self.available_events[event_idx].event_type.destination_body();
+        self.set_highlight(dest);
+    }
+
+    /// Highlight a mission's destination on the map.
+    pub fn highlight_mission_destination(&mut self, mission_idx: usize) {
+        if mission_idx >= self.active_missions.len() {
+            return;
+        }
+        let dest = self.active_missions[mission_idx].event_type.destination_body();
+        self.set_highlight(dest);
+    }
+
+    fn set_highlight(&mut self, dest: Option<usize>) {
+        let Some(dest_idx) = dest else {
+            self.clear_highlight();
+            return;
+        };
+        self.highlighted_body = Some(dest_idx);
+        self.highlight_trajectory.clear();
+
+        // Try to compute a trajectory preview
+        if let Some(docked) = self.docked_at {
+            if docked != dest_idx {
+                let options =
+                    compute_transfers(&self.system, &self.ship, docked, dest_idx, self.time);
+                if let Some(best) = options.iter().find(|o| o.affordable) {
+                    self.highlight_trajectory.clone_from(&best.waypoints);
+                }
+            }
+        }
+    }
+
+    /// Plan a multi-hop route to a destination. Computes both fastest and cheapest.
+    pub fn plan_route(&mut self, to_idx: usize) {
+        let Some(from) = self.docked_at else {
+            return;
+        };
+        let fastest =
+            find_route(&self.system, &self.ship, from, to_idx, self.time, RouteMetric::Fastest);
+        let cheapest =
+            find_route(&self.system, &self.ship, from, to_idx, self.time, RouteMetric::Cheapest);
+        self.fastest_route = fastest;
+        self.cheapest_route = cheapest;
+
+        // Default to fastest if available
+        self.planned_route = self.fastest_route.clone();
+    }
+
+    /// Advance route progress after arriving at a stop.
+    fn advance_route(&mut self, arrived_at: usize) {
+        let Some(route) = &self.planned_route else {
+            return;
+        };
+        // Find the first hop that matches our arrival
+        let hop_idx = route.hops.iter().position(|h| h.body_idx == arrived_at);
+        let Some(idx) = hop_idx else {
+            return;
+        };
+        if idx + 1 >= route.hops.len() {
+            // Route complete
+            self.planned_route = None;
+            self.fastest_route = None;
+            self.cheapest_route = None;
+            self.notifications.push(("Route complete!".to_string(), 5.0));
+        } else {
+            // Remove completed hops
+            let remaining = route.hops[idx + 1..].to_vec();
+            let n = remaining.len();
+            self.planned_route = Some(Route::from_remaining(remaining));
+            self.notifications.push((format!("Route stop: {n} hops remaining"), 5.0));
+        }
+    }
+
     pub fn select_destination(&mut self, body_idx: usize) {
         if let Some(docked) = self.docked_at {
             if body_idx != docked
                 && self.system.bodies[body_idx].inhabited
                 && matches!(self.state, GameState::Docked)
             {
-                let name = &self.system.bodies[body_idx].name;
+                self.clear_highlight();
+                let name = self.system.bodies[body_idx].name.clone();
                 debug!("Selecting destination: {name} (body {body_idx})");
                 let options =
                     compute_transfers(&self.system, &self.ship, docked, body_idx, self.time);
                 let affordable = options.iter().filter(|o| o.affordable).count();
                 debug!("Transfer options: {} total, {affordable} affordable", options.len());
+                if affordable == 0 {
+                    self.plan_route(body_idx);
+                    if self.planned_route.is_some() {
+                        let hop_count = self.planned_route.as_ref().map_or(0, |r| r.hops.len());
+                        self.notifications
+                            .push((format!("Route planned: {hop_count} hops to {name}"), 5.0));
+                    }
+                }
                 self.state = GameState::TransferSelect { to: body_idx, options, selected: 0 };
             }
         }
@@ -247,6 +360,7 @@ impl Game {
     pub fn cancel_transfer(&mut self) {
         if matches!(self.state, GameState::TransferSelect { .. }) {
             self.state = GameState::Docked;
+            self.clear_highlight();
         }
     }
 
@@ -262,6 +376,7 @@ impl Game {
                 self.docked_at = None;
                 self.time_warp = 100.0;
                 self.ui_panel = None;
+                self.clear_highlight();
                 self.notifications.push((format!("Departing for {dest_name}"), 3.0));
             }
         }
@@ -855,5 +970,264 @@ mod tests {
         };
         game.compute_suggestions();
         assert!(game.suggested_transfers.is_empty());
+    }
+
+    #[test]
+    fn test_new_game_route_fields() {
+        let game = Game::new(42);
+        assert!(game.highlighted_body.is_none());
+        assert!(game.highlight_trajectory.is_empty());
+        assert!(game.planned_route.is_none());
+        assert!(game.fastest_route.is_none());
+        assert!(game.cheapest_route.is_none());
+    }
+
+    #[test]
+    fn test_new_tutorial_route_fields() {
+        let game = Game::new_tutorial();
+        assert!(game.highlighted_body.is_none());
+        assert!(game.highlight_trajectory.is_empty());
+        assert!(game.planned_route.is_none());
+    }
+
+    #[test]
+    fn test_highlight_event_destination() {
+        let mut game = Game::new_tutorial();
+        // Add a passenger event
+        game.available_events = vec![crate::events::Event {
+            description: "Go to Beta Colony".to_string(),
+            event_type: EventType::Passenger { destination: 2, reward: 1000.0 },
+        }];
+        game.highlight_event_destination(0);
+        assert_eq!(game.highlighted_body, Some(2));
+    }
+
+    #[test]
+    fn test_highlight_event_rare_find_no_destination() {
+        let mut game = Game::new_tutorial();
+        game.available_events = vec![crate::events::Event {
+            description: "Rare find".to_string(),
+            event_type: EventType::RareFind {
+                resource: Resource::Data,
+                amount_kg: 10.0,
+                price: 50.0,
+            },
+        }];
+        game.highlight_event_destination(0);
+        assert!(game.highlighted_body.is_none());
+    }
+
+    #[test]
+    fn test_highlight_event_out_of_bounds() {
+        let mut game = Game::new_tutorial();
+        game.highlight_event_destination(999);
+        assert!(game.highlighted_body.is_none());
+    }
+
+    #[test]
+    fn test_highlight_mission_destination() {
+        let mut game = Game::new_tutorial();
+        game.active_missions.push(crate::events::Mission {
+            description: "Deliver cargo".to_string(),
+            event_type: EventType::Delivery {
+                destination: 3,
+                resource: Resource::Water,
+                amount_kg: 50.0,
+                reward: 2000.0,
+            },
+            accepted_time: 0.0,
+        });
+        game.highlight_mission_destination(0);
+        assert_eq!(game.highlighted_body, Some(3));
+    }
+
+    #[test]
+    fn test_highlight_mission_out_of_bounds() {
+        let mut game = Game::new_tutorial();
+        game.highlight_mission_destination(999);
+        assert!(game.highlighted_body.is_none());
+    }
+
+    #[test]
+    fn test_clear_highlight() {
+        let mut game = Game::new_tutorial();
+        game.highlighted_body = Some(2);
+        game.highlight_trajectory = vec![DVec2::ZERO];
+        game.clear_highlight();
+        assert!(game.highlighted_body.is_none());
+        assert!(game.highlight_trajectory.is_empty());
+    }
+
+    #[test]
+    fn test_highlight_cleared_on_select_destination() {
+        let mut game = Game::new_tutorial();
+        game.highlighted_body = Some(3);
+        let dest = setup_for_transfer(&mut game);
+        game.select_destination(dest);
+        assert!(game.highlighted_body.is_none());
+    }
+
+    #[test]
+    fn test_highlight_cleared_on_cancel() {
+        let mut game = Game::new_tutorial();
+        game.highlighted_body = Some(3);
+        let dest = setup_for_transfer(&mut game);
+        game.select_destination(dest);
+        game.cancel_transfer();
+        assert!(game.highlighted_body.is_none());
+    }
+
+    #[test]
+    fn test_highlight_cleared_on_launch() {
+        let mut game = Game::new_tutorial();
+        game.highlighted_body = Some(3);
+        let dest = setup_for_transfer(&mut game);
+        game.select_destination(dest);
+        game.launch_transfer();
+        assert!(game.highlighted_body.is_none());
+    }
+
+    #[test]
+    fn test_plan_route_tutorial() {
+        let mut game = Game::new_tutorial();
+        // With full fuel and good engine, should get direct routes
+        game.plan_route(3);
+        assert!(game.planned_route.is_some());
+    }
+
+    #[test]
+    fn test_plan_route_not_docked() {
+        let mut game = Game::new_tutorial();
+        game.docked_at = None;
+        game.plan_route(3);
+        assert!(game.planned_route.is_none());
+    }
+
+    #[test]
+    fn test_route_auto_advance() {
+        use crate::route::{Route, RouteHop};
+        let mut game = Game::new_tutorial();
+        let hop1 = RouteHop {
+            body_idx: 2,
+            departure_time: 0.0,
+            arrival_time: 1000.0,
+            transfer: TransferOption {
+                label: "test".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1000.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![],
+            },
+            fuel_cost: 100.0,
+            refuel_cost: 50.0,
+        };
+        let hop2 = RouteHop {
+            body_idx: 3,
+            departure_time: 1000.0,
+            arrival_time: 2000.0,
+            transfer: TransferOption {
+                label: "test2".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1000.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![],
+            },
+            fuel_cost: 100.0,
+            refuel_cost: 50.0,
+        };
+        game.planned_route = Some(Route::from_remaining(vec![hop1, hop2]));
+        game.advance_route(2);
+        // Should have removed first hop, 1 remaining
+        assert!(game.planned_route.is_some());
+        let route = game.planned_route.as_ref().unwrap();
+        assert_eq!(route.hops.len(), 1);
+        assert_eq!(route.hops[0].body_idx, 3);
+    }
+
+    #[test]
+    fn test_route_auto_advance_complete() {
+        use crate::route::{Route, RouteHop};
+        let mut game = Game::new_tutorial();
+        let hop = RouteHop {
+            body_idx: 3,
+            departure_time: 0.0,
+            arrival_time: 1000.0,
+            transfer: TransferOption {
+                label: "test".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1000.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![],
+            },
+            fuel_cost: 100.0,
+            refuel_cost: 50.0,
+        };
+        game.planned_route = Some(Route::from_remaining(vec![hop]));
+        game.advance_route(3);
+        assert!(game.planned_route.is_none());
+        assert!(game.notifications.iter().any(|(s, _)| s.contains("Route complete")));
+    }
+
+    #[test]
+    fn test_route_auto_advance_no_match() {
+        use crate::route::{Route, RouteHop};
+        let mut game = Game::new_tutorial();
+        let hop = RouteHop {
+            body_idx: 3,
+            departure_time: 0.0,
+            arrival_time: 1000.0,
+            transfer: TransferOption {
+                label: "test".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1000.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![],
+            },
+            fuel_cost: 100.0,
+            refuel_cost: 50.0,
+        };
+        game.planned_route = Some(Route::from_remaining(vec![hop]));
+        // Arrive at a body not in the route — no change
+        game.advance_route(999);
+        assert!(game.planned_route.is_some());
+    }
+
+    #[test]
+    fn test_route_auto_advance_no_route() {
+        let mut game = Game::new_tutorial();
+        // No route set — should do nothing
+        game.advance_route(2);
+        assert!(game.planned_route.is_none());
+    }
+
+    #[test]
+    fn test_select_destination_plans_route_when_unaffordable() {
+        let mut game = Game::new(42);
+        // Starter ship with low fuel — most destinations unaffordable
+        game.ship.fuel = 10.0;
+        game.ship.fuel_capacity = 10.0;
+        let inhabited = game.system.inhabited_indices();
+        // Find a very distant body
+        let far = *inhabited.last().unwrap();
+        game.select_destination(far);
+        // Should be in TransferSelect regardless (to show the unaffordable options)
+        assert!(matches!(game.state, GameState::TransferSelect { .. }));
+    }
+
+    #[test]
+    fn test_highlight_event_with_trajectory() {
+        let mut game = Game::new_tutorial();
+        game.available_events = vec![crate::events::Event {
+            description: "Go to Beta Colony".to_string(),
+            event_type: EventType::Passenger { destination: 2, reward: 1000.0 },
+        }];
+        game.highlight_event_destination(0);
+        assert_eq!(game.highlighted_body, Some(2));
+        // Should have computed trajectory waypoints
+        assert!(!game.highlight_trajectory.is_empty());
     }
 }
