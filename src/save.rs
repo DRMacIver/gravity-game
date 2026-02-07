@@ -608,6 +608,7 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         active_missions: missions,
         available_events,
         notifications: Vec::new(),
+        arrival_timer: 0.0,
         rng,
         ui_panel: Some(UiPanel::Market),
         trade_amount,

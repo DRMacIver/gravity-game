@@ -86,6 +86,28 @@ pub struct SuggestedTransfer {
 }
 
 #[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationLevel {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+#[allow(missing_docs)]
+pub struct Notification {
+    pub message: String,
+    pub level: NotificationLevel,
+    pub remaining: f64,
+}
+
+impl Notification {
+    pub fn new(message: impl Into<String>, level: NotificationLevel, duration: f64) -> Self {
+        Self { message: message.into(), level, remaining: duration }
+    }
+}
+
+#[allow(missing_docs)]
 pub enum GameState {
     Docked,
     TransferSelect { to: usize, options: Vec<TransferOption>, selected: usize },
@@ -106,7 +128,8 @@ pub struct Game {
     pub selected_body: Option<usize>,
     pub active_missions: Vec<Mission>,
     pub available_events: Vec<Event>,
-    pub notifications: Vec<(String, f64)>,
+    pub notifications: Vec<Notification>,
+    pub arrival_timer: f64,
     pub rng: Rng,
     pub ui_panel: Option<UiPanel>,
     pub trade_amount: f64,
@@ -146,6 +169,7 @@ impl Game {
             active_missions: Vec::new(),
             available_events: events,
             notifications: Vec::new(),
+            arrival_timer: 0.0,
             rng,
             ui_panel: Some(UiPanel::Market),
             trade_amount: 10.0,
@@ -196,6 +220,7 @@ impl Game {
             active_missions: Vec::new(),
             available_events: events,
             notifications: Vec::new(),
+            arrival_timer: 0.0,
             rng,
             ui_panel: Some(UiPanel::Market),
             trade_amount: 10.0,
@@ -214,6 +239,11 @@ impl Game {
         game
     }
 
+    /// Push a notification with a given level and duration.
+    pub fn notify(&mut self, msg: impl Into<String>, level: NotificationLevel, duration: f64) {
+        self.notifications.push(Notification::new(msg, level, duration));
+    }
+
     /// Default time warp: 1 orbit of the docked body ≈ 60 real seconds.
     pub fn default_time_warp(&self) -> f64 {
         self.docked_at
@@ -225,9 +255,14 @@ impl Game {
         self.camera.update(dt);
 
         // Fade notifications
-        self.notifications.retain(|(_, t)| *t > 0.0);
-        for (_, t) in &mut self.notifications {
-            *t -= dt;
+        self.notifications.retain(|n| n.remaining > 0.0);
+        for n in &mut self.notifications {
+            n.remaining -= dt;
+        }
+
+        // Tick arrival timer
+        if self.arrival_timer > 0.0 {
+            self.arrival_timer -= dt;
         }
 
         if self.paused {
@@ -253,7 +288,7 @@ impl Game {
         }
         for &i in expired.iter().rev() {
             self.active_missions.remove(i);
-            self.notifications.push(("Mission expired — too late!".to_string(), 5.0));
+            self.notify("Mission expired — too late!", NotificationLevel::Warning, 5.0);
         }
 
         if let GameState::InTransit { from: _, to, ref transfer, ref mut elapsed } = self.state {
@@ -267,7 +302,14 @@ impl Game {
                 self.paused = true;
                 self.time_warp = self.default_time_warp();
                 let name = self.system.bodies[dest].name.clone();
-                self.notifications.push((format!("Arrived at {name}"), 5.0));
+                self.notify(format!("Arrived at {name}"), NotificationLevel::Success, 5.0);
+                self.arrival_timer = 2.0;
+
+                // Auto-zoom to a reasonable level for the destination
+                if let Some(orbit) = &self.system.bodies[dest].orbit {
+                    let scale = orbit.semi_major_axis * 0.5 / 300.0;
+                    self.camera.target_zoom = scale;
+                }
 
                 // Snapshot prices for trend indicators
                 self.snapshot_prices(dest);
@@ -296,16 +338,17 @@ impl Game {
             if let Some(result) =
                 check_mission_complete(mission, current_body, |r| self.ship.cargo_amount(r))
             {
-                self.ship.credits += result.reward;
-                if let Some((resource, amount)) = result.remove_cargo {
-                    self.ship.remove_cargo(resource, amount);
-                }
-                self.notifications
-                    .push((format!("Mission complete! +{:.0} cr", result.reward), 5.0));
-                completed.push(i);
+                completed.push((i, result));
             }
         }
-        for &i in completed.iter().rev() {
+        for &(_, ref result) in completed.iter().rev() {
+            self.ship.credits += result.reward;
+            if let Some((resource, amount)) = result.remove_cargo {
+                self.ship.remove_cargo(resource, amount);
+            }
+            self.notify(format!("Mission complete! +{:.0} cr", result.reward), NotificationLevel::Success, 5.0);
+        }
+        for &(i, _) in completed.iter().rev() {
             self.active_missions.remove(i);
         }
     }
@@ -404,13 +447,13 @@ impl Game {
             self.planned_route = None;
             self.fastest_route = None;
             self.cheapest_route = None;
-            self.notifications.push(("Route complete!".to_string(), 5.0));
+            self.notify("Route complete!", NotificationLevel::Success, 5.0);
         } else {
             // Remove completed hops
             let remaining = route.hops[idx + 1..].to_vec();
             let n = remaining.len();
             self.planned_route = Some(Route::from_remaining(remaining));
-            self.notifications.push((format!("Route stop: {n} hops remaining"), 5.0));
+            self.notify(format!("Route stop: {n} hops remaining"), NotificationLevel::Info, 5.0);
         }
     }
 
@@ -431,10 +474,9 @@ impl Game {
                     self.plan_route(body_idx);
                     if self.planned_route.is_some() {
                         let hop_count = self.planned_route.as_ref().map_or(0, |r| r.hops.len());
-                        self.notifications
-                            .push((format!("Route planned: {hop_count} hops to {name}"), 5.0));
+                        self.notify(format!("Route planned: {hop_count} hops to {name}"), NotificationLevel::Info, 5.0);
                     } else {
-                        self.notifications.push(("No route found — try refueling".to_string(), 5.0));
+                        self.notify("No route found — try refueling", NotificationLevel::Warning, 5.0);
                     }
                 }
                 self.state = GameState::TransferSelect { to: body_idx, options, selected: 0 };
@@ -465,7 +507,7 @@ impl Game {
                 self.time_warp = self.time_warp.max(min_warp);
                 self.ui_panel = None;
                 self.clear_highlight();
-                self.notifications.push((format!("Departing for {dest_name}"), 3.0));
+                self.notify(format!("Departing for {dest_name}"), NotificationLevel::Info, 3.0);
             }
         }
     }
@@ -480,9 +522,9 @@ impl Game {
             if let Some(price) = price {
                 let total_cost = price * amount;
                 if self.ship.credits < total_cost {
-                    self.notifications.push(("Not enough credits".to_string(), 3.0));
+                    self.notify("Not enough credits", NotificationLevel::Error, 3.0);
                 } else if !self.ship.add_cargo(resource, amount) {
-                    self.notifications.push(("Cargo hold full".to_string(), 3.0));
+                    self.notify("Cargo hold full", NotificationLevel::Error, 3.0);
                 } else {
                     self.ship.credits -= total_cost;
                     if let Some(market) = &mut self.system.bodies[body_idx].market {
@@ -496,7 +538,7 @@ impl Game {
     pub fn sell_resource(&mut self, resource: Resource) {
         let amount = self.trade_amount.min(self.ship.cargo_amount(resource));
         if amount < 0.01 {
-            self.notifications.push(("Nothing to sell".to_string(), 3.0));
+            self.notify("Nothing to sell", NotificationLevel::Error, 3.0);
             return;
         }
         if let Some(body_idx) = self.docked_at {
@@ -529,9 +571,9 @@ impl Game {
                 let amount = max_by_credits.min(max_by_space).floor();
                 if amount < 1.0 {
                     if max_by_credits < 1.0 {
-                        self.notifications.push(("Not enough credits".to_string(), 3.0));
+                        self.notify("Not enough credits", NotificationLevel::Error, 3.0);
                     } else {
-                        self.notifications.push(("Cargo hold full".to_string(), 3.0));
+                        self.notify("Cargo hold full", NotificationLevel::Error, 3.0);
                     }
                     return;
                 }
@@ -540,8 +582,7 @@ impl Game {
                     if let Some(market) = &mut self.system.bodies[body_idx].market {
                         market.player_bought(resource, amount);
                     }
-                    self.notifications
-                        .push((format!("Bought {amount:.0} kg {}", resource.name()), 3.0));
+                    self.notify(format!("Bought {amount:.0} kg {}", resource.name()), NotificationLevel::Success, 3.0);
                 }
             }
         }
@@ -551,7 +592,7 @@ impl Game {
     pub fn sell_all_resource(&mut self, resource: Resource) {
         let amount = self.ship.cargo_amount(resource);
         if amount < 0.01 {
-            self.notifications.push(("Nothing to sell".to_string(), 3.0));
+            self.notify("Nothing to sell", NotificationLevel::Error, 3.0);
             return;
         }
         if let Some(body_idx) = self.docked_at {
@@ -566,8 +607,7 @@ impl Game {
                     if let Some(market) = &mut self.system.bodies[body_idx].market {
                         market.player_sold(resource, amount);
                     }
-                    self.notifications
-                        .push((format!("Sold {amount:.0} kg for {total_value:.0} cr"), 3.0));
+                    self.notify(format!("Sold {amount:.0} kg for {total_value:.0} cr"), NotificationLevel::Success, 3.0);
                 }
             }
         }
@@ -581,12 +621,11 @@ impl Game {
                     let cost = price * amount_kg;
                     if self.ship.credits >= cost && self.ship.add_cargo(*resource, *amount_kg) {
                         self.ship.credits -= cost;
-                        self.notifications
-                            .push((format!("Purchased rare find for {cost:.0} cr"), 3.0));
+                        self.notify(format!("Purchased rare find for {cost:.0} cr"), NotificationLevel::Success, 3.0);
                     }
                 }
                 EventType::BroadcastRequest { .. } => {
-                    self.notifications.push(("Noted broadcast request".to_string(), 3.0));
+                    self.notify("Noted broadcast request", NotificationLevel::Info, 3.0);
                 }
                 EventType::Distress { .. } => {
                     self.active_missions.push(Mission {
@@ -594,7 +633,7 @@ impl Game {
                         event_type: event.event_type,
                         accepted_time: self.time,
                     });
-                    self.notifications.push(("Distress mission accepted! Hurry!".to_string(), 3.0));
+                    self.notify("Distress mission accepted! Hurry!", NotificationLevel::Warning, 3.0);
                 }
                 EventType::Smuggle { .. } => {
                     self.active_missions.push(Mission {
@@ -602,8 +641,7 @@ impl Game {
                         event_type: event.event_type,
                         accepted_time: self.time,
                     });
-                    self.notifications
-                        .push(("Smuggling contract accepted. Be careful.".to_string(), 3.0));
+                    self.notify("Smuggling contract accepted. Be careful.", NotificationLevel::Warning, 3.0);
                 }
                 _ => {
                     self.active_missions.push(Mission {
@@ -611,7 +649,7 @@ impl Game {
                         event_type: event.event_type,
                         accepted_time: self.time,
                     });
-                    self.notifications.push(("Mission accepted!".to_string(), 3.0));
+                    self.notify("Mission accepted!", NotificationLevel::Success, 3.0);
                 }
             }
         }
@@ -619,19 +657,17 @@ impl Game {
 
     pub fn apply_upgrade(&mut self, upgrade: UpgradeType) {
         if self.ship.apply_upgrade(upgrade) {
-            self.notifications.push((
-                format!(
-                    "{} upgraded to level {}",
-                    upgrade.name(),
-                    match upgrade {
-                        UpgradeType::Engine => self.ship.engine_level,
-                        UpgradeType::FuelTank => self.ship.fuel_tank_level,
-                        UpgradeType::CargoHold => self.ship.cargo_level,
-                        UpgradeType::Navigation => self.ship.nav_level,
-                    }
-                ),
-                3.0,
-            ));
+            let msg = format!(
+                "{} upgraded to level {}",
+                upgrade.name(),
+                match upgrade {
+                    UpgradeType::Engine => self.ship.engine_level,
+                    UpgradeType::FuelTank => self.ship.fuel_tank_level,
+                    UpgradeType::CargoHold => self.ship.cargo_level,
+                    UpgradeType::Navigation => self.ship.nav_level,
+                }
+            );
+            self.notify(msg, NotificationLevel::Success, 3.0);
         }
     }
 
@@ -643,7 +679,7 @@ impl Game {
                 if self.ship.credits >= cost {
                     self.ship.credits -= cost;
                     self.ship.fuel = self.ship.fuel_capacity;
-                    self.notifications.push((format!("Refueled for {cost:.0} cr"), 3.0));
+                    self.notify(format!("Refueled for {cost:.0} cr"), NotificationLevel::Info, 3.0);
                 }
             }
         }
@@ -690,7 +726,7 @@ impl Game {
         }
 
         if by_fuel.is_empty() {
-            self.notifications.push(("No affordable transfers — try refueling".to_string(), 5.0));
+            self.notify("No affordable transfers — try refueling", NotificationLevel::Warning, 5.0);
             return;
         }
 
@@ -812,7 +848,7 @@ mod tests {
         let mut game = Game::new(42);
         game.ship.credits = 0.0;
         game.buy_resource(Resource::Data); // Expensive resource
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("Not enough credits")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Not enough credits")));
     }
 
     #[test]
@@ -821,14 +857,14 @@ mod tests {
         game.ship.credits = 1_000_000.0;
         game.ship.add_cargo(Resource::Water, game.ship.cargo_capacity);
         game.buy_resource(Resource::Data);
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("Cargo hold full")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Cargo hold full")));
     }
 
     #[test]
     fn test_sell_nothing() {
         let mut game = Game::new(42);
         game.sell_resource(Resource::Data);
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("Nothing to sell")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Nothing to sell")));
     }
 
     #[test]
@@ -837,7 +873,7 @@ mod tests {
         game.ship.credits = 1_000_000.0;
         game.buy_max_resource(Resource::Water);
         assert!(game.ship.cargo_amount(Resource::Water) > 0.0);
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("Bought")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Bought")));
     }
 
     #[test]
@@ -845,7 +881,7 @@ mod tests {
         let mut game = Game::new(42);
         game.ship.credits = 0.0;
         game.buy_max_resource(Resource::Water);
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("Not enough credits")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Not enough credits")));
     }
 
     #[test]
@@ -854,7 +890,7 @@ mod tests {
         game.ship.credits = 1_000_000.0;
         game.ship.add_cargo(Resource::Water, game.ship.cargo_capacity);
         game.buy_max_resource(Resource::Data);
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("Cargo hold full")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Cargo hold full")));
     }
 
     #[test]
@@ -863,14 +899,14 @@ mod tests {
         game.ship.add_cargo(Resource::Water, 100.0);
         game.sell_all_resource(Resource::Water);
         assert!(game.ship.cargo_amount(Resource::Water) < 0.01);
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("Sold")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Sold")));
     }
 
     #[test]
     fn test_sell_all_nothing() {
         let mut game = Game::new(42);
         game.sell_all_resource(Resource::Data);
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("Nothing to sell")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Nothing to sell")));
     }
 
     #[test]
@@ -1063,7 +1099,7 @@ mod tests {
         }];
         game.accept_event(0);
         assert_eq!(game.active_missions.len(), 1);
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("Distress")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Distress")));
     }
 
     #[test]
@@ -1081,7 +1117,7 @@ mod tests {
         }];
         game.accept_event(0);
         assert_eq!(game.active_missions.len(), 1);
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("Smuggling")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Smuggling")));
     }
 
     #[test]
@@ -1098,7 +1134,7 @@ mod tests {
         game.time_warp = 200.0;
         game.update(1.0);
         assert!(game.active_missions.is_empty());
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("expired")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("expired")));
     }
 
     #[test]
@@ -1114,7 +1150,7 @@ mod tests {
             },
         }];
         game.accept_event(0);
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("broadcast")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("broadcast")));
     }
 
     #[test]
@@ -1122,7 +1158,7 @@ mod tests {
         let mut game = Game::new(42);
         game.ship.credits = 1_000_000.0;
         game.apply_upgrade(UpgradeType::FuelTank);
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("Fuel Tanks")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Fuel Tanks")));
     }
 
     #[test]
@@ -1130,7 +1166,7 @@ mod tests {
         let mut game = Game::new(42);
         game.ship.credits = 1_000_000.0;
         game.apply_upgrade(UpgradeType::CargoHold);
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("Cargo Hold")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Cargo Hold")));
     }
 
     #[test]
@@ -1138,7 +1174,7 @@ mod tests {
         let mut game = Game::new(42);
         game.ship.credits = 1_000_000.0;
         game.apply_upgrade(UpgradeType::Navigation);
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("Navigation")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Navigation")));
     }
 
     #[test]
@@ -1152,15 +1188,59 @@ mod tests {
     }
 
     #[test]
+    fn test_notification_new() {
+        let n = Notification::new("test msg", NotificationLevel::Warning, 4.0);
+        assert_eq!(n.message, "test msg");
+        assert_eq!(n.level, NotificationLevel::Warning);
+        assert!((n.remaining - 4.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_notification_levels() {
+        let mut game = Game::new(42);
+        game.notify("info", NotificationLevel::Info, 1.0);
+        game.notify("success", NotificationLevel::Success, 1.0);
+        game.notify("warning", NotificationLevel::Warning, 1.0);
+        game.notify("error", NotificationLevel::Error, 1.0);
+        assert_eq!(game.notifications.len(), 4);
+        assert_eq!(game.notifications[0].level, NotificationLevel::Info);
+        assert_eq!(game.notifications[1].level, NotificationLevel::Success);
+        assert_eq!(game.notifications[2].level, NotificationLevel::Warning);
+        assert_eq!(game.notifications[3].level, NotificationLevel::Error);
+    }
+
+    #[test]
     fn test_notification_fading() {
         let mut game = Game::new(42);
-        game.notifications.push(("Test".to_string(), 0.5));
+        game.notify("Test", NotificationLevel::Info, 0.5);
         game.update(0.3);
         assert!(!game.notifications.is_empty());
         game.update(0.3);
         // t is now -0.1, removed on next retain pass
         game.update(0.01);
         assert!(game.notifications.is_empty());
+    }
+
+    #[test]
+    fn test_arrival_timer_ticks_down() {
+        let mut game = Game::new(42);
+        game.arrival_timer = 2.0;
+        game.update(0.5);
+        assert!(game.arrival_timer < 2.0);
+        assert!(game.arrival_timer > 0.0);
+    }
+
+    #[test]
+    fn test_arrival_timer_set_on_arrival() {
+        let mut game = Game::new_tutorial();
+        game.select_destination(2);
+        game.launch_transfer();
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let travel = transfer.travel_time;
+            game.update(travel / game.time_warp + 1.0);
+        }
+        assert!(matches!(game.state, GameState::Docked));
+        assert!(game.arrival_timer > 0.0);
     }
 
     #[test]
@@ -1462,7 +1542,7 @@ mod tests {
         game.planned_route = Some(Route::from_remaining(vec![hop]));
         game.advance_route(3);
         assert!(game.planned_route.is_none());
-        assert!(game.notifications.iter().any(|(s, _)| s.contains("Route complete")));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Route complete")));
     }
 
     #[test]
@@ -1520,7 +1600,7 @@ mod tests {
         game.select_destination(3);
         // With no fuel at all, no route should be found
         assert!(
-            game.notifications.iter().any(|(s, _)| s.contains("No route found"))
+            game.notifications.iter().any(|n| n.message.contains("No route found"))
                 || game.planned_route.is_some()
         );
     }

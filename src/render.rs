@@ -214,6 +214,7 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     draw_suggestions_panel(game);
     draw_route_panel(game, input);
     draw_notifications(game);
+    draw_arrival_summary(game);
     draw_hud(game);
 
     FrameResult::Continue
@@ -566,7 +567,7 @@ fn handle_body_click(game: &mut Game, mx: f32, my: f32, sw: f32, sh: f32) {
             game.select_destination(idx);
         } else if !body.inhabited && body.body_type != BodyType::Star {
             let name = body.name.clone();
-            game.notifications.push((format!("{name} — uninhabited"), 3.0));
+            game.notify(format!("{name} — uninhabited"), crate::game::NotificationLevel::Info, 3.0);
         }
     } else {
         game.selected_body = None;
@@ -1375,11 +1376,17 @@ fn draw_transit_ui(game: &Game, px: f32, _sh: f32) {
 }
 
 fn draw_notifications(game: &Game) {
+    use crate::game::NotificationLevel;
     let mut y = screen_height() - 56.0;
-    for (msg, t) in game.notifications.iter().rev().take(3) {
-        let alpha = t.clamp(0.0, 1.0) as f32;
-        let color = Color::new(0.1, 1.0, 0.55, alpha);
-        draw_text(msg, 10.0, y, 24.0, color);
+    for n in game.notifications.iter().rev().take(3) {
+        let alpha = n.remaining.clamp(0.0, 1.0) as f32;
+        let color = match n.level {
+            NotificationLevel::Info => Color::new(0.7, 0.7, 0.7, alpha),
+            NotificationLevel::Success => Color::new(0.1, 1.0, 0.55, alpha),
+            NotificationLevel::Warning => Color::new(1.0, 0.85, 0.0, alpha),
+            NotificationLevel::Error => Color::new(1.0, 0.3, 0.3, alpha),
+        };
+        draw_text(&n.message, 10.0, y, 24.0, color);
         y -= 30.0;
     }
 }
@@ -1411,11 +1418,61 @@ fn draw_hud(game: &Game) {
     );
     draw_text(&status, 10.0, bar_y + 20.0, 18.0, TEXT);
 
+    // Fuel gauge bar
+    let gauge_x = sw - PANEL_W - 120.0;
+    let gauge_w = 100.0;
+    let gauge_h = 8.0;
+    let gauge_y = bar_y + 10.0;
+    let fuel_frac = (game.ship.fuel / game.ship.fuel_capacity) as f32;
+    let fuel_color = if fuel_frac > 0.3 { ACCENT } else { WARNING };
+    draw_rectangle(gauge_x, gauge_y, gauge_w, gauge_h, Color::new(0.15, 0.15, 0.15, 0.8));
+    draw_rectangle(gauge_x, gauge_y, gauge_w * fuel_frac, gauge_h, fuel_color);
+    draw_text("FUEL", gauge_x - 40.0, gauge_y + 8.0, 14.0, DIM_TEXT);
+
     // Controls help (top right, above panel)
     let help_x = sw - PANEL_W - 250.0;
     draw_text("[Space] Pause  [+/-] Time warp", help_x, 24.0, 16.0, DIM_TEXT);
     draw_text("[WASD] Pan  [Scroll] Zoom  [Tab] Panels", help_x, 42.0, 16.0, DIM_TEXT);
     draw_text("[R] Refuel  [O] Options  [1-4] Trade  [Esc] Menu", help_x, 60.0, 16.0, DIM_TEXT);
+}
+
+fn draw_arrival_summary(game: &Game) {
+    if game.arrival_timer <= 0.0 {
+        return;
+    }
+    let Some(body_idx) = game.docked_at else { return };
+    let body = &game.system.bodies[body_idx];
+    let alpha = game.arrival_timer.clamp(0.0, 1.0) as f32;
+
+    let cx = screen_width() / 2.0;
+    let cy = screen_height() / 2.0 - 40.0;
+    let bw = 320.0;
+    let bh = 100.0;
+    draw_rectangle(cx - bw / 2.0, cy - bh / 2.0, bw, bh, Color::new(0.0, 0.05, 0.1, 0.9 * alpha));
+    draw_rectangle_lines(cx - bw / 2.0, cy - bh / 2.0, bw, bh, 1.0, Color::new(0.2, 0.5, 0.8, alpha));
+
+    draw_text(&body.name, cx - bw / 2.0 + 12.0, cy - bh / 2.0 + 24.0, 24.0, Color::new(1.0, 1.0, 1.0, alpha));
+
+    if let Some(settlement) = &body.settlement {
+        draw_text(
+            &format!("{:?}", settlement.settlement_type),
+            cx - bw / 2.0 + 12.0,
+            cy - bh / 2.0 + 48.0,
+            18.0,
+            Color::new(0.7, 0.7, 0.7, alpha),
+        );
+    }
+
+    let events_count = game.available_events.len();
+    if events_count > 0 {
+        draw_text(
+            &format!("{events_count} events available"),
+            cx - bw / 2.0 + 12.0,
+            cy - bh / 2.0 + 72.0,
+            16.0,
+            Color::new(0.5, 0.8, 0.5, alpha),
+        );
+    }
 }
 
 fn wrap_text(text: &str, max_width: f32, font_size: f32) -> Vec<String> {
