@@ -210,6 +210,29 @@ impl Market {
     }
 }
 
+/// Find the best sell price for a resource at another body in the system.
+/// Returns `(body_index, sell_price)` or `None` if no other market exists.
+pub fn best_sell_elsewhere(
+    resource: Resource,
+    current_body: usize,
+    system: &crate::world::SolarSystem,
+) -> Option<(usize, f64)> {
+    let mut best: Option<(usize, f64)> = None;
+    for (i, body) in system.bodies.iter().enumerate() {
+        if i == current_body {
+            continue;
+        }
+        if let Some(market) = &body.market {
+            if let Some(price) = market.sell_price(resource) {
+                if best.is_none() || price > best.unwrap().1 {
+                    best = Some((i, price));
+                }
+            }
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,6 +326,27 @@ mod tests {
             for &p in s.produces() {
                 assert!(!consumes.contains(&p));
             }
+        }
+    }
+
+    #[test]
+    fn test_best_sell_elsewhere() {
+        let system = crate::world::SolarSystem::generate_tutorial();
+        let inhabited = system.inhabited_indices();
+        let result = best_sell_elsewhere(Resource::Water, inhabited[0], &system);
+        assert!(result.is_some());
+        let (idx, price) = result.unwrap();
+        assert_ne!(idx, inhabited[0]);
+        assert!(price > 0.0);
+    }
+
+    #[test]
+    fn test_best_sell_elsewhere_excludes_current() {
+        let system = crate::world::SolarSystem::generate_tutorial();
+        let inhabited = system.inhabited_indices();
+        let result = best_sell_elsewhere(Resource::Water, inhabited[0], &system);
+        if let Some((idx, _)) = result {
+            assert_ne!(idx, inhabited[0]);
         }
     }
 }

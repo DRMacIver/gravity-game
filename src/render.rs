@@ -1,5 +1,6 @@
 use macroquad::prelude::*;
 
+use crate::economy::best_sell_elsewhere;
 use crate::game::{Game, GameState, UiPanel};
 use crate::input_state::InputState;
 use crate::orbit::AU;
@@ -432,10 +433,11 @@ fn handle_input(game: &mut Game, input: &InputState) {
 
     let pan_speed = game.camera.zoom * 400.0;
     let dt = f64::from(input.frame_time());
-    if input.is_key_down(KeyCode::W) || input.is_key_down(KeyCode::Up) {
+    let in_transfer_select = matches!(game.state, GameState::TransferSelect { .. });
+    if input.is_key_down(KeyCode::W) || (!in_transfer_select && input.is_key_down(KeyCode::Up)) {
         game.camera.center.y += pan_speed * dt;
     }
-    if input.is_key_down(KeyCode::S) || input.is_key_down(KeyCode::Down) {
+    if input.is_key_down(KeyCode::S) || (!in_transfer_select && input.is_key_down(KeyCode::Down)) {
         game.camera.center.y -= pan_speed * dt;
     }
     if input.is_key_down(KeyCode::A) || input.is_key_down(KeyCode::Left) {
@@ -469,6 +471,16 @@ fn handle_input(game: &mut Game, input: &InputState) {
             Some(UiPanel::Upgrades) => Some(UiPanel::Missions),
             Some(UiPanel::Missions) | None => Some(UiPanel::Market),
         };
+    }
+
+    // Up/Down to change transfer selection
+    if let GameState::TransferSelect { ref options, ref mut selected, .. } = game.state {
+        if input.is_key_pressed(KeyCode::Up) && *selected > 0 {
+            *selected -= 1;
+        }
+        if input.is_key_pressed(KeyCode::Down) && *selected + 1 < options.len() {
+            *selected += 1;
+        }
     }
 
     // Enter to launch
@@ -871,14 +883,37 @@ fn draw_docked_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
     };
     let body = &game.system.bodies[body_idx];
 
-    // Location header
+    // Location header with settlement info
     let mut y = 5.0;
-    draw_panel_bg(px, y, PANEL_W, 80.0, &format!("DOCKED: {}", body.name));
+    let header_h = if body.settlement.is_some() { 110.0 } else { 60.0 };
+    draw_panel_bg(px, y, PANEL_W, header_h, &format!("DOCKED: {}", body.name));
     y += 32.0;
     if let Some(settlement) = body.settlement {
         draw_text(&format!("Type: {}", settlement.name()), px + 8.0, y + LINE_H, FONT_SIZE, TEXT);
+        y += LINE_H;
+        let produces: Vec<&str> = settlement.produces().iter().map(|r| r.name()).collect();
+        let consumes: Vec<&str> = settlement.consumes().iter().map(|r| r.name()).collect();
+        if !produces.is_empty() {
+            draw_text(
+                &format!("Produces: {}", produces.join(", ")),
+                px + 8.0,
+                y + LINE_H,
+                16.0,
+                BRIGHT,
+            );
+        }
+        y += LINE_H * 0.8;
+        if !consumes.is_empty() {
+            draw_text(
+                &format!("Needs: {}", consumes.join(", ")),
+                px + 8.0,
+                y + LINE_H,
+                16.0,
+                WARNING,
+            );
+        }
     }
-    y = 90.0;
+    y = header_h + 10.0;
 
     // Tab buttons
     let tabs = ["Market", "Events", "Upgrades", "Missions"];
@@ -960,15 +995,39 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
     }
     y += 32.0;
 
+    // Cargo space indicator
+    let remaining = game.ship.cargo_space_remaining();
+    let capacity = game.ship.cargo_capacity;
+    let space_pct = remaining / capacity;
+    let space_color = if space_pct < 0.05 {
+        DANGER
+    } else if space_pct < 0.2 {
+        WARNING
+    } else {
+        DIM_TEXT
+    };
+    draw_text(
+        &format!("Space: {remaining:.0}/{capacity:.0} kg"),
+        px + 8.0,
+        y + LINE_H,
+        17.0,
+        space_color,
+    );
+    y += LINE_H + 5.0;
+
     // Column headers
     draw_text("Resource", px + 8.0, y + 18.0, 17.0, DIM_TEXT);
-    draw_text("Buy", px + 150.0, y + 18.0, 17.0, DIM_TEXT);
-    draw_text("Sell", px + 210.0, y + 18.0, 17.0, DIM_TEXT);
-    draw_text("Have", px + 270.0, y + 18.0, 17.0, DIM_TEXT);
+    draw_text("Buy", px + 135.0, y + 18.0, 17.0, DIM_TEXT);
+    draw_text("Sell", px + 185.0, y + 18.0, 17.0, DIM_TEXT);
+    draw_text("Profit", px + 235.0, y + 18.0, 17.0, DIM_TEXT);
+    draw_text("Have", px + 285.0, y + 18.0, 17.0, DIM_TEXT);
     y += 24.0;
 
     // Clone market data to avoid borrow issues
     let market_entries = game.system.bodies[body_idx].market.as_ref().map(|m| m.entries.clone());
+
+    // Get settlement type for color-coding produces/consumes
+    let settlement = game.system.bodies[body_idx].settlement;
 
     if let Some(entries) = market_entries {
         for entry in &entries {
@@ -979,12 +1038,38 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
             let name = entry.resource.name();
             let short_name = if name.len() > 12 { &name[..12] } else { name };
 
-            draw_text(short_name, px + 8.0, y + 18.0, 17.0, TEXT);
-            draw_text(&format!("{:.1}", entry.buy_price), px + 150.0, y + 18.0, 17.0, TEXT);
-            draw_text(&format!("{:.1}", entry.sell_price), px + 210.0, y + 18.0, 17.0, TEXT);
-            draw_text(&format!("{have:.0}"), px + 270.0, y + 18.0, 17.0, TEXT);
+            // Color resource name by produces (green) / consumes (yellow)
+            let name_color = settlement.map_or(TEXT, |s| {
+                if s.produces().contains(&entry.resource) {
+                    BRIGHT
+                } else if s.consumes().contains(&entry.resource) {
+                    WARNING
+                } else {
+                    TEXT
+                }
+            });
 
-            // B = buy trade_amount, BA = buy max, S = sell trade_amount, SA = sell all
+            draw_text(short_name, px + 8.0, y + 18.0, 17.0, name_color);
+            draw_text(&format!("{:.1}", entry.buy_price), px + 135.0, y + 18.0, 17.0, TEXT);
+            draw_text(&format!("{:.1}", entry.sell_price), px + 185.0, y + 18.0, 17.0, TEXT);
+
+            // Profit column: best sell price elsewhere minus buy price here
+            let profit_text = best_sell_elsewhere(entry.resource, body_idx, &game.system)
+                .map_or_else(String::new, |(_, best_sell)| {
+                    let margin = best_sell - entry.buy_price;
+                    format!("{margin:+.0}")
+                });
+            let profit_color = if profit_text.starts_with('+') {
+                BRIGHT
+            } else if profit_text.starts_with('-') {
+                DANGER
+            } else {
+                DIM_TEXT
+            };
+            draw_text(&profit_text, px + 235.0, y + 18.0, 17.0, profit_color);
+            draw_text(&format!("{have:.0}"), px + 285.0, y + 18.0, 17.0, TEXT);
+
+            // B = buy trade_amount, + = buy max, S = sell trade_amount, - = sell all
             let btn_x = px + 310.0;
             if simple_button(btn_x, y, 22.0, 24.0, "B", input) {
                 game.buy_resource(entry.resource);
@@ -1204,7 +1289,18 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
             game.launch_transfer();
         }
     } else {
-        draw_text("Insufficient fuel", px + 8.0, y + 20.0, FONT_SIZE, DANGER);
+        // Show how much more fuel is needed
+        let fuel_needed =
+            options_data.get(selected).map_or(0.0, |(_, _, _, fuel_req, _)| *fuel_req);
+        let gap = fuel_needed - game.ship.fuel;
+        let refuel_cost = gap * 0.5;
+        draw_text(
+            &format!("Need {gap:.0} more kg fuel ({refuel_cost:.0} cr to refuel)"),
+            px + 8.0,
+            y + 20.0,
+            FONT_SIZE,
+            DANGER,
+        );
     }
 
     y += 36.0;
