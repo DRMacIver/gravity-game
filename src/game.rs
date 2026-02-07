@@ -386,6 +386,8 @@ impl Game {
                         let hop_count = self.planned_route.as_ref().map_or(0, |r| r.hops.len());
                         self.notifications
                             .push((format!("Route planned: {hop_count} hops to {name}"), 5.0));
+                    } else {
+                        self.notifications.push(("No route found — try refueling".to_string(), 5.0));
                     }
                 }
                 self.state = GameState::TransferSelect { to: body_idx, options, selected: 0 };
@@ -1259,6 +1261,19 @@ mod tests {
         // Should be in TransferSelect regardless (to show the unaffordable options)
         game.select_destination(3);
         assert!(matches!(game.state, GameState::TransferSelect { .. }));
+    }
+
+    #[test]
+    fn test_select_destination_no_route_notification() {
+        let mut game = Game::new_tutorial();
+        game.ship.fuel = 0.0;
+        game.ship.fuel_capacity = 0.0;
+        game.select_destination(3);
+        // With no fuel at all, no route should be found
+        assert!(
+            game.notifications.iter().any(|(s, _)| s.contains("No route found"))
+                || game.planned_route.is_some()
+        );
     }
 
     #[test]

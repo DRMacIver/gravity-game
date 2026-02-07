@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::f64::consts::PI;
+use std::time::Instant;
 
 use crate::orbit::G;
 use crate::ship::Ship;
@@ -64,10 +65,10 @@ impl Default for RouteConfig {
     fn default() -> Self {
         Self {
             max_hops: 5,
-            time_samples: 3,
+            time_samples: 1,
             max_wait: 5e6,
-            max_neighbors: 30,
-            max_iterations: 2000,
+            max_neighbors: 15,
+            max_iterations: 500,
         }
     }
 }
@@ -188,10 +189,16 @@ pub fn find_route_with_config(
     best_at.insert(from, 0.0);
 
     let mut iterations = 0;
+    let start_time = Instant::now();
+    let time_limit = std::time::Duration::from_millis(200);
 
     while let Some(current) = open.pop() {
         iterations += 1;
         if iterations > config.max_iterations {
+            break;
+        }
+        // Check wall-clock time every 50 iterations to avoid hanging
+        if iterations % 50 == 0 && start_time.elapsed() > time_limit {
             break;
         }
 
@@ -427,10 +434,10 @@ mod tests {
     fn test_route_config_defaults() {
         let config = RouteConfig::default();
         assert_eq!(config.max_hops, 5);
-        assert_eq!(config.time_samples, 3);
+        assert_eq!(config.time_samples, 1);
         assert!((config.max_wait - 5e6).abs() < 1.0);
-        assert_eq!(config.max_neighbors, 30);
-        assert_eq!(config.max_iterations, 2000);
+        assert_eq!(config.max_neighbors, 15);
+        assert_eq!(config.max_iterations, 500);
     }
 
     #[test]
