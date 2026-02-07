@@ -65,6 +65,9 @@ pub fn compute_transfers(
     // Compute the orbital velocity at departure for the prograde direction
     let orbital_vel = departure_velocity(system, from_idx, current_time);
 
+    let prograde = prograde_direction(from_pos, orbital_vel);
+    let orbital_speed_val = orbital_vel.length();
+
     (0..num_options.min(7))
         .map(|i| {
             let idx = offset + i;
@@ -73,10 +76,13 @@ pub fn compute_transfers(
             let fuel_required = ship.fuel_for_delta_v(delta_v).unwrap_or(f64::INFINITY);
             let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
 
-            // Simulate trajectory under gravity with the departure burn.
-            // Prograde direction from position (perpendicular to radial, counterclockwise).
-            let prograde = prograde_direction(from_pos, orbital_vel);
-            let departure_vel = orbital_vel + prograde * (v_transfer_depart - orbital_vel.length());
+            // Derive transfer semi-major axis from this option's travel time:
+            // T = π √(a³/GM) → a = (T/π)^(2/3) × (GM)^(1/3)
+            let t_ratio = travel_time / PI;
+            let a_option = (t_ratio * t_ratio * G * system.star_mass).cbrt();
+            // Departure speed from vis-viva for this transfer orbit
+            let v_depart = orbital_speed(system.star_mass, r1, a_option);
+            let departure_vel = orbital_vel + prograde * (v_depart - orbital_speed_val);
             let waypoints =
                 simulate_transfer(system.star_mass, from_pos, departure_vel, travel_time);
 
@@ -468,5 +474,22 @@ mod tests {
     fn test_prograde_zero_position_and_velocity() {
         let dir = prograde_direction(DVec2::ZERO, DVec2::ZERO);
         assert!((dir.x - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_transfer_options_have_different_trajectories() {
+        let system = SolarSystem::generate_tutorial();
+        let mut ship = Ship::new_starter();
+        ship.exhaust_velocity = 500_000.0;
+        ship.fuel = 100_000.0;
+        ship.fuel_capacity = 100_000.0;
+        ship.nav_level = 3;
+        let options = compute_transfers(&system, &ship, 1, 2, 0.0);
+        assert!(options.len() >= 2);
+        // Last waypoints should differ between slow and fast options
+        let slow_end = options.first().unwrap().waypoints.last().unwrap();
+        let fast_end = options.last().unwrap().waypoints.last().unwrap();
+        let dist = slow_end.distance(*fast_end);
+        assert!(dist > 1e6, "different options should produce different endpoints");
     }
 }
