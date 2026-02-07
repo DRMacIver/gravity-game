@@ -567,10 +567,11 @@ fn draw_system_map(game: &Game) {
     let sh = screen_height();
     let time = game.time;
 
-    // Determine transit destination index for orbit highlighting
-    let transit_dest = match &game.state {
-        GameState::TransferSelect { to, .. } | GameState::InTransit { to, .. } => Some(*to),
-        GameState::Docked => None,
+    // Determine transit origin/destination indices for orbit highlighting
+    let (transit_from, transit_dest) = match &game.state {
+        GameState::TransferSelect { to, .. } => (game.docked_at, Some(*to)),
+        GameState::InTransit { from, to, .. } => (Some(*from), Some(*to)),
+        GameState::Docked => (None, None),
     };
 
     // Draw orbits
@@ -586,6 +587,7 @@ fn draw_system_map(game: &Game) {
                 let highlighted = game.selected_body == Some(i)
                     || game.docked_at == Some(i)
                     || transit_dest == Some(i)
+                    || transit_from == Some(i)
                     || is_highlighted_dest;
                 let color = if is_highlighted_dest {
                     WARNING
