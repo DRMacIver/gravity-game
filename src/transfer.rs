@@ -31,16 +31,19 @@ pub fn compute_transfers(
     let r1 = from_pos.length().max(1.0);
     let r2 = to_pos.length().max(1.0);
 
-    // Hohmann-like transfer estimate
-    let a_transfer = (r1 + r2) / 2.0;
+    // Use semi-major axes for the Hohmann estimate so it matches rendered orbits
+    let a1 = system.approx_star_distance(from_idx).max(r1);
+    let a2 = system.approx_star_distance(to_idx).max(r2);
+
+    let a_transfer = (a1 + a2) / 2.0;
     let hohmann_time = PI * (a_transfer.powi(3) / (G * system.star_mass)).sqrt();
 
-    // Hohmann delta-v (two impulses)
-    let v1 = orbital_speed(system.star_mass, r1, r1);
+    // Hohmann delta-v (two impulses) using semi-major axes
+    let v1 = orbital_speed(system.star_mass, r1, a1);
     let v_transfer_depart = orbital_speed(system.star_mass, r1, a_transfer);
     let dv1 = (v_transfer_depart - v1).abs();
 
-    let v2 = orbital_speed(system.star_mass, r2, r2);
+    let v2 = orbital_speed(system.star_mass, r2, a2);
     let v_transfer_arrive = orbital_speed(system.star_mass, r2, a_transfer);
     let dv2 = (v2 - v_transfer_arrive).abs();
 
@@ -59,7 +62,8 @@ pub fn compute_transfers(
 
     let offset = (7 - num_options.min(7)) / 2;
 
-    let departure_angle = from_pos.y.atan2(from_pos.x);
+    // Compute the orbital velocity at departure for the prograde direction
+    let orbital_vel = departure_velocity(system, from_idx, current_time);
 
     (0..num_options.min(7))
         .map(|i| {
@@ -69,7 +73,12 @@ pub fn compute_transfers(
             let fuel_required = ship.fuel_for_delta_v(delta_v).unwrap_or(f64::INFINITY);
             let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
 
-            let waypoints = compute_transfer_ellipse(departure_angle, r1, r2);
+            // Simulate trajectory under gravity with the departure burn.
+            // Prograde direction from position (perpendicular to radial, counterclockwise).
+            let prograde = prograde_direction(from_pos, orbital_vel);
+            let departure_vel = orbital_vel + prograde * (v_transfer_depart - orbital_vel.length());
+            let waypoints =
+                simulate_transfer(system.star_mass, from_pos, departure_vel, travel_time);
 
             TransferOption {
                 label: labels[idx].to_string(),
@@ -101,52 +110,76 @@ fn escape_delta_v(system: &SolarSystem, body_idx: usize) -> f64 {
     0.0
 }
 
-/// Generate waypoints tracing the Hohmann transfer ellipse from `r1` to `r2`.
+/// Compute the orbital velocity of a body around the star at a given time.
+fn departure_velocity(system: &SolarSystem, body_idx: usize, time: f64) -> DVec2 {
+    let body = &system.bodies[body_idx];
+    let (star_child_idx, _) = star_orbiting_ancestor(system, body_idx);
+    let star_child = &system.bodies[star_child_idx];
+    star_child.orbit.as_ref().map_or_else(
+        || {
+            body.orbit
+                .as_ref()
+                .map_or(DVec2::ZERO, |o| o.velocity_at_time(time, system.parent_mass(body_idx)))
+        },
+        |orbit| orbit.velocity_at_time(time, system.star_mass),
+    )
+}
+
+/// Find the ancestor that directly orbits the star (index 0).
+fn star_orbiting_ancestor(system: &SolarSystem, body_idx: usize) -> (usize, &crate::world::Body) {
+    let body = &system.bodies[body_idx];
+    match body.parent {
+        Some(0) | None => (body_idx, body),
+        Some(parent_idx) => star_orbiting_ancestor(system, parent_idx),
+    }
+}
+
+/// Prograde direction (perpendicular to radial, counterclockwise).
+/// Uses the velocity direction if available, otherwise derives from position.
+fn prograde_direction(pos: DVec2, vel: DVec2) -> DVec2 {
+    if vel.length_squared() > 1e-12 {
+        vel.normalize()
+    } else {
+        let r = pos.length();
+        if r > 1e-6 {
+            DVec2::new(-pos.y, pos.x) / r
+        } else {
+            DVec2::X
+        }
+    }
+}
+
+/// Simulate a transfer trajectory under the star's gravity using Velocity Verlet.
 ///
-/// A Hohmann transfer always sweeps exactly π radians (180°).  The transfer
-/// ellipse is tangent to the departure orbit at `departure_angle` and tangent
-/// to the arrival orbit at `departure_angle + π` (the opposite side of the
-/// central body).
-///
-/// The position is computed from the conic equation in polar form:
-///   r(ν) = a(1−e²) / (1 + e·cos(ν))
-/// where ν is the true anomaly measured from periapsis.
-fn compute_transfer_ellipse(departure_angle: f64, r1: f64, r2: f64) -> Vec<DVec2> {
+/// Starts at `departure_pos` with `departure_vel` and integrates for
+/// `travel_time` seconds, recording 61 waypoints.
+fn simulate_transfer(
+    star_mass: f64,
+    departure_pos: DVec2,
+    departure_vel: DVec2,
+    travel_time: f64,
+) -> Vec<DVec2> {
     let steps = 60;
+    let dt = travel_time / f64::from(steps);
+    let mut pos = departure_pos;
+    let mut vel = departure_vel;
+    let mut waypoints = Vec::with_capacity(steps as usize + 1);
+    waypoints.push(pos);
 
-    // Hohmann ellipse parameters
-    let a = (r1 + r2) / 2.0;
-    let e = (r2 - r1).abs() / (r1 + r2);
-    let semi_latus = a * e.mul_add(-e, 1.0);
-    let outward = r2 >= r1;
-
-    (0..=steps)
-        .map(|i| {
-            let t = f64::from(i) / f64::from(steps);
-
-            // True anomaly along the Hohmann ellipse (always spans π)
-            let nu = if outward {
-                // Periapsis at departure (ν = 0 → π)
-                t * PI
-            } else {
-                // Apoapsis at departure (ν = π → 2π)
-                (1.0 + t) * PI
-            };
-            let r = if e < 1e-12 {
-                r1 // circular case
-            } else {
-                semi_latus / e.mul_add(nu.cos(), 1.0)
-            };
-
-            // The angle in space follows directly from the true anomaly.
-            // For outward: periapsis is at departure_angle, so φ = departure_angle + ν.
-            // For inward: apoapsis is at departure_angle (ν=π), so
-            //   φ = departure_angle + (ν − π), which also equals departure_angle + t·π.
-            let angle = PI.mul_add(t, departure_angle);
-
-            DVec2::from_angle(angle) * r
-        })
-        .collect()
+    for _ in 0..steps {
+        // Velocity Verlet integration
+        let r_sq = pos.length_squared();
+        let r_len = r_sq.sqrt();
+        let accel = -pos * (G * star_mass / (r_len * r_sq));
+        let half_vel = vel + accel * (dt * 0.5);
+        pos += half_vel * dt;
+        let r_sq_new = pos.length_squared();
+        let r_len_new = r_sq_new.sqrt();
+        let accel_new = -pos * (G * star_mass / (r_len_new * r_sq_new));
+        vel = half_vel + accel_new * (dt * 0.5);
+        waypoints.push(pos);
+    }
+    waypoints
 }
 
 /// Interpolate ship position along a transfer at a given fraction (0.0 to 1.0).
@@ -171,6 +204,7 @@ pub fn interpolate_position(waypoints: &[DVec2], fraction: f64) -> DVec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::orbit::AU;
     use crate::ship::Ship;
 
     #[test]
@@ -252,104 +286,187 @@ mod tests {
         assert!(dv > 0.0, "moon should have escape delta-v");
     }
 
+    /// Helper: set up a Hohmann-like circular departure for simulation tests.
+    fn hohmann_departure(r1: f64, r2: f64) -> (DVec2, DVec2) {
+        let star_mass = 1.989e30;
+        let pos = DVec2::new(r1, 0.0);
+        let a_t = (r1 + r2) / 2.0;
+        let speed = orbital_speed(star_mass, r1, a_t);
+        let vel = DVec2::new(0.0, speed);
+        (pos, vel)
+    }
+
     #[test]
-    fn test_ellipse_count() {
-        let waypoints = compute_transfer_ellipse(0.0, 1e11, 2e11);
+    fn test_simulate_count() {
+        let (pos, vel) = hohmann_departure(AU, 2.0 * AU);
+        let travel_time = 1e7;
+        let waypoints = simulate_transfer(1.989e30, pos, vel, travel_time);
         assert_eq!(waypoints.len(), 61);
     }
 
     #[test]
-    fn test_ellipse_outward_departure_at_r1() {
-        let r1 = 1e11;
-        let waypoints = compute_transfer_ellipse(0.0, r1, 2e11);
-        let first = &waypoints[0];
-        assert!((first.length() - r1).abs() / r1 < 0.01);
+    fn test_simulate_departure_at_r1() {
+        let r1 = AU;
+        let (pos, vel) = hohmann_departure(r1, 2.0 * AU);
+        let waypoints = simulate_transfer(1.989e30, pos, vel, 1e7);
+        assert!((waypoints[0].length() - r1).abs() / r1 < 0.01);
     }
 
     #[test]
-    fn test_ellipse_outward_arrival_at_r2() {
-        let r2 = 2e11;
-        let waypoints = compute_transfer_ellipse(0.0, 1e11, r2);
+    fn test_simulate_hohmann_outward_arrival() {
+        let r1 = AU;
+        let r2 = 2.0 * AU;
+        let star_mass = 1.989e30;
+        let a_t = (r1 + r2) / 2.0;
+        let travel_time = PI * (a_t.powi(3) / (G * star_mass)).sqrt();
+        let (pos, vel) = hohmann_departure(r1, r2);
+        let waypoints = simulate_transfer(star_mass, pos, vel, travel_time);
         let last = waypoints.last().unwrap();
-        assert!((last.length() - r2).abs() / r2 < 0.01);
+        // Verlet with 60 steps gives ~1% accuracy on Hohmann
+        assert!((last.length() - r2).abs() / r2 < 0.02);
     }
 
     #[test]
-    fn test_ellipse_sweeps_pi() {
-        // Departure at angle 0 → arrival should be at angle π
-        let waypoints = compute_transfer_ellipse(0.0, 1e11, 2e11);
+    fn test_simulate_hohmann_inward_arrival() {
+        let r1 = 2.0 * AU;
+        let r2 = AU;
+        let star_mass = 1.989e30;
+        let a_t = (r1 + r2) / 2.0;
+        let travel_time = PI * (a_t.powi(3) / (G * star_mass)).sqrt();
+        let pos = DVec2::new(r1, 0.0);
+        let speed = orbital_speed(star_mass, r1, a_t);
+        let vel = DVec2::new(0.0, speed);
+        let waypoints = simulate_transfer(star_mass, pos, vel, travel_time);
+        let last = waypoints.last().unwrap();
+        assert!((last.length() - r2).abs() / r2 < 0.02);
+    }
+
+    #[test]
+    fn test_simulate_stays_in_bounds_outward() {
+        let r1 = AU;
+        let r2 = 2.0 * AU;
+        let star_mass = 1.989e30;
+        let a_t = (r1 + r2) / 2.0;
+        let travel_time = PI * (a_t.powi(3) / (G * star_mass)).sqrt();
+        let (pos, vel) = hohmann_departure(r1, r2);
+        let waypoints = simulate_transfer(star_mass, pos, vel, travel_time);
+        for wp in &waypoints {
+            let r = wp.length();
+            assert!(r >= r1 * 0.98, "waypoint at r={r} below r1={r1}");
+            assert!(r <= r2 * 1.02, "waypoint at r={r} above r2={r2}");
+        }
+    }
+
+    #[test]
+    fn test_simulate_sweeps_roughly_pi() {
+        let r1 = AU;
+        let r2 = 2.0 * AU;
+        let star_mass = 1.989e30;
+        let a_t = (r1 + r2) / 2.0;
+        let travel_time = PI * (a_t.powi(3) / (G * star_mass)).sqrt();
+        let (pos, vel) = hohmann_departure(r1, r2);
+        let waypoints = simulate_transfer(star_mass, pos, vel, travel_time);
         let first = &waypoints[0];
         let last = waypoints.last().unwrap();
         let dep_angle = first.y.atan2(first.x);
         let arr_angle = last.y.atan2(last.x);
         let sweep = (arr_angle - dep_angle).rem_euclid(2.0 * PI);
-        assert!((sweep - PI).abs() < 0.05);
+        assert!((sweep - PI).abs() < 0.1);
     }
 
     #[test]
-    fn test_ellipse_departure_angle_offset() {
-        let departure_angle = 1.2;
-        let waypoints = compute_transfer_ellipse(departure_angle, 1e11, 2e11);
-        let first = &waypoints[0];
-        let actual_angle = first.y.atan2(first.x);
-        assert!((actual_angle - departure_angle).abs() < 0.01);
-    }
-
-    #[test]
-    fn test_ellipse_never_exceeds_outer_orbit() {
-        // For outward transfer, no waypoint should exceed r2
-        let r1 = 1e11;
-        let r2 = 2e11;
-        let waypoints = compute_transfer_ellipse(0.0, r1, r2);
-        for wp in &waypoints {
-            assert!(wp.length() <= r2 * 1.01, "waypoint should not exceed r2");
-            assert!(wp.length() >= r1 * 0.99, "waypoint should not dip below r1");
-        }
-    }
-
-    #[test]
-    fn test_ellipse_inward_stays_in_bounds() {
-        // For inward transfer, no waypoint should exceed r1
-        let r1 = 2e11;
-        let r2 = 1e11;
-        let waypoints = compute_transfer_ellipse(0.0, r1, r2);
-        for wp in &waypoints {
-            assert!(wp.length() <= r1 * 1.01, "waypoint should not exceed r1");
-            assert!(wp.length() >= r2 * 0.99, "waypoint should not dip below r2");
-        }
-    }
-
-    #[test]
-    fn test_ellipse_inward_departure_at_r1() {
-        let r1 = 2e11;
-        let waypoints = compute_transfer_ellipse(0.0, r1, 1e11);
-        let first = &waypoints[0];
-        assert!((first.length() - r1).abs() / r1 < 0.01);
-    }
-
-    #[test]
-    fn test_ellipse_inward_arrival_at_r2() {
-        let r2 = 1e11;
-        let waypoints = compute_transfer_ellipse(0.0, 2e11, r2);
-        let last = waypoints.last().unwrap();
-        assert!((last.length() - r2).abs() / r2 < 0.01);
-    }
-
-    #[test]
-    fn test_ellipse_equal_radii() {
-        // When r1 == r2, all points should be at constant radius (semicircle)
-        let r = 1e11;
-        let waypoints = compute_transfer_ellipse(0.0, r, r);
+    fn test_simulate_circular_stays_constant() {
+        let r = AU;
+        let star_mass = 1.989e30;
+        let pos = DVec2::new(r, 0.0);
+        let speed = orbital_speed(star_mass, r, r);
+        let vel = DVec2::new(0.0, speed);
+        let period = 2.0 * PI * (r.powi(3) / (G * star_mass)).sqrt();
+        let waypoints = simulate_transfer(star_mass, pos, vel, period);
         for wp in &waypoints {
             assert!((wp.length() - r).abs() / r < 0.01);
         }
     }
 
     #[test]
-    fn test_ellipse_midpoint_in_upper_half() {
-        // Departure at angle 0, sweep π → midpoint at angle π/2 (upper half-plane)
-        let waypoints = compute_transfer_ellipse(0.0, 1e11, 2e11);
-        let mid = &waypoints[30];
-        assert!(mid.y > 0.0);
+    fn test_departure_velocity_planet() {
+        let system = SolarSystem::generate(42);
+        let planet_idx = system
+            .bodies
+            .iter()
+            .position(|b| b.body_type == crate::world::BodyType::Rocky)
+            .unwrap();
+        let vel = departure_velocity(&system, planet_idx, 0.0);
+        assert!(vel.length() > 0.0);
+    }
+
+    #[test]
+    fn test_departure_velocity_moon() {
+        let system = SolarSystem::generate(42);
+        let moon_idx =
+            system.bodies.iter().position(|b| b.body_type == crate::world::BodyType::Moon).unwrap();
+        let vel = departure_velocity(&system, moon_idx, 0.0);
+        // Moon velocity should come from its star-orbiting parent
+        assert!(vel.length() > 0.0);
+    }
+
+    #[test]
+    fn test_departure_velocity_star() {
+        let system = SolarSystem::generate(42);
+        let vel = departure_velocity(&system, 0, 0.0);
+        assert!(vel.length() < 1e-6);
+    }
+
+    #[test]
+    fn test_star_orbiting_ancestor_planet() {
+        let system = SolarSystem::generate(42);
+        let planet_idx = system
+            .bodies
+            .iter()
+            .position(|b| b.body_type == crate::world::BodyType::Rocky)
+            .unwrap();
+        let (anc_idx, _) = star_orbiting_ancestor(&system, planet_idx);
+        assert_eq!(anc_idx, planet_idx);
+    }
+
+    #[test]
+    fn test_star_orbiting_ancestor_moon() {
+        let system = SolarSystem::generate(42);
+        let moon_idx =
+            system.bodies.iter().position(|b| b.body_type == crate::world::BodyType::Moon).unwrap();
+        let (anc_idx, _) = star_orbiting_ancestor(&system, moon_idx);
+        // Ancestor should be the parent planet (orbits the star)
+        let parent_idx = system.bodies[moon_idx].parent.unwrap();
+        assert_eq!(anc_idx, parent_idx);
+    }
+
+    #[test]
+    fn test_star_orbiting_ancestor_star() {
+        let system = SolarSystem::generate(42);
+        let (anc_idx, _) = star_orbiting_ancestor(&system, 0);
+        assert_eq!(anc_idx, 0);
+    }
+
+    #[test]
+    fn test_prograde_from_velocity() {
+        let pos = DVec2::new(AU, 0.0);
+        let vel = DVec2::new(0.0, 30_000.0);
+        let dir = prograde_direction(pos, vel);
+        assert!((dir.y - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_prograde_zero_velocity() {
+        let pos = DVec2::new(AU, 0.0);
+        let vel = DVec2::ZERO;
+        let dir = prograde_direction(pos, vel);
+        // Should be perpendicular to radial (counterclockwise) = +Y
+        assert!((dir.y - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_prograde_zero_position_and_velocity() {
+        let dir = prograde_direction(DVec2::ZERO, DVec2::ZERO);
+        assert!((dir.x - 1.0).abs() < 0.01);
     }
 }
