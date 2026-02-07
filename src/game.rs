@@ -52,6 +52,7 @@ pub enum GameState {
 }
 
 pub struct Game {
+    pub seed: u64,
     pub system: SolarSystem,
     pub ship: Ship,
     pub state: GameState,
@@ -77,6 +78,7 @@ impl Game {
         let events = generate_events(&system, start, 0.0, &mut rng);
 
         Self {
+            seed,
             system,
             ship: Ship::new_starter(),
             state: GameState::Docked,

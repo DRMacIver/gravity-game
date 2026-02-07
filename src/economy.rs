@@ -55,6 +55,11 @@ impl Resource {
         }
     }
 
+    /// Parse a resource from its name string.
+    pub fn from_name(name: &str) -> Option<Self> {
+        ALL_RESOURCES.iter().find(|r| r.name() == name).copied()
+    }
+
     /// Base price in credits per kg.
     #[allow(clippy::match_same_arms)]
     pub const fn base_price(self) -> f64 {
@@ -278,6 +283,15 @@ mod tests {
     #[test]
     fn test_all_settlements_count() {
         assert_eq!(ALL_SETTLEMENTS.len(), 10);
+    }
+
+    #[test]
+    fn test_resource_from_name() {
+        for &r in ALL_RESOURCES {
+            let parsed = Resource::from_name(r.name());
+            assert_eq!(parsed, Some(r));
+        }
+        assert_eq!(Resource::from_name("Nonexistent"), None);
     }
 
     #[test]

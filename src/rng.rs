@@ -29,6 +29,14 @@ impl Rng {
         let idx = self.gen_usize(0, slice.len());
         &slice[idx]
     }
+
+    /// Generate a snapshot seed from the current RNG state.
+    /// This can be used to recreate a similar RNG later.
+    pub fn snapshot_seed(&mut self) -> u64 {
+        let hi = self.gen_usize(0, usize::MAX) as u64;
+        let lo = self.gen_usize(0, usize::MAX) as u64;
+        (hi << 32) | (lo & 0xFFFF_FFFF)
+    }
 }
 
 #[cfg(test)]
@@ -90,5 +98,20 @@ mod tests {
             let v = rng.pick(&items);
             assert!(items.contains(v));
         }
+    }
+
+    #[test]
+    fn test_snapshot_seed_deterministic() {
+        let mut a = Rng::new(42);
+        let mut b = Rng::new(42);
+        assert_eq!(a.snapshot_seed(), b.snapshot_seed());
+    }
+
+    #[test]
+    fn test_snapshot_seed_varies() {
+        let mut rng = Rng::new(42);
+        let s1 = rng.snapshot_seed();
+        let s2 = rng.snapshot_seed();
+        assert_ne!(s1, s2);
     }
 }

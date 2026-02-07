@@ -15,8 +15,10 @@ mod orbit;
 #[cfg(feature = "gui")]
 mod render;
 mod rng;
+mod save;
 mod ship;
 mod transfer;
+mod tutorial;
 mod world;
 
 /// Library version.
@@ -24,10 +26,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Run the game with the graphical interface.
 ///
-/// This launches the main game loop with full rendering.
+/// This launches the main menu and game loop with full rendering.
 /// Requires the `gui` feature to be enabled.
 #[cfg(feature = "gui")]
 pub async fn run() {
-    let mut game = game::Game::new(42);
-    render::run_game_loop(&mut game).await;
+    render::run_app().await;
 }
