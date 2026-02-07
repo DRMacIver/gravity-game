@@ -470,7 +470,8 @@ fn handle_input(game: &mut Game, input: &InputState) {
             Some(UiPanel::Market) => Some(UiPanel::Events),
             Some(UiPanel::Events) => Some(UiPanel::Upgrades),
             Some(UiPanel::Upgrades) => Some(UiPanel::Missions),
-            Some(UiPanel::Missions) | None => Some(UiPanel::Market),
+            Some(UiPanel::Missions) => Some(UiPanel::Stats),
+            Some(UiPanel::Stats) | None => Some(UiPanel::Market),
         };
     }
 
@@ -917,7 +918,7 @@ fn draw_docked_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
     y = header_h + 10.0;
 
     // Tab buttons
-    let tabs = ["Market", "Events", "Upgrades", "Missions"];
+    let tabs = ["Market", "Events", "Upgrades", "Missions", "Stats"];
     let tab_w = PANEL_W / tabs.len() as f32;
     for (i, &tab) in tabs.iter().enumerate() {
         let tx = tab_w.mul_add(i as f32, px);
@@ -927,6 +928,7 @@ fn draw_docked_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
                 | (Some(UiPanel::Events), 1)
                 | (Some(UiPanel::Upgrades), 2)
                 | (Some(UiPanel::Missions), 3)
+                | (Some(UiPanel::Stats), 4)
         );
         let bg = if active {
             Color::new(0.0, 0.15, 0.08, 0.9)
@@ -944,7 +946,8 @@ fn draw_docked_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
                     0 => UiPanel::Market,
                     1 => UiPanel::Events,
                     2 => UiPanel::Upgrades,
-                    _ => UiPanel::Missions,
+                    3 => UiPanel::Missions,
+                    _ => UiPanel::Stats,
                 });
             }
         }
@@ -956,6 +959,7 @@ fn draw_docked_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
         Some(UiPanel::Events) => draw_events_panel(game, px, y, sh, input),
         Some(UiPanel::Upgrades) => draw_upgrades_panel(game, px, y, sh, input),
         Some(UiPanel::Missions) => draw_missions_panel(game, px, y, sh, input),
+        Some(UiPanel::Stats) => draw_stats_panel(game, px, y),
         None => {}
     }
 }
@@ -1221,6 +1225,49 @@ fn draw_missions_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &In
 
     if let Some(idx) = to_highlight {
         game.highlight_mission_destination(idx);
+    }
+}
+
+fn draw_stats_panel(game: &Game, px: f32, mut y: f32) {
+    let sh = screen_height();
+    let panel_h = sh - y - 5.0;
+    draw_panel_bg(px, y, PANEL_W, panel_h, "STATISTICS & GOALS");
+    y += 25.0;
+
+    let stats = &game.stats;
+
+    // Stats section
+    let lines = [
+        format!("Play time: {}", Game::format_time(stats.play_time)),
+        format!("Bodies visited: {}", stats.bodies_visited.len()),
+        format!("Trades completed: {}", stats.trades_completed),
+        format!("Missions completed: {}", stats.missions_completed),
+        format!("Credits earned: {:.0}", stats.credits_earned),
+        format!("Fuel consumed: {:.0} kg", stats.fuel_consumed),
+    ];
+    for line in &lines {
+        draw_text(line, px + 8.0, y + LINE_H, 16.0, TEXT);
+        y += LINE_H;
+    }
+
+    y += LINE_H;
+    draw_text("TRADE EMPIRE GOALS", px + 8.0, y + LINE_H, 18.0, BRIGHT);
+    y += LINE_H + 4.0;
+
+    let goals = game.goals_progress();
+    let labels = ["Visit 50 stations", "Earn 1,000,000 cr", "Complete 20 missions", "Fully upgrade ship"];
+    for (i, &(current, target)) in goals.iter().enumerate() {
+        let done = current >= target;
+        let color = if done { ACCENT } else { DIM_TEXT };
+        let mark = if done { "[x]" } else { "[ ]" };
+        let text = format!("{mark} {}: {current}/{target}", labels[i]);
+        draw_text(&text, px + 8.0, y + LINE_H, 16.0, color);
+        y += LINE_H;
+    }
+
+    if game.goals_met() {
+        y += LINE_H;
+        draw_text("TRADE EMPIRE ACHIEVED!", px + 8.0, y + LINE_H, 20.0, Color::new(1.0, 0.85, 0.0, 1.0));
     }
 }
 

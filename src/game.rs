@@ -1,10 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::DVec2;
 use log::debug;
 
 use crate::economy::Resource;
-use crate::events::{check_mission_complete, generate_events, Event, EventType, Mission};
+use crate::events::{check_mission_complete, generate_events, generate_events_scaled, Event, EventType, Mission};
 use crate::orbit::AU;
 use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
@@ -76,6 +76,7 @@ pub enum UiPanel {
     Events,
     Upgrades,
     Missions,
+    Stats,
 }
 
 #[allow(missing_docs)]
@@ -104,6 +105,32 @@ pub struct Notification {
 impl Notification {
     pub fn new(message: impl Into<String>, level: NotificationLevel, duration: f64) -> Self {
         Self { message: message.into(), level, remaining: duration }
+    }
+}
+
+#[allow(missing_docs)]
+/// Tracks cumulative player statistics.
+pub struct GameStats {
+    pub bodies_visited: HashSet<usize>,
+    pub trades_completed: u32,
+    pub missions_completed: u32,
+    pub credits_earned: f64,
+    pub fuel_consumed: f64,
+    pub distance_traveled: f64,
+    pub play_time: f64,
+}
+
+impl Default for GameStats {
+    fn default() -> Self {
+        Self {
+            bodies_visited: HashSet::new(),
+            trades_completed: 0,
+            missions_completed: 0,
+            credits_earned: 0.0,
+            fuel_consumed: 0.0,
+            distance_traveled: 0.0,
+            play_time: 0.0,
+        }
     }
 }
 
@@ -144,6 +171,7 @@ pub struct Game {
     pub prev_mouse_pos: Option<(f32, f32)>,
     /// Last-seen buy prices: (body_idx, resource) -> price, for trend indicators.
     pub last_prices: HashMap<(usize, Resource), f64>,
+    pub stats: GameStats,
 }
 
 #[allow(missing_docs)]
@@ -183,7 +211,9 @@ impl Game {
             cheapest_route: None,
             prev_mouse_pos: None,
             last_prices: HashMap::new(),
+            stats: GameStats::default(),
         };
+        game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
         game
     }
@@ -234,7 +264,9 @@ impl Game {
             cheapest_route: None,
             prev_mouse_pos: None,
             last_prices: HashMap::new(),
+            stats: GameStats::default(),
         };
+        game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
         game
     }
@@ -271,6 +303,7 @@ impl Game {
 
         let game_dt = dt * self.time_warp;
         self.time += game_dt;
+        self.stats.play_time += dt;
 
         // Tick markets on all inhabited bodies
         for body in &mut self.system.bodies {
@@ -304,6 +337,7 @@ impl Game {
                 let name = self.system.bodies[dest].name.clone();
                 self.notify(format!("Arrived at {name}"), NotificationLevel::Success, 5.0);
                 self.arrival_timer = 2.0;
+                self.stats.bodies_visited.insert(dest);
 
                 // Auto-zoom to a reasonable level for the destination
                 if let Some(orbit) = &self.system.bodies[dest].orbit {
@@ -314,9 +348,9 @@ impl Game {
                 // Snapshot prices for trend indicators
                 self.snapshot_prices(dest);
 
-                // Generate events at new location
+                // Generate events at new location (scaled by progression)
                 self.available_events =
-                    generate_events(&self.system, dest, self.time, &mut self.rng);
+                    generate_events_scaled(&self.system, dest, self.time, &mut self.rng, self.stats.credits_earned);
 
                 // Check mission completions
                 self.check_missions(dest);
@@ -343,6 +377,8 @@ impl Game {
         }
         for &(_, ref result) in completed.iter().rev() {
             self.ship.credits += result.reward;
+            self.stats.missions_completed += 1;
+            self.stats.credits_earned += result.reward;
             if let Some((resource, amount)) = result.remove_cargo {
                 self.ship.remove_cargo(resource, amount);
             }
@@ -351,6 +387,30 @@ impl Game {
         for &(i, _) in completed.iter().rev() {
             self.active_missions.remove(i);
         }
+    }
+
+    /// Goal thresholds for the "Trade Empire" win condition.
+    pub fn goals_progress(&self) -> [(u32, u32); 4] {
+        let visited = self.stats.bodies_visited.len() as u32;
+        let credits = self.stats.credits_earned as u32;
+        let missions = self.stats.missions_completed;
+        let fully_upgraded = u32::from(
+            self.ship.engine_level >= 5
+                && self.ship.fuel_tank_level >= 5
+                && self.ship.cargo_level >= 5
+                && self.ship.nav_level >= 5,
+        );
+        [
+            (visited, 50),
+            (credits.min(1_000_000), 1_000_000),
+            (missions, 20),
+            (fully_upgraded, 1),
+        ]
+    }
+
+    /// Whether the player has met all win conditions.
+    pub fn goals_met(&self) -> bool {
+        self.goals_progress().iter().all(|(cur, target)| cur >= target)
     }
 
     /// Record current prices at a body for trend comparison.
@@ -497,6 +557,7 @@ impl Game {
             if option.affordable && self.ship.burn_fuel(option.delta_v) {
                 let from = self.docked_at.unwrap_or(0);
                 let dest_name = self.system.bodies[to].name.clone();
+                self.stats.fuel_consumed += option.fuel_required;
                 let travel_time = option.travel_time;
                 debug!("Launching transfer to {dest_name}");
                 self.state =
@@ -550,6 +611,8 @@ impl Game {
                 let total_value = price * amount;
                 if self.ship.remove_cargo(resource, amount) {
                     self.ship.credits += total_value;
+                    self.stats.trades_completed += 1;
+                    self.stats.credits_earned += total_value;
                     if let Some(market) = &mut self.system.bodies[body_idx].market {
                         market.player_sold(resource, amount);
                     }
@@ -604,6 +667,8 @@ impl Game {
                 let total_value = price * amount;
                 if self.ship.remove_cargo(resource, amount) {
                     self.ship.credits += total_value;
+                    self.stats.trades_completed += 1;
+                    self.stats.credits_earned += total_value;
                     if let Some(market) = &mut self.system.bodies[body_idx].market {
                         market.player_sold(resource, amount);
                     }
@@ -1734,5 +1799,90 @@ mod tests {
         // After arrival, warp should be default_time_warp, not 1.0
         let expected = game.default_time_warp();
         assert!((game.time_warp - expected).abs() / expected < 0.01);
+    }
+
+    #[test]
+    fn test_game_stats_default() {
+        let stats = GameStats::default();
+        assert!(stats.bodies_visited.is_empty());
+        assert_eq!(stats.trades_completed, 0);
+        assert_eq!(stats.missions_completed, 0);
+        assert!((stats.credits_earned - 0.0).abs() < 0.001);
+        assert!((stats.fuel_consumed - 0.0).abs() < 0.001);
+        assert!((stats.distance_traveled - 0.0).abs() < 0.001);
+        assert!((stats.play_time - 0.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_starting_body_visited() {
+        let game = Game::new(42);
+        let start = game.docked_at.unwrap();
+        assert!(game.stats.bodies_visited.contains(&start));
+    }
+
+    #[test]
+    fn test_play_time_tracks() {
+        let mut game = Game::new(42);
+        let before = game.stats.play_time;
+        game.update(1.0);
+        assert!(game.stats.play_time > before);
+    }
+
+    #[test]
+    fn test_sell_tracks_stats() {
+        let mut game = Game::new_tutorial();
+        game.ship.add_cargo(Resource::Water, 50.0);
+        game.trade_amount = 10.0;
+        let trades_before = game.stats.trades_completed;
+        let earned_before = game.stats.credits_earned;
+        game.sell_resource(Resource::Water);
+        assert_eq!(game.stats.trades_completed, trades_before + 1);
+        assert!(game.stats.credits_earned > earned_before);
+    }
+
+    #[test]
+    fn test_sell_all_tracks_stats() {
+        let mut game = Game::new_tutorial();
+        game.ship.add_cargo(Resource::Water, 50.0);
+        let trades_before = game.stats.trades_completed;
+        game.sell_all_resource(Resource::Water);
+        assert_eq!(game.stats.trades_completed, trades_before + 1);
+    }
+
+    #[test]
+    fn test_goals_progress_initial() {
+        let game = Game::new(42);
+        let goals = game.goals_progress();
+        assert_eq!(goals[0].0, 1); // starting body visited
+        assert_eq!(goals[0].1, 50);
+        assert_eq!(goals[2].0, 0); // no missions
+        assert_eq!(goals[3].0, 0); // not fully upgraded
+    }
+
+    #[test]
+    fn test_goals_not_met_initially() {
+        let game = Game::new(42);
+        assert!(!game.goals_met());
+    }
+
+    #[test]
+    fn test_fuel_consumed_on_launch() {
+        let mut game = Game::new_tutorial();
+        let fuel_before = game.stats.fuel_consumed;
+        game.select_destination(2);
+        game.launch_transfer();
+        assert!(game.stats.fuel_consumed > fuel_before);
+    }
+
+    #[test]
+    fn test_body_visited_on_arrival() {
+        let mut game = Game::new_tutorial();
+        game.select_destination(2);
+        game.launch_transfer();
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let travel = transfer.travel_time;
+            game.update(travel / game.time_warp + 1.0);
+        }
+        assert!(game.stats.bodies_visited.contains(&2));
     }
 }

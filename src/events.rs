@@ -61,6 +61,17 @@ pub fn generate_events(
     current_time: f64,
     rng: &mut Rng,
 ) -> Vec<Event> {
+    generate_events_scaled(system, body_idx, current_time, rng, 0.0)
+}
+
+/// Generate events with difficulty scaling based on player credits.
+pub fn generate_events_scaled(
+    system: &SolarSystem,
+    body_idx: usize,
+    current_time: f64,
+    rng: &mut Rng,
+    credits: f64,
+) -> Vec<Event> {
     let mut events = Vec::new();
     let inhabited = system.inhabited_indices();
 
@@ -68,10 +79,19 @@ pub fn generate_events(
         return events;
     }
 
+    // Difficulty tier: early (<50k), mid (50k-500k), late (>500k)
+    let reward_mult = if credits > 500_000.0 {
+        3.0
+    } else if credits > 50_000.0 {
+        1.5
+    } else {
+        1.0
+    };
+
     // Passenger event (40% chance)
     if rng.gen_bool(0.4) {
         let dest = pick_different(rng, &inhabited, body_idx);
-        let reward = rng.gen_range(500.0, 5000.0);
+        let reward = rng.gen_range(500.0, 5000.0) * reward_mult;
         let dest_name = &system.bodies[dest].name;
         events.push(Event {
             description: format!(
@@ -86,7 +106,7 @@ pub fn generate_events(
         let dest = pick_different(rng, &inhabited, body_idx);
         let resource = *rng.pick(ALL_RESOURCES);
         let amount_kg = rng.gen_range(20.0, 200.0);
-        let reward = amount_kg * resource.base_price() * rng.gen_range(1.5, 3.0);
+        let reward = amount_kg * resource.base_price() * rng.gen_range(1.5, 3.0) * reward_mult;
         let dest_name = &system.bodies[dest].name;
         let res_name = resource.name();
         events.push(Event {
@@ -134,10 +154,11 @@ pub fn generate_events(
         });
     }
 
-    // Distress signal (15% chance)
-    if rng.gen_bool(0.15) {
+    // Distress signal (15% chance; 25% if mid+)
+    let distress_chance = if credits > 50_000.0 { 0.25 } else { 0.15 };
+    if rng.gen_bool(distress_chance) {
         let dest = pick_different(rng, &inhabited, body_idx);
-        let reward = rng.gen_range(2000.0, 10000.0);
+        let reward = rng.gen_range(2000.0, 10000.0) * reward_mult;
         let deadline = current_time + rng.gen_range(5e5, 3e6);
         let dest_name = &system.bodies[dest].name;
         let stories = [
@@ -151,12 +172,13 @@ pub fn generate_events(
         });
     }
 
-    // Smuggling opportunity (10% chance)
-    if rng.gen_bool(0.1) {
+    // Smuggling opportunity (10% chance; 20% if late-game)
+    let smuggle_chance = if credits > 500_000.0 { 0.2 } else { 0.1 };
+    if rng.gen_bool(smuggle_chance) {
         let dest = pick_different(rng, &inhabited, body_idx);
         let resource = *rng.pick(ALL_RESOURCES);
         let amount_kg = rng.gen_range(30.0, 150.0);
-        let reward = amount_kg * resource.base_price() * rng.gen_range(2.5, 4.0);
+        let reward = amount_kg * resource.base_price() * rng.gen_range(2.5, 4.0) * reward_mult;
         let dest_name = &system.bodies[dest].name;
         let res_name = resource.name();
         let stories = [
@@ -574,5 +596,24 @@ mod tests {
         let mut rng = Rng::new(42);
         let events = generate_events(&system, 0, 0.0, &mut rng);
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn test_generate_events_scaled_zero_credits() {
+        let system = SolarSystem::generate_tutorial();
+        let start = system.first_inhabited().unwrap();
+        let mut rng = Rng::new(42);
+        let events = generate_events_scaled(&system, start, 0.0, &mut rng, 0.0);
+        // Should work without panicking; same as unscaled
+        assert!(events.len() <= 10);
+    }
+
+    #[test]
+    fn test_generate_events_scaled_high_credits() {
+        let system = SolarSystem::generate_tutorial();
+        let start = system.first_inhabited().unwrap();
+        let mut rng = Rng::new(42);
+        let events = generate_events_scaled(&system, start, 0.0, &mut rng, 1_000_000.0);
+        assert!(events.len() <= 10);
     }
 }

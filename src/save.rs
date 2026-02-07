@@ -8,7 +8,7 @@ use glam::DVec2;
 
 use crate::economy::Resource;
 use crate::events::{EventType, Mission};
-use crate::game::{Camera, DragState, Game, GameState, UiPanel};
+use crate::game::{Camera, DragState, Game, GameState, GameStats, UiPanel};
 use crate::rng::Rng;
 use crate::ship::{CargoItem, Ship};
 use crate::transfer::compute_transfers;
@@ -105,6 +105,16 @@ fn create_schema(conn: &Connection) -> Result<(), SaveError> {
              body_idx INTEGER NOT NULL,
              resource TEXT NOT NULL,
              supply REAL NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS stats (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             bodies_visited TEXT NOT NULL,
+             trades_completed INTEGER NOT NULL,
+             missions_completed INTEGER NOT NULL,
+             credits_earned REAL NOT NULL,
+             fuel_consumed REAL NOT NULL,
+             distance_traveled REAL NOT NULL,
+             play_time REAL NOT NULL
          );",
     )
     .sql()
@@ -130,6 +140,7 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
     create_schema(&conn)?;
 
     // Delete previous save data
+    conn.execute("DELETE FROM stats", []).ok();
     conn.execute("DELETE FROM market_supply", []).ok();
     conn.execute("DELETE FROM missions", [])?;
     conn.execute("DELETE FROM cargo", [])?;
@@ -285,6 +296,21 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
             }
         }
     }
+
+    // Save stats
+    let visited_str: String = game.stats.bodies_visited.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",");
+    conn.execute(
+        "INSERT INTO stats (save_id, bodies_visited, trades_completed, missions_completed, credits_earned, fuel_consumed, distance_traveled, play_time) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            visited_str,
+            game.stats.trades_completed,
+            game.stats.missions_completed,
+            game.stats.credits_earned,
+            game.stats.fuel_consumed,
+            game.stats.distance_traveled,
+            game.stats.play_time,
+        ],
+    ).sql()?;
 
     Ok(())
 }
@@ -590,6 +616,40 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         }
     }
 
+    // Load stats (graceful if table missing for old saves)
+    let mut stats = GameStats::default();
+    let has_stats_table = conn
+        .prepare("SELECT 1 FROM stats LIMIT 1")
+        .is_ok();
+    if has_stats_table {
+        if let Ok(mut stmt) = conn.prepare("SELECT bodies_visited, trades_completed, missions_completed, credits_earned, fuel_consumed, distance_traveled, play_time FROM stats WHERE save_id = 1") {
+            if let Ok(Some(row)) = stmt.query_row([], |row| {
+                Ok(Some((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, u32>(1)?,
+                    row.get::<_, u32>(2)?,
+                    row.get::<_, f64>(3)?,
+                    row.get::<_, f64>(4)?,
+                    row.get::<_, f64>(5)?,
+                    row.get::<_, f64>(6)?,
+                )))
+            }) {
+                let (visited_str, trades, missions, earned, fuel, distance, play) = row;
+                for s in visited_str.split(',') {
+                    if let Ok(idx) = s.trim().parse::<usize>() {
+                        stats.bodies_visited.insert(idx);
+                    }
+                }
+                stats.trades_completed = trades;
+                stats.missions_completed = missions;
+                stats.credits_earned = earned;
+                stats.fuel_consumed = fuel;
+                stats.distance_traveled = distance;
+                stats.play_time = play;
+            }
+        }
+    }
+
     // Generate events at current location
     let available_events = docked_at
         .map_or_else(Vec::new, |idx| crate::events::generate_events(&system, idx, time, &mut rng));
@@ -622,6 +682,7 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         cheapest_route: None,
         prev_mouse_pos: None,
         last_prices: HashMap::new(),
+        stats,
     })
 }
 
@@ -956,6 +1017,34 @@ mod tests {
 
         let err = load_game(&path).err().expect("should fail");
         assert!(format!("{err}").contains("unknown event kind"));
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_stats_preserved() {
+        let path = temp_save_path("stats_test");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.stats.bodies_visited.insert(1);
+        game.stats.bodies_visited.insert(5);
+        game.stats.trades_completed = 10;
+        game.stats.missions_completed = 3;
+        game.stats.credits_earned = 50_000.0;
+        game.stats.fuel_consumed = 1234.5;
+        game.stats.play_time = 999.0;
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+
+        assert!(loaded.stats.bodies_visited.contains(&1));
+        assert!(loaded.stats.bodies_visited.contains(&5));
+        assert_eq!(loaded.stats.trades_completed, 10);
+        assert_eq!(loaded.stats.missions_completed, 3);
+        assert!((loaded.stats.credits_earned - 50_000.0).abs() < 0.01);
+        assert!((loaded.stats.fuel_consumed - 1234.5).abs() < 0.01);
+        assert!((loaded.stats.play_time - 999.0).abs() < 0.01);
 
         let _ = fs::remove_file(&path);
     }
