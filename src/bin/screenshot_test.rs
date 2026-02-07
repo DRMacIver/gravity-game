@@ -204,8 +204,7 @@ async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>
         capture "step_in_transit"
     );
 
-    // === Wait for arrival — boost time_warp to cover long transfers ===
-    game.time_warp = 100_000.0;
+    // === Wait for arrival — default warp is already high (~375K) ===
     for _ in 0..600 {
         frame!(InputState::empty(10.0));
         next_frame().await;
@@ -524,7 +523,6 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
         capture_screenshot(screenshots, "game_in_transit_early");
         next_frame().await;
 
-        game.time_warp = 100_000.0;
         for _ in 0..600 {
             let fast_input = InputState::empty(10.0);
             run_game_frame(&mut game, &fast_input);
@@ -545,7 +543,6 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
             run_game_frame(&mut game, &input);
             capture_screenshot(screenshots, "game_in_transit_early");
             next_frame().await;
-            game.time_warp = 100_000.0;
             for _ in 0..600 {
                 let fast_input = InputState::empty(10.0);
                 run_game_frame(&mut game, &fast_input);

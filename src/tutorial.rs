@@ -369,9 +369,11 @@ mod tests {
         let mut game = Game::new(42);
         let mut tut = TutorialState::new(game.camera.center);
         tut.step = TutorialStep::TimeWarp;
-        assert!(!tut.check_advance(&game));
-        game.time_warp = 2.0;
+        // Default warp is > 1 and game is Docked, so should auto-advance
         assert!(tut.check_advance(&game));
+        // If time_warp is exactly 1.0 and docked, should NOT advance
+        game.time_warp = 1.0;
+        assert!(!tut.check_advance(&game));
     }
 
     #[test]

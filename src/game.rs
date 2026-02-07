@@ -128,7 +128,7 @@ impl Game {
         let mut rng = Rng::new(seed.wrapping_add(1000));
         let events = generate_events(&system, start, 0.0, &mut rng);
 
-        Self {
+        let mut game = Self {
             seed,
             system,
             ship: Ship::new_starter(),
@@ -154,7 +154,9 @@ impl Game {
             fastest_route: None,
             cheapest_route: None,
             prev_mouse_pos: None,
-        }
+        };
+        game.time_warp = game.default_time_warp();
+        game
     }
 
     pub fn new_tutorial() -> Self {
@@ -175,7 +177,7 @@ impl Game {
         camera.zoom = AU * 4.0 / 600.0;
         camera.target_zoom = AU * 4.0 / 600.0;
 
-        Self {
+        let mut game = Self {
             seed: 0,
             system,
             ship,
@@ -201,7 +203,16 @@ impl Game {
             fastest_route: None,
             cheapest_route: None,
             prev_mouse_pos: None,
-        }
+        };
+        game.time_warp = game.default_time_warp();
+        game
+    }
+
+    /// Default time warp: 1 orbit of the docked body ≈ 60 real seconds.
+    pub fn default_time_warp(&self) -> f64 {
+        self.docked_at
+            .and_then(|idx| self.system.bodies[idx].orbit.as_ref())
+            .map_or(1.0, |orbit| orbit.period / 60.0)
     }
 
     pub fn update(&mut self, dt: f64) {
@@ -228,7 +239,7 @@ impl Game {
                 let dest = to;
                 self.docked_at = Some(dest);
                 self.state = GameState::Docked;
-                self.time_warp = 1.0;
+                self.time_warp = self.default_time_warp();
                 let name = self.system.bodies[dest].name.clone();
                 self.notifications.push((format!("Arrived at {name}"), 5.0));
 
@@ -394,11 +405,13 @@ impl Game {
             if option.affordable && self.ship.burn_fuel(option.delta_v) {
                 let from = self.docked_at.unwrap_or(0);
                 let dest_name = self.system.bodies[to].name.clone();
+                let travel_time = option.travel_time;
                 debug!("Launching transfer to {dest_name}");
                 self.state =
                     GameState::InTransit { from, to, transfer: option.clone(), elapsed: 0.0 };
                 self.docked_at = None;
-                self.time_warp = 100.0;
+                let min_warp = travel_time / 60.0;
+                self.time_warp = self.time_warp.max(min_warp);
                 self.ui_panel = None;
                 self.clear_highlight();
                 self.notifications.push((format!("Departing for {dest_name}"), 3.0));
@@ -1267,5 +1280,52 @@ mod tests {
         let cam = Camera::default();
         assert_eq!(cam.center, DVec2::ZERO);
         assert!((cam.zoom - cam.target_zoom).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_default_time_warp() {
+        let game = Game::new(42);
+        let docked = game.docked_at.unwrap();
+        let period = game.system.bodies[docked].orbit.as_ref().unwrap().period;
+        let expected = period / 60.0;
+        assert!((game.time_warp - expected).abs() / expected < 0.01);
+        assert!(game.time_warp > 1.0);
+    }
+
+    #[test]
+    fn test_default_time_warp_not_docked() {
+        let mut game = Game::new(42);
+        game.docked_at = None;
+        assert!((game.default_time_warp() - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_launch_keeps_high_warp() {
+        let mut game = Game::new(42);
+        let dest = setup_for_transfer(&mut game);
+        let warp_before = game.time_warp;
+        game.select_destination(dest);
+        game.launch_transfer();
+        // Warp should be at least as high as default (not dropped to 100)
+        assert!(game.time_warp >= warp_before.min(game.time_warp));
+        assert!(game.time_warp > 100.0);
+    }
+
+    #[test]
+    fn test_arrival_resets_to_default_warp() {
+        let mut game = Game::new(42);
+        let dest = setup_for_transfer(&mut game);
+        game.select_destination(dest);
+        game.launch_transfer();
+        // Boost warp to complete quickly
+        game.time_warp = 10_000_000.0;
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let travel = transfer.travel_time;
+            game.update(travel / game.time_warp + 1.0);
+        }
+        assert!(matches!(game.state, GameState::Docked));
+        // After arrival, warp should be default_time_warp, not 1.0
+        let expected = game.default_time_warp();
+        assert!((game.time_warp - expected).abs() / expected < 0.01);
     }
 }

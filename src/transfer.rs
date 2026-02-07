@@ -59,6 +59,8 @@ pub fn compute_transfers(
 
     let offset = (7 - num_options.min(7)) / 2;
 
+    let departure_angle = from_pos.y.atan2(from_pos.x);
+
     (0..num_options.min(7))
         .map(|i| {
             let idx = offset + i;
@@ -66,7 +68,11 @@ pub fn compute_transfers(
             let delta_v = base_dv * dv_multipliers[idx];
             let fuel_required = ship.fuel_for_delta_v(delta_v).unwrap_or(f64::INFINITY);
             let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
-            let waypoints = compute_waypoints(from_pos, to_pos, r1, r2);
+
+            // Predict where the destination will be when the ship arrives
+            let arrival_pos = system.body_position(to_idx, current_time + travel_time);
+            let arrival_angle = arrival_pos.y.atan2(arrival_pos.x);
+            let waypoints = compute_waypoints(departure_angle, r1, arrival_angle, r2);
 
             TransferOption {
                 label: labels[idx].to_string(),
@@ -98,28 +104,49 @@ fn escape_delta_v(system: &SolarSystem, body_idx: usize) -> f64 {
     0.0
 }
 
-/// Generate waypoints for trajectory visualization.
-fn compute_waypoints(from: DVec2, to: DVec2, r1: f64, r2: f64) -> Vec<DVec2> {
+/// Generate waypoints for trajectory visualization using a Hohmann ellipse profile.
+///
+/// The trajectory always sweeps prograde (counterclockwise) from
+/// `departure_angle` to `arrival_angle`, with radii following the
+/// Hohmann transfer ellipse equation.
+fn compute_waypoints(departure_angle: f64, r1: f64, arrival_angle: f64, r2: f64) -> Vec<DVec2> {
     let steps = 60;
-    let midpoint_r = (r1 + r2) / 2.0;
-    let angle_from = from.y.atan2(from.x);
-    let angle_to = to.y.atan2(to.x);
 
-    let mut angle_diff = angle_to - angle_from;
-    if angle_diff > PI {
-        angle_diff -= 2.0 * PI;
+    // Prograde (counterclockwise) angular sweep, clamped to [π/2, 2π]
+    let mut sweep = (arrival_angle - departure_angle).rem_euclid(2.0 * PI);
+    if sweep < 1e-12 {
+        sweep = 2.0 * PI;
     }
-    if angle_diff < -PI {
-        angle_diff += 2.0 * PI;
+    // Minimum sweep to avoid degenerate paths
+    if sweep < PI / 2.0 {
+        sweep += 2.0 * PI;
     }
+
+    // Hohmann ellipse parameters
+    let a = (r1 + r2) / 2.0;
+    let e = (r2 - r1).abs() / (r1 + r2);
+    let semi_latus = a * e.mul_add(-e, 1.0);
+    let outward = r2 >= r1;
 
     (0..=steps)
         .map(|i| {
             let t = f64::from(i) / f64::from(steps);
-            let angle = angle_diff.mul_add(t, angle_from);
-            let r_base = (r2 - r1).mul_add(t, r1);
-            let bulge = (t * PI).sin() * (midpoint_r - r_base.min(midpoint_r)) * 0.3;
-            let r = r_base + bulge;
+            let angle = sweep.mul_add(t, departure_angle);
+
+            // True anomaly along the Hohmann ellipse
+            let nu = if outward {
+                // Periapsis at departure (ν = 0 → π)
+                t * PI
+            } else {
+                // Apoapsis at departure (ν = π → 2π)
+                (1.0 + t) * PI
+            };
+            let r = if e < 1e-12 {
+                r1 // circular case
+            } else {
+                semi_latus / e.mul_add(nu.cos(), 1.0)
+            };
+
             DVec2::from_angle(angle) * r
         })
         .collect()
@@ -230,18 +257,104 @@ mod tests {
 
     #[test]
     fn test_waypoints_count() {
-        let waypoints = compute_waypoints(DVec2::new(1e11, 0.0), DVec2::new(0.0, 2e11), 1e11, 2e11);
+        let waypoints = compute_waypoints(0.0, 1e11, PI / 2.0, 2e11);
         assert_eq!(waypoints.len(), 61);
     }
 
     #[test]
-    fn test_waypoints_large_negative_angle() {
-        // Test case where angle_diff < -PI (triggers the += 2*PI branch)
-        use std::f64::consts::PI;
-        // from at +0.9π, to at -0.9π → diff = -1.8π < -π
-        let from = DVec2::from_angle(0.9 * PI) * 1e11;
-        let to = DVec2::from_angle(-0.9 * PI) * 1e11;
-        let waypoints = compute_waypoints(from, to, 1e11, 1e11);
+    fn test_waypoints_prograde_outward() {
+        // Departure at 0 rad, arrival at π/2, r1 < r2
+        let waypoints = compute_waypoints(0.0, 1e11, PI / 2.0, 2e11);
+        // Midpoint should be in upper half-plane (counterclockwise sweep)
+        let mid = &waypoints[30];
+        assert!(mid.y > 0.0, "midpoint should be in upper half-plane");
+        // First point at r1
+        let first = &waypoints[0];
+        assert!((first.length() - 1e11).abs() / 1e11 < 0.01);
+        // Last point at r2
+        let last = waypoints.last().unwrap();
+        assert!((last.length() - 2e11).abs() / 2e11 < 0.01);
+    }
+
+    #[test]
+    fn test_waypoints_prograde_inward() {
+        // r1 > r2 — inward transfer, should still sweep counterclockwise
+        let waypoints = compute_waypoints(0.0, 2e11, PI, 1e11);
+        let mid = &waypoints[30];
+        assert!(mid.y > 0.0, "midpoint should be in upper half-plane");
+    }
+
+    #[test]
+    fn test_waypoints_arrival_position() {
+        let arrival_angle = 1.5;
+        let r2 = 2e11;
+        let waypoints = compute_waypoints(0.0, 1e11, arrival_angle, r2);
+        let last = waypoints.last().unwrap();
+        let actual_angle = last.y.atan2(last.x);
+        // Angle should match arrival_angle (mod 2π)
+        let diff = (actual_angle - arrival_angle).rem_euclid(2.0 * PI);
+        let wrapped = diff.min(2.0f64.mul_add(PI, -diff));
+        assert!(wrapped < 0.1, "last waypoint angle should match arrival_angle");
+        assert!((last.length() - r2).abs() / r2 < 0.01);
+    }
+
+    #[test]
+    fn test_waypoints_departure_position() {
+        let departure_angle = 0.5;
+        let r1 = 1.5e11;
+        let waypoints = compute_waypoints(departure_angle, r1, 2.0, 2e11);
+        let first = &waypoints[0];
+        let actual_angle = first.y.atan2(first.x);
+        assert!((actual_angle - departure_angle).abs() < 0.01);
+        assert!((first.length() - r1).abs() / r1 < 0.01);
+    }
+
+    #[test]
+    fn test_waypoints_equal_radii() {
+        // When r1 == r2, all points should be at constant radius (semicircle)
+        let r = 1e11;
+        let waypoints = compute_waypoints(0.0, r, PI, r);
+        for wp in &waypoints {
+            assert!((wp.length() - r).abs() / r < 0.01, "all points should be at radius r");
+        }
+    }
+
+    #[test]
+    fn test_waypoints_small_sweep_wraps() {
+        // When arrival_angle is close to departure_angle, sweep should wrap
+        // to avoid degenerate paths (minimum π/2)
+        let waypoints = compute_waypoints(0.0, 1e11, 0.1, 2e11);
         assert_eq!(waypoints.len(), 61);
+        // Sweep should be > π/2, so midpoint should not be near angle 0
+        let mid = &waypoints[30];
+        let mid_angle = mid.y.atan2(mid.x);
+        assert!(mid_angle.abs() > 0.3, "sweep should have wrapped to avoid degenerate path");
+    }
+
+    #[test]
+    fn test_waypoints_same_angle() {
+        // departure == arrival angle → sweep wraps to full 2π
+        let waypoints = compute_waypoints(1.0, 1e11, 1.0, 2e11);
+        assert_eq!(waypoints.len(), 61);
+        let first = &waypoints[0];
+        let last = waypoints.last().unwrap();
+        // First and last should be at same angle but different radii
+        let angle_first = first.y.atan2(first.x);
+        let angle_last = last.y.atan2(last.x);
+        assert!((angle_first - angle_last).abs() < 0.1);
+    }
+
+    #[test]
+    fn test_waypoints_arrival_angle_wraps() {
+        // Test where arrival_angle is nearly opposite departure_angle,
+        // causing the angle to wrap around
+        let arrival_angle = -2.5; // wraps to large positive sweep from 0
+        let r2 = 2e11;
+        let waypoints = compute_waypoints(0.0, 1e11, arrival_angle, r2);
+        let last = waypoints.last().unwrap();
+        let actual_angle = last.y.atan2(last.x);
+        let diff = (actual_angle - arrival_angle).rem_euclid(2.0 * PI);
+        let wrapped = diff.min(2.0f64.mul_add(PI, -diff));
+        assert!(wrapped < 0.1);
     }
 }

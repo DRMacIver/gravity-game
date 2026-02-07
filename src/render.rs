@@ -443,7 +443,7 @@ fn handle_input(game: &mut Game, input: &InputState) {
         game.paused = !game.paused;
     }
     if input.is_key_pressed(KeyCode::Equal) || input.is_key_pressed(KeyCode::KpAdd) {
-        game.time_warp = (game.time_warp * 2.0).min(100_000.0);
+        game.time_warp = (game.time_warp * 2.0).min(10_000_000.0);
     }
     if input.is_key_pressed(KeyCode::Minus) || input.is_key_pressed(KeyCode::KpSubtract) {
         game.time_warp = (game.time_warp / 2.0).max(1.0);
