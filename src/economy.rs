@@ -63,23 +63,32 @@ impl Resource {
     }
 
     /// Base price in credits per kg.
+    ///
+    /// Prices are compressed to a ~24x spread (5–120 cr/kg) so that no
+    /// single resource dominates late-game profits.  Bulk commodities
+    /// are cheap, processed goods moderate, and high-tech expensive.
     #[allow(clippy::match_same_arms)]
     pub const fn base_price(self) -> f64 {
         match self {
-            Self::Water => 2.0,
-            Self::Hydrogen => 3.0,
-            Self::IronOre => 5.0,
-            Self::RareMetals => 60.0,
-            Self::Silicates => 3.0,
-            Self::Carbon => 8.0,
-            Self::Metals => 15.0,
-            Self::Polymers => 20.0,
-            Self::Electronics => 100.0,
-            Self::Machinery => 50.0,
-            Self::Pharmaceuticals => 250.0,
-            Self::LuxuryGoods => 180.0,
-            Self::Organics => 12.0,
-            Self::Data => 500.0,
+            // Bulk commodities — cheap, high volume
+            Self::Water => 5.0,
+            Self::Hydrogen => 6.0,
+            Self::Silicates => 7.0,
+            // Raw materials
+            Self::Carbon => 12.0,
+            Self::IronOre => 14.0,
+            Self::Organics => 16.0,
+            // Processed goods
+            Self::Polymers => 25.0,
+            Self::Metals => 30.0,
+            // Advanced goods
+            Self::Machinery => 45.0,
+            Self::RareMetals => 55.0,
+            // High-tech
+            Self::Electronics => 70.0,
+            Self::LuxuryGoods => 85.0,
+            Self::Pharmaceuticals => 95.0,
+            Self::Data => 120.0,
         }
     }
 }

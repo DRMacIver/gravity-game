@@ -189,7 +189,7 @@ pub fn generate_events_scaled(
     let distress_chance = if credits > 50_000.0 { 0.25 } else { 0.15 };
     if rng.gen_bool(distress_chance) {
         let dest = pick_different(rng, &inhabited, body_idx);
-        let reward = rng.gen_range(2000.0, 10000.0) * reward_mult;
+        let reward = rng.gen_range(5000.0, 25000.0) * reward_mult;
         let deadline = current_time + rng.gen_range(5e5, 3e6);
         let dest_name = &system.bodies[dest].name;
         let stories = [
@@ -273,36 +273,37 @@ pub fn check_mission_complete(
     mission: &Mission,
     current_body: usize,
     cargo_has: impl Fn(Resource) -> f64,
+    rng: &mut Rng,
 ) -> Option<MissionResult> {
     match &mission.event_type {
         EventType::Passenger { destination, reward }
         | EventType::Distress { destination, reward, .. }
         | EventType::Survey { destination, reward } => {
             if current_body == *destination {
-                Some(MissionResult { reward: *reward, remove_cargo: None })
+                Some(MissionResult { reward: *reward, remove_cargo: None, smuggle_caught: false })
             } else {
                 None
             }
         }
         EventType::Delivery { destination, resource, amount_kg, reward } => {
             if current_body == *destination && cargo_has(*resource) >= *amount_kg {
-                Some(MissionResult { reward: *reward, remove_cargo: Some((*resource, *amount_kg)) })
+                Some(MissionResult {
+                    reward: *reward,
+                    remove_cargo: Some((*resource, *amount_kg)),
+                    smuggle_caught: false,
+                })
             } else {
                 None
             }
         }
         EventType::Smuggle { destination, resource, amount_kg, reward, fine_chance } => {
             if current_body == *destination && cargo_has(*resource) >= *amount_kg {
-                // Smuggling has a chance of a fine
-                let effective_reward = if *fine_chance > 0.0 {
-                    // Deterministic for now: reduce reward by expected fine
-                    *reward * (1.0 - fine_chance * 0.5)
-                } else {
-                    *reward
-                };
+                let caught = *fine_chance > 0.0 && rng.gen_bool(*fine_chance);
+                let effective_reward = if caught { *reward * 0.5 } else { *reward };
                 Some(MissionResult {
                     reward: effective_reward,
                     remove_cargo: Some((*resource, *amount_kg)),
+                    smuggle_caught: caught,
                 })
             } else {
                 None
@@ -316,6 +317,7 @@ pub fn check_mission_complete(
 pub struct MissionResult {
     pub reward: f64,
     pub remove_cargo: Option<(Resource, f64)>,
+    pub smuggle_caught: bool,
 }
 
 #[cfg(test)]
@@ -364,29 +366,32 @@ mod tests {
 
     #[test]
     fn test_passenger_mission_complete() {
+        let mut rng = Rng::new(42);
         let mission = Mission {
             description: "test".to_string(),
             event_type: EventType::Passenger { destination: 5, reward: 1000.0 },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |_| 0.0);
+        let result = check_mission_complete(&mission, 5, |_| 0.0, &mut rng);
         assert!(result.is_some());
         assert!((result.unwrap().reward - 1000.0).abs() < 0.01);
     }
 
     #[test]
     fn test_passenger_mission_wrong_destination() {
+        let mut rng = Rng::new(42);
         let mission = Mission {
             description: "test".to_string(),
             event_type: EventType::Passenger { destination: 5, reward: 1000.0 },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 3, |_| 0.0);
+        let result = check_mission_complete(&mission, 3, |_| 0.0, &mut rng);
         assert!(result.is_none());
     }
 
     #[test]
     fn test_delivery_mission_complete() {
+        let mut rng = Rng::new(42);
         let mission = Mission {
             description: "test".to_string(),
             event_type: EventType::Delivery {
@@ -397,8 +402,12 @@ mod tests {
             },
             accepted_time: 0.0,
         };
-        let result =
-            check_mission_complete(&mission, 5, |r| if r == Resource::Water { 150.0 } else { 0.0 });
+        let result = check_mission_complete(
+            &mission,
+            5,
+            |r| if r == Resource::Water { 150.0 } else { 0.0 },
+            &mut rng,
+        );
         assert!(result.is_some());
         let r = result.unwrap();
         assert!((r.reward - 2000.0).abs() < 0.01);
@@ -407,6 +416,7 @@ mod tests {
 
     #[test]
     fn test_delivery_mission_insufficient_cargo() {
+        let mut rng = Rng::new(42);
         let mission = Mission {
             description: "test".to_string(),
             event_type: EventType::Delivery {
@@ -417,12 +427,13 @@ mod tests {
             },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |_| 50.0);
+        let result = check_mission_complete(&mission, 5, |_| 50.0, &mut rng);
         assert!(result.is_none());
     }
 
     #[test]
     fn test_broadcast_not_completable() {
+        let mut rng = Rng::new(42);
         let mission = Mission {
             description: "test".to_string(),
             event_type: EventType::BroadcastRequest {
@@ -433,12 +444,13 @@ mod tests {
             },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |_| 1000.0);
+        let result = check_mission_complete(&mission, 5, |_| 1000.0, &mut rng);
         assert!(result.is_none());
     }
 
     #[test]
     fn test_rare_find_not_completable() {
+        let mut rng = Rng::new(42);
         let mission = Mission {
             description: "test".to_string(),
             event_type: EventType::RareFind {
@@ -448,7 +460,7 @@ mod tests {
             },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 0, |_| 0.0);
+        let result = check_mission_complete(&mission, 0, |_| 0.0, &mut rng);
         assert!(result.is_none());
     }
 
@@ -488,24 +500,26 @@ mod tests {
 
     #[test]
     fn test_distress_mission_complete() {
+        let mut rng = Rng::new(42);
         let mission = Mission {
             description: "test distress".to_string(),
             event_type: EventType::Distress { destination: 5, reward: 5000.0, deadline: 1e7 },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |_| 0.0);
+        let result = check_mission_complete(&mission, 5, |_| 0.0, &mut rng);
         assert!(result.is_some());
         assert!((result.unwrap().reward - 5000.0).abs() < 0.01);
     }
 
     #[test]
     fn test_distress_mission_wrong_destination() {
+        let mut rng = Rng::new(42);
         let mission = Mission {
             description: "test distress".to_string(),
             event_type: EventType::Distress { destination: 5, reward: 5000.0, deadline: 1e7 },
             accepted_time: 0.0,
         };
-        assert!(check_mission_complete(&mission, 3, |_| 0.0).is_none());
+        assert!(check_mission_complete(&mission, 3, |_| 0.0, &mut rng).is_none());
     }
 
     #[test]
@@ -530,7 +544,9 @@ mod tests {
     }
 
     #[test]
-    fn test_smuggle_mission_complete() {
+    fn test_smuggle_mission_caught() {
+        // Use fine_chance=1.0 to guarantee being caught
+        let mut rng = Rng::new(42);
         let mission = Mission {
             description: "test smuggle".to_string(),
             event_type: EventType::Smuggle {
@@ -538,20 +554,44 @@ mod tests {
                 resource: Resource::Electronics,
                 amount_kg: 50.0,
                 reward: 10000.0,
-                fine_chance: 0.2,
+                fine_chance: 1.0,
             },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |_| 60.0);
+        let result = check_mission_complete(&mission, 5, |_| 60.0, &mut rng);
         assert!(result.is_some());
         let r = result.unwrap();
-        assert!(r.reward > 0.0);
-        assert!(r.reward < 10000.0); // Reduced by fine chance
+        assert!(r.smuggle_caught);
+        assert!((r.reward - 5000.0).abs() < 0.01); // 50% fine
+        assert!(r.remove_cargo.is_some());
+    }
+
+    #[test]
+    fn test_smuggle_mission_not_caught() {
+        // Use fine_chance=0.0 to guarantee not being caught (but test via zero chance)
+        let mut rng = Rng::new(42);
+        let mission = Mission {
+            description: "test smuggle".to_string(),
+            event_type: EventType::Smuggle {
+                destination: 5,
+                resource: Resource::Electronics,
+                amount_kg: 50.0,
+                reward: 10000.0,
+                fine_chance: 0.0,
+            },
+            accepted_time: 0.0,
+        };
+        let result = check_mission_complete(&mission, 5, |_| 60.0, &mut rng);
+        assert!(result.is_some());
+        let r = result.unwrap();
+        assert!(!r.smuggle_caught);
+        assert!((r.reward - 10000.0).abs() < 0.01); // Full reward
         assert!(r.remove_cargo.is_some());
     }
 
     #[test]
     fn test_smuggle_insufficient_cargo() {
+        let mut rng = Rng::new(42);
         let mission = Mission {
             description: "test smuggle".to_string(),
             event_type: EventType::Smuggle {
@@ -563,29 +603,31 @@ mod tests {
             },
             accepted_time: 0.0,
         };
-        assert!(check_mission_complete(&mission, 5, |_| 10.0).is_none());
+        assert!(check_mission_complete(&mission, 5, |_| 10.0, &mut rng).is_none());
     }
 
     #[test]
     fn test_survey_mission_complete() {
+        let mut rng = Rng::new(42);
         let mission = Mission {
             description: "test survey".to_string(),
             event_type: EventType::Survey { destination: 5, reward: 3000.0 },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |_| 0.0);
+        let result = check_mission_complete(&mission, 5, |_| 0.0, &mut rng);
         assert!(result.is_some());
         assert!((result.unwrap().reward - 3000.0).abs() < 0.01);
     }
 
     #[test]
     fn test_survey_wrong_destination() {
+        let mut rng = Rng::new(42);
         let mission = Mission {
             description: "test survey".to_string(),
             event_type: EventType::Survey { destination: 5, reward: 3000.0 },
             accepted_time: 0.0,
         };
-        assert!(check_mission_complete(&mission, 3, |_| 0.0).is_none());
+        assert!(check_mission_complete(&mission, 3, |_| 0.0, &mut rng).is_none());
     }
 
     #[test]
@@ -655,6 +697,7 @@ mod tests {
 
     #[test]
     fn test_smuggle_zero_fine_chance() {
+        let mut rng = Rng::new(42);
         let mission = Mission {
             description: "test smuggle no fine".to_string(),
             event_type: EventType::Smuggle {
@@ -666,7 +709,7 @@ mod tests {
             },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |_| 60.0);
+        let result = check_mission_complete(&mission, 5, |_| 60.0, &mut rng);
         assert!(result.is_some());
         assert!((result.unwrap().reward - 10000.0).abs() < 0.01);
     }

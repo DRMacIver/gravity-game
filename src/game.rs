@@ -376,9 +376,12 @@ impl Game {
     fn check_missions(&mut self, current_body: usize) {
         let mut completed = Vec::new();
         for (i, mission) in self.active_missions.iter().enumerate() {
-            if let Some(result) =
-                check_mission_complete(mission, current_body, |r| self.ship.cargo_amount(r))
-            {
+            if let Some(result) = check_mission_complete(
+                mission,
+                current_body,
+                |r| self.ship.cargo_amount(r),
+                &mut self.rng,
+            ) {
                 completed.push((i, result));
             }
         }
@@ -389,11 +392,19 @@ impl Game {
             if let Some((resource, amount)) = result.remove_cargo {
                 self.ship.remove_cargo(resource, amount);
             }
-            self.notify(
-                format!("Mission complete! +{:.0} cr", result.reward),
-                NotificationLevel::Success,
-                5.0,
-            );
+            if result.smuggle_caught {
+                self.notify(
+                    format!("Caught smuggling! Fine applied. +{:.0} cr", result.reward),
+                    NotificationLevel::Warning,
+                    5.0,
+                );
+            } else {
+                self.notify(
+                    format!("Mission complete! +{:.0} cr", result.reward),
+                    NotificationLevel::Success,
+                    5.0,
+                );
+            }
         }
         for &(i, _) in completed.iter().rev() {
             self.active_missions.remove(i);
@@ -406,12 +417,12 @@ impl Game {
         let credits = self.stats.credits_earned as u32;
         let missions = self.stats.missions_completed;
         let fully_upgraded = u32::from(
-            self.ship.engine_level >= 5
-                && self.ship.fuel_tank_level >= 5
-                && self.ship.cargo_level >= 5
-                && self.ship.nav_level >= 5,
+            self.ship.engine_level >= UpgradeType::Engine.max_level()
+                && self.ship.fuel_tank_level >= UpgradeType::FuelTank.max_level()
+                && self.ship.cargo_level >= UpgradeType::CargoHold.max_level()
+                && self.ship.nav_level >= UpgradeType::Navigation.max_level(),
         );
-        [(visited, 50), (credits.min(1_000_000), 1_000_000), (missions, 20), (fully_upgraded, 1)]
+        [(visited, 50), (credits.min(2_000_000), 2_000_000), (missions, 20), (fully_upgraded, 1)]
     }
 
     /// Whether the player has met all win conditions.
@@ -833,15 +844,26 @@ impl Game {
     }
 
     pub fn format_time(seconds: f64) -> String {
-        let days = seconds / 86400.0;
-        if days < 1.0 {
-            let hours = seconds / 3600.0;
-            format!("{hours:.1}h")
-        } else if days < 365.0 {
-            format!("{days:.1}d")
+        let total_hours = (seconds / 3600.0).round() as u64;
+        if total_hours < 24 {
+            format!("{total_hours}h")
+        } else if total_hours < 24 * 365 {
+            let d = total_hours / 24;
+            let h = total_hours % 24;
+            if h == 0 {
+                format!("{d}d")
+            } else {
+                format!("{d}d {h}h")
+            }
         } else {
-            let years = days / 365.25;
-            format!("{years:.2}y")
+            let total_days = total_hours / 24;
+            let y = total_days / 365;
+            let d = total_days % 365;
+            if d == 0 {
+                format!("{y}y")
+            } else {
+                format!("{y}y {d}d")
+            }
         }
     }
 
@@ -895,9 +917,11 @@ mod tests {
 
     #[test]
     fn test_format_time() {
-        assert!(Game::format_time(3600.0).contains('h'));
-        assert!(Game::format_time(86400.0 * 30.0).contains('d'));
-        assert!(Game::format_time(86400.0 * 400.0).contains('y'));
+        assert_eq!(Game::format_time(3600.0), "1h");
+        assert_eq!(Game::format_time(3600.0 * 36.0), "1d 12h");
+        assert_eq!(Game::format_time(86400.0 * 30.0), "30d");
+        assert_eq!(Game::format_time(86400.0 * 400.0), "1y 35d");
+        assert_eq!(Game::format_time(86400.0 * 365.0), "1y");
     }
 
     #[test]
@@ -1150,6 +1174,35 @@ mod tests {
         assert!(game.active_missions.is_empty());
         // Should have consumed 100 kg of water
         assert!(game.ship.cargo_amount(Resource::Water) < 150.0);
+    }
+
+    #[test]
+    fn test_check_missions_smuggle_caught() {
+        let mut game = Game::new_tutorial();
+        let dest = setup_for_transfer(&mut game);
+
+        game.ship.add_cargo(Resource::Electronics, 200.0);
+        game.active_missions.push(Mission {
+            description: "Smuggle electronics".to_string(),
+            event_type: EventType::Smuggle {
+                destination: dest,
+                resource: Resource::Electronics,
+                amount_kg: 50.0,
+                reward: 10000.0,
+                fine_chance: 1.0,
+            },
+            accepted_time: 0.0,
+        });
+
+        game.select_destination(dest);
+        game.launch_transfer();
+
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let travel = transfer.travel_time;
+            game.update(travel / game.time_warp + 1.0);
+        }
+        assert!(game.active_missions.is_empty());
+        assert!(game.notifications.iter().any(|n| n.message.contains("Caught smuggling")));
     }
 
     #[test]

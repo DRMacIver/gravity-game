@@ -1268,7 +1268,7 @@ fn draw_stats_panel(game: &Game, px: f32, mut y: f32) {
 
     let goals = game.goals_progress();
     let labels =
-        ["Visit 50 stations", "Earn 1,000,000 cr", "Complete 20 missions", "Fully upgrade ship"];
+        ["Visit 50 stations", "Earn 2,000,000 cr", "Complete 20 missions", "Fully upgrade ship"];
     for (i, &(current, target)) in goals.iter().enumerate() {
         let done = current >= target;
         let color = if done { BRIGHT } else { DIM_TEXT };
@@ -1337,8 +1337,9 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
             if *affordable { DIM_TEXT } else { DANGER },
         );
         let fuel_color = if *affordable { BRIGHT } else { DANGER };
+        let fuel_cost_cr = fuel_req * 0.5;
         draw_text(
-            &format!("  Fuel: {fuel_req:.0} / {:.0} kg", game.ship.fuel),
+            &format!("  Fuel: {fuel_req:.0} / {:.0} kg ({fuel_cost_cr:.0} cr)", game.ship.fuel),
             px + 8.0,
             y + 52.0,
             16.0,
