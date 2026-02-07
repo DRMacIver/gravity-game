@@ -12,6 +12,7 @@ Cargo.lock
 # Build/test artifacts
 lcov.info
 screenshot.png
+transfer_plot.png
 gravity_save.db
 tests/snapshots/actual/
 .claude-reliability/
