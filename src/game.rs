@@ -96,6 +96,7 @@ pub struct Game {
     pub planned_route: Option<Route>,
     pub fastest_route: Option<Route>,
     pub cheapest_route: Option<Route>,
+    pub prev_mouse_pos: Option<(f32, f32)>,
 }
 
 impl Game {
@@ -131,6 +132,7 @@ impl Game {
             planned_route: None,
             fastest_route: None,
             cheapest_route: None,
+            prev_mouse_pos: None,
         }
     }
 
@@ -177,6 +179,7 @@ impl Game {
             planned_route: None,
             fastest_route: None,
             cheapest_route: None,
+            prev_mouse_pos: None,
         }
     }
 

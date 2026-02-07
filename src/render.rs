@@ -120,6 +120,12 @@ pub async fn run_app() {
                     handle_suggestions_input(game);
 
                     game.update(f64::from(get_frame_time()));
+
+                    // Camera follows ship during transit
+                    if matches!(game.state, GameState::InTransit { .. }) {
+                        game.camera.center = game.ship_position();
+                    }
+
                     clear_background(BG);
                     draw_system_map(game);
                     draw_suggestions_trajectories(game);
@@ -233,6 +239,12 @@ fn run_game_frame(game: &mut Game) -> FrameResult {
     }
 
     game.update(f64::from(get_frame_time()));
+
+    // Camera follows ship during transit
+    if matches!(game.state, GameState::InTransit { .. }) {
+        game.camera.center = game.ship_position();
+    }
+
     clear_background(BG);
     draw_system_map(game);
     draw_suggestions_trajectories(game);
@@ -445,6 +457,10 @@ fn draw_suggestions_trajectories(game: &Game) {
 fn handle_input(game: &mut Game) {
     let sw = screen_width();
     let sh = screen_height();
+    let (mx, my) = mouse_position();
+
+    // Compute pixel delta from previous frame
+    let pixel_delta = game.prev_mouse_pos.map_or((0.0, 0.0), |(px, py)| (mx - px, my - py));
 
     // Zoom with scroll wheel
     let scroll = mouse_wheel().1;
@@ -457,9 +473,8 @@ fn handle_input(game: &mut Game) {
 
     // Pan with right mouse button or WASD
     if is_mouse_button_down(MouseButton::Right) {
-        let delta = mouse_delta_position();
-        game.camera.center.x -= f64::from(delta.x) * game.camera.zoom;
-        game.camera.center.y += f64::from(delta.y) * game.camera.zoom;
+        game.camera.center.x -= f64::from(pixel_delta.0) * game.camera.zoom;
+        game.camera.center.y += f64::from(pixel_delta.1) * game.camera.zoom;
     }
 
     let pan_speed = game.camera.zoom * 400.0;
@@ -514,7 +529,6 @@ fn handle_input(game: &mut Game) {
     }
 
     // Left mouse button drag-to-pan / click
-    let (mx, my) = mouse_position();
     if is_mouse_button_pressed(MouseButton::Left) {
         game.drag.start = Some((mx, my));
         game.drag.dragging = false;
@@ -525,9 +539,8 @@ fn handle_input(game: &mut Game) {
                 game.drag.dragging = true;
             }
             if game.drag.dragging {
-                let delta = mouse_delta_position();
-                game.camera.center.x -= f64::from(delta.x) * game.camera.zoom;
-                game.camera.center.y += f64::from(delta.y) * game.camera.zoom;
+                game.camera.center.x -= f64::from(pixel_delta.0) * game.camera.zoom;
+                game.camera.center.y += f64::from(pixel_delta.1) * game.camera.zoom;
             }
         }
     }
@@ -557,6 +570,9 @@ fn handle_input(game: &mut Game) {
     if is_key_pressed(KeyCode::Key4) {
         game.trade_amount = 500.0;
     }
+
+    // Store current mouse position for next frame's delta
+    game.prev_mouse_pos = Some((mx, my));
 }
 
 fn handle_body_click(game: &mut Game, mx: f32, my: f32, sw: f32, sh: f32) {
@@ -797,17 +813,21 @@ fn draw_ship(game: &Game) {
     let sh = screen_height();
     let pos = game.ship_position();
     let (sx, sy) = game.camera.world_to_screen(pos, sw, sh);
+    let in_transit = matches!(game.state, GameState::InTransit { .. });
 
-    // Draw ship as a small diamond
-    let s = 6.0;
-    draw_line(sx, sy - s, sx + s, sy, 1.5, SHIP_COLOR);
-    draw_line(sx + s, sy, sx, sy + s, 1.5, SHIP_COLOR);
-    draw_line(sx, sy + s, sx - s, sy, 1.5, SHIP_COLOR);
-    draw_line(sx - s, sy, sx, sy - s, 1.5, SHIP_COLOR);
+    let s = if in_transit { 10.0 } else { 6.0 };
+    let thickness = if in_transit { 2.0 } else { 1.5 };
+    draw_line(sx, sy - s, sx + s, sy, thickness, SHIP_COLOR);
+    draw_line(sx + s, sy, sx, sy + s, thickness, SHIP_COLOR);
+    draw_line(sx, sy + s, sx - s, sy, thickness, SHIP_COLOR);
+    draw_line(sx - s, sy, sx, sy - s, thickness, SHIP_COLOR);
 
-    if matches!(game.state, GameState::InTransit { .. }) {
-        // Engine glow
-        draw_circle(sx, sy, 3.0, Color::new(0.0, 0.8, 1.0, 0.4));
+    if in_transit {
+        // Pulsing engine glow
+        let pulse = (game.time * 4.0).sin().mul_add(0.15, 0.45) as f32;
+        draw_circle(sx, sy, 5.0, Color::new(0.0, 0.8, 1.0, pulse));
+        draw_circle(sx, sy, 12.0, Color::new(0.0, 0.8, 1.0, pulse * 0.3));
+        draw_text("IN TRANSIT", sx + s + 6.0, sy - s, 16.0, SHIP_COLOR);
     }
 }
 

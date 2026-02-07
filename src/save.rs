@@ -529,6 +529,7 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         planned_route: None,
         fastest_route: None,
         cheapest_route: None,
+        prev_mouse_pos: None,
     })
 }
 
