@@ -12,6 +12,7 @@ Cargo.lock
 # Build/test artifacts
 lcov.info
 screenshot.png
+gravity_save.db
 .claude-reliability/
 
 # claude-reliability managed
