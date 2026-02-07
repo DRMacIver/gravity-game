@@ -511,9 +511,13 @@ impl Game {
 
     pub fn ship_position(&self) -> DVec2 {
         match &self.state {
-            GameState::InTransit { ref transfer, elapsed, .. } => {
+            GameState::InTransit { to, ref transfer, elapsed, .. } => {
                 let fraction = elapsed / transfer.travel_time;
-                interpolate_position(&transfer.waypoints, fraction)
+                let waypoint_pos = interpolate_position(&transfer.waypoints, fraction);
+                // Blend toward destination body's actual current position so the
+                // ship smoothly converges instead of snapping on arrival.
+                let dest_pos = self.system.body_position(*to, self.time);
+                waypoint_pos + (dest_pos - waypoint_pos) * fraction.clamp(0.0, 1.0)
             }
             _ => {
                 self.docked_at.map_or(DVec2::ZERO, |idx| self.system.body_position(idx, self.time))

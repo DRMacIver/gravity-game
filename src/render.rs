@@ -678,8 +678,15 @@ fn draw_system_map(game: &Game) {
                 draw_trajectory(&options[*selected].waypoints, game, TRAJECTORY);
             }
         }
-        GameState::InTransit { ref transfer, .. } => {
-            draw_trajectory(&transfer.waypoints, game, TRAJECTORY);
+        GameState::InTransit { to, ref transfer, .. } => {
+            // Replace last waypoint with destination's current position so the
+            // trajectory visually tracks the moving body.
+            let dest_pos = game.system.body_position(*to, game.time);
+            let mut wps = transfer.waypoints.clone();
+            if let Some(last) = wps.last_mut() {
+                *last = dest_pos;
+            }
+            draw_trajectory(&wps, game, TRAJECTORY);
         }
         GameState::Docked => {}
     }
