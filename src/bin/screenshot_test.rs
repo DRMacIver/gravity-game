@@ -120,6 +120,16 @@ async fn phase_main_menu(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)
     let choice = draw_main_menu(true, &click_input);
     assert!(matches!(choice, MenuChoice::Continue));
     next_frame().await;
+
+    // Click on QUIT button (4th button)
+    let quit_y = 3.0f32.mul_add(44.0 + 12.0, btn_y);
+    let click_input = InputState::empty(0.016)
+        .with_mouse_pos(btn_x + 130.0, quit_y + 22.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let choice = draw_main_menu(true, &click_input);
+    assert!(matches!(choice, MenuChoice::Quit));
+    next_frame().await;
 }
 
 // === Phase B: Tutorial flow ===

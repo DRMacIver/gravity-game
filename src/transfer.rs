@@ -150,6 +150,22 @@ fn compute_waypoints(departure_angle: f64, r1: f64, arrival_angle: f64, r2: f64)
         .collect()
 }
 
+/// Adjust waypoints so the trajectory smoothly ends at `dest_pos`.
+///
+/// Each waypoint is shifted proportionally: the first stays put, the last
+/// moves to `dest_pos`, and intermediate points blend linearly.  This
+/// preserves the overall elliptical shape while tracking a moving body.
+pub fn adjust_waypoints(waypoints: &[DVec2], dest_pos: DVec2) -> Vec<DVec2> {
+    let n = waypoints.len();
+    if n <= 1 {
+        return if n == 0 { vec![] } else { vec![dest_pos] };
+    }
+    let last = waypoints[n - 1];
+    let offset = dest_pos - last;
+    let denom = (n - 1) as f64;
+    waypoints.iter().enumerate().map(|(i, &wp)| wp + offset * (i as f64 / denom)).collect()
+}
+
 /// Interpolate ship position along a transfer at a given fraction (0.0 to 1.0).
 pub fn interpolate_position(waypoints: &[DVec2], fraction: f64) -> DVec2 {
     if waypoints.is_empty() {
@@ -354,5 +370,38 @@ mod tests {
         let diff = (actual_angle - arrival_angle).rem_euclid(2.0 * PI);
         let wrapped = diff.min(2.0f64.mul_add(PI, -diff));
         assert!(wrapped < 0.1);
+    }
+
+    #[test]
+    fn test_adjust_waypoints_empty() {
+        assert!(adjust_waypoints(&[], DVec2::new(1.0, 2.0)).is_empty());
+    }
+
+    #[test]
+    fn test_adjust_waypoints_single() {
+        let wps = vec![DVec2::new(1.0, 0.0)];
+        let adjusted = adjust_waypoints(&wps, DVec2::new(3.0, 0.0));
+        assert_eq!(adjusted.len(), 1);
+        assert!((adjusted[0].x - 3.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_adjust_waypoints_preserves_first() {
+        let wps = vec![DVec2::new(0.0, 0.0), DVec2::new(1.0, 0.0), DVec2::new(2.0, 0.0)];
+        let adjusted = adjust_waypoints(&wps, DVec2::new(4.0, 0.0));
+        // First stays put
+        assert!((adjusted[0].x - 0.0).abs() < 0.01);
+        // Last moves to dest
+        assert!((adjusted[2].x - 4.0).abs() < 0.01);
+        // Middle gets half the offset
+        assert!((adjusted[1].x - 2.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_adjust_waypoints_no_change_when_dest_matches() {
+        let wps = vec![DVec2::new(0.0, 0.0), DVec2::new(1.0, 0.0)];
+        let adjusted = adjust_waypoints(&wps, DVec2::new(1.0, 0.0));
+        assert!((adjusted[0] - wps[0]).length() < 0.01);
+        assert!((adjusted[1] - wps[1]).length() < 0.01);
     }
 }

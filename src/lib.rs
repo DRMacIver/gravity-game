@@ -83,6 +83,9 @@ pub async fn run() {
                         let tut = TutorialState::new(game.camera.center);
                         screen = AppScreen::Tutorial(game, tut);
                     }
+                    MenuChoice::Quit => {
+                        std::process::exit(0);
+                    }
                     MenuChoice::None => {}
                 }
                 next_frame().await;

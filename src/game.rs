@@ -7,7 +7,7 @@ use crate::orbit::AU;
 use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
 use crate::ship::{Ship, UpgradeType};
-use crate::transfer::{compute_transfers, interpolate_position, TransferOption};
+use crate::transfer::{adjust_waypoints, compute_transfers, interpolate_position, TransferOption};
 use crate::world::SolarSystem;
 
 #[allow(missing_docs)]
@@ -239,6 +239,7 @@ impl Game {
                 let dest = to;
                 self.docked_at = Some(dest);
                 self.state = GameState::Docked;
+                self.paused = true;
                 self.time_warp = self.default_time_warp();
                 let name = self.system.bodies[dest].name.clone();
                 self.notifications.push((format!("Arrived at {name}"), 5.0));
@@ -410,6 +411,7 @@ impl Game {
                 self.state =
                     GameState::InTransit { from, to, transfer: option.clone(), elapsed: 0.0 };
                 self.docked_at = None;
+                self.paused = false;
                 let min_warp = travel_time / 60.0;
                 self.time_warp = self.time_warp.max(min_warp);
                 self.ui_panel = None;
@@ -513,11 +515,9 @@ impl Game {
         match &self.state {
             GameState::InTransit { to, ref transfer, elapsed, .. } => {
                 let fraction = elapsed / transfer.travel_time;
-                let waypoint_pos = interpolate_position(&transfer.waypoints, fraction);
-                // Blend toward destination body's actual current position so the
-                // ship smoothly converges instead of snapping on arrival.
                 let dest_pos = self.system.body_position(*to, self.time);
-                waypoint_pos + (dest_pos - waypoint_pos) * fraction.clamp(0.0, 1.0)
+                let adjusted = adjust_waypoints(&transfer.waypoints, dest_pos);
+                interpolate_position(&adjusted, fraction)
             }
             _ => {
                 self.docked_at.map_or(DVec2::ZERO, |idx| self.system.body_position(idx, self.time))
@@ -1301,6 +1301,33 @@ mod tests {
         let mut game = Game::new(42);
         game.docked_at = None;
         assert!((game.default_time_warp() - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_launch_unpauses() {
+        let mut game = Game::new(42);
+        let dest = setup_for_transfer(&mut game);
+        game.paused = true;
+        game.select_destination(dest);
+        game.launch_transfer();
+        assert!(!game.paused);
+    }
+
+    #[test]
+    fn test_arrival_pauses() {
+        let mut game = Game::new(42);
+        let dest = setup_for_transfer(&mut game);
+        game.select_destination(dest);
+        game.launch_transfer();
+        assert!(!game.paused);
+        // Complete the transit
+        game.time_warp = 10_000_000.0;
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let travel = transfer.travel_time;
+            game.update(travel / game.time_warp + 1.0);
+        }
+        assert!(matches!(game.state, GameState::Docked));
+        assert!(game.paused);
     }
 
     #[test]

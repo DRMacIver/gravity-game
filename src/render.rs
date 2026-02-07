@@ -34,6 +34,8 @@ pub enum MenuChoice {
     Continue,
     /// Start tutorial.
     Tutorial,
+    /// Quit the game.
+    Quit,
     /// No selection this frame.
     None,
 }
@@ -78,6 +80,11 @@ pub fn draw_main_menu(has_save: bool, input: &InputState) -> MenuChoice {
 
     if menu_button(btn_x, btn_y, MENU_BTN_W, MENU_BTN_H, "TUTORIAL", true, input) {
         choice = MenuChoice::Tutorial;
+    }
+    btn_y += MENU_BTN_H + 12.0;
+
+    if menu_button(btn_x, btn_y, MENU_BTN_W, MENU_BTN_H, "QUIT", true, input) {
+        choice = MenuChoice::Quit;
     }
 
     choice
@@ -679,13 +686,9 @@ fn draw_system_map(game: &Game) {
             }
         }
         GameState::InTransit { to, ref transfer, .. } => {
-            // Replace last waypoint with destination's current position so the
-            // trajectory visually tracks the moving body.
+            // Smoothly adjust the entire trajectory to track the moving body.
             let dest_pos = game.system.body_position(*to, game.time);
-            let mut wps = transfer.waypoints.clone();
-            if let Some(last) = wps.last_mut() {
-                *last = dest_pos;
-            }
+            let wps = crate::transfer::adjust_waypoints(&transfer.waypoints, dest_pos);
             draw_trajectory(&wps, game, TRAJECTORY);
         }
         GameState::Docked => {}
