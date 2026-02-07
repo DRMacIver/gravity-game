@@ -1,4 +1,5 @@
 use glam::DVec2;
+use log::debug;
 
 use crate::economy::Resource;
 use crate::events::{check_mission_complete, generate_events, Event, EventType, Mission};
@@ -7,6 +8,18 @@ use crate::rng::Rng;
 use crate::ship::{Ship, UpgradeType};
 use crate::transfer::{compute_transfers, interpolate_position, TransferOption};
 use crate::world::SolarSystem;
+
+/// Tracks mouse drag state to disambiguate clicks from drags.
+pub struct DragState {
+    pub start: Option<(f32, f32)>,
+    pub dragging: bool,
+}
+
+impl DragState {
+    pub const fn new() -> Self {
+        Self { start: None, dragging: false }
+    }
+}
 
 pub struct Camera {
     pub center: DVec2,
@@ -45,6 +58,12 @@ pub enum UiPanel {
     Missions,
 }
 
+/// A suggested transfer destination with its best option.
+pub struct SuggestedTransfer {
+    pub body_idx: usize,
+    pub option: TransferOption,
+}
+
 pub enum GameState {
     Docked,
     TransferSelect { to: usize, options: Vec<TransferOption>, selected: usize },
@@ -68,10 +87,14 @@ pub struct Game {
     pub rng: Rng,
     pub ui_panel: Option<UiPanel>,
     pub trade_amount: f64,
+    pub drag: DragState,
+    pub suggested_transfers: Vec<SuggestedTransfer>,
+    pub show_suggestions: bool,
 }
 
 impl Game {
     pub fn new(seed: u64) -> Self {
+        debug!("Creating new game with seed {seed}");
         let system = SolarSystem::generate(seed);
         let start = system.first_inhabited().unwrap_or(1);
         let mut rng = Rng::new(seed.wrapping_add(1000));
@@ -94,6 +117,50 @@ impl Game {
             rng,
             ui_panel: Some(UiPanel::Market),
             trade_amount: 10.0,
+            drag: DragState::new(),
+            suggested_transfers: Vec::new(),
+            show_suggestions: false,
+        }
+    }
+
+    pub fn new_tutorial() -> Self {
+        debug!("Creating tutorial game");
+        let system = SolarSystem::generate_tutorial();
+        let start = system.first_inhabited().unwrap_or(1);
+        let mut rng = Rng::new(100);
+        let events = generate_events(&system, start, 0.0, &mut rng);
+
+        let mut ship = Ship::new_starter();
+        ship.fuel = ship.fuel_capacity; // Start with full fuel
+        ship.exhaust_velocity = 100_000.0; // Doubled from starter 50k
+        ship.nav_level = 3; // Show all transfer options
+        ship.credits = 15_000.0;
+
+        // Tighter zoom for the small tutorial system
+        let mut camera = Camera::new();
+        camera.zoom = AU * 4.0 / 600.0;
+        camera.target_zoom = AU * 4.0 / 600.0;
+
+        Self {
+            seed: 0,
+            system,
+            ship,
+            state: GameState::Docked,
+            camera,
+            time: 0.0,
+            time_warp: 1.0,
+            paused: false,
+            docked_at: Some(start),
+            selected_body: None,
+            active_missions: Vec::new(),
+            available_events: events,
+            notifications: Vec::new(),
+            rng,
+            ui_panel: Some(UiPanel::Market),
+            trade_amount: 10.0,
+            drag: DragState::new(),
+            suggested_transfers: Vec::new(),
+            show_suggestions: false,
         }
     }
 
@@ -116,6 +183,7 @@ impl Game {
         if let GameState::InTransit { from: _, to, ref transfer, ref mut elapsed } = self.state {
             *elapsed += game_dt;
             if *elapsed >= transfer.travel_time {
+                debug!("Arrived at body {to}");
                 // Arrived
                 let dest = to;
                 self.docked_at = Some(dest);
@@ -165,8 +233,12 @@ impl Game {
                 && self.system.bodies[body_idx].inhabited
                 && matches!(self.state, GameState::Docked)
             {
+                let name = &self.system.bodies[body_idx].name;
+                debug!("Selecting destination: {name} (body {body_idx})");
                 let options =
                     compute_transfers(&self.system, &self.ship, docked, body_idx, self.time);
+                let affordable = options.iter().filter(|o| o.affordable).count();
+                debug!("Transfer options: {} total, {affordable} affordable", options.len());
                 self.state = GameState::TransferSelect { to: body_idx, options, selected: 0 };
             }
         }
@@ -183,12 +255,13 @@ impl Game {
             let option = &options[selected];
             if option.affordable && self.ship.burn_fuel(option.delta_v) {
                 let from = self.docked_at.unwrap_or(0);
+                let dest_name = self.system.bodies[to].name.clone();
+                debug!("Launching transfer to {dest_name}");
                 self.state =
                     GameState::InTransit { from, to, transfer: option.clone(), elapsed: 0.0 };
                 self.docked_at = None;
                 self.time_warp = 100.0;
                 self.ui_panel = None;
-                let dest_name = self.system.bodies[to].name.clone();
                 self.notifications.push((format!("Departing for {dest_name}"), 3.0));
             }
         }
@@ -294,6 +367,52 @@ impl Game {
                 self.docked_at.map_or(DVec2::ZERO, |idx| self.system.body_position(idx, self.time))
             }
         }
+    }
+
+    /// Compute suggested transfer destinations from current location.
+    pub fn compute_suggestions(&mut self) {
+        self.suggested_transfers.clear();
+        self.show_suggestions = true;
+
+        let Some(docked) = self.docked_at else {
+            return;
+        };
+        if !matches!(self.state, GameState::Docked) {
+            return;
+        }
+
+        let inhabited = self.system.inhabited_indices();
+        let mut by_fuel: Vec<SuggestedTransfer> = Vec::new();
+
+        for &idx in &inhabited {
+            if idx == docked {
+                continue;
+            }
+            let options = compute_transfers(&self.system, &self.ship, docked, idx, self.time);
+            // Pick the cheapest affordable option
+            if let Some(best) = options.into_iter().filter(|o| o.affordable).min_by(|a, b| {
+                a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(std::cmp::Ordering::Equal)
+            }) {
+                by_fuel.push(SuggestedTransfer { body_idx: idx, option: best });
+            }
+        }
+
+        if by_fuel.is_empty() {
+            self.notifications.push(("No affordable transfers — try refueling".to_string(), 5.0));
+            return;
+        }
+
+        // Sort by fuel required ascending, take top 5 cheapest
+        by_fuel.sort_by(|a, b| {
+            a.option
+                .fuel_required
+                .partial_cmp(&b.option.fuel_required)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        by_fuel.truncate(10);
+
+        self.suggested_transfers = by_fuel;
+        debug!("Computed {} suggestions", self.suggested_transfers.len());
     }
 
     pub fn format_time(seconds: f64) -> String {
@@ -642,5 +761,99 @@ mod tests {
         // t is now -0.1, removed on next retain pass
         game.update(0.01);
         assert!(game.notifications.is_empty());
+    }
+
+    #[test]
+    fn test_drag_state_new() {
+        let ds = DragState::new();
+        assert!(ds.start.is_none());
+        assert!(!ds.dragging);
+    }
+
+    #[test]
+    fn test_game_has_drag_and_suggestions() {
+        let game = Game::new(42);
+        assert!(game.drag.start.is_none());
+        assert!(!game.drag.dragging);
+        assert!(game.suggested_transfers.is_empty());
+        assert!(!game.show_suggestions);
+    }
+
+    #[test]
+    fn test_new_tutorial() {
+        let game = Game::new_tutorial();
+        assert!(game.docked_at.is_some());
+        assert!(matches!(game.state, GameState::Docked));
+        assert_eq!(game.system.bodies.len(), 4);
+        assert!((game.ship.fuel - game.ship.fuel_capacity).abs() < 0.01);
+        assert!((game.ship.exhaust_velocity - 100_000.0).abs() < 0.01);
+        assert_eq!(game.ship.nav_level, 3);
+        assert!((game.ship.credits - 15_000.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_tutorial_has_affordable_transfer() {
+        let game = Game::new_tutorial();
+        let docked = game.docked_at.unwrap();
+        let inhabited = game.system.inhabited_indices();
+        let dest = inhabited.iter().find(|&&i| i != docked).unwrap();
+        let options = compute_transfers(&game.system, &game.ship, docked, *dest, game.time);
+        assert!(options.iter().any(|o| o.affordable));
+    }
+
+    #[test]
+    fn test_compute_suggestions_tutorial() {
+        let mut game = Game::new_tutorial();
+        game.compute_suggestions();
+        assert!(game.show_suggestions);
+        assert!(!game.suggested_transfers.is_empty());
+    }
+
+    #[test]
+    fn test_compute_suggestions_normal_system() {
+        let mut game = Game::new(42);
+        game.ship.exhaust_velocity = 500_000.0;
+        game.ship.fuel_capacity = 100_000.0;
+        game.ship.fuel = 100_000.0;
+        game.compute_suggestions();
+        assert!(game.show_suggestions);
+        assert!(!game.suggested_transfers.is_empty());
+    }
+
+    #[test]
+    fn test_compute_suggestions_empty_when_no_fuel() {
+        let mut game = Game::new_tutorial();
+        game.ship.fuel = 0.0;
+        game.compute_suggestions();
+        assert!(game.show_suggestions);
+        assert!(game.suggested_transfers.is_empty());
+    }
+
+    #[test]
+    fn test_compute_suggestions_not_docked() {
+        let mut game = Game::new_tutorial();
+        game.docked_at = None;
+        game.compute_suggestions();
+        assert!(game.suggested_transfers.is_empty());
+    }
+
+    #[test]
+    fn test_compute_suggestions_in_transit() {
+        let mut game = Game::new_tutorial();
+        game.state = GameState::InTransit {
+            from: 1,
+            to: 2,
+            transfer: TransferOption {
+                label: "test".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1000.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![],
+            },
+            elapsed: 0.0,
+        };
+        game.compute_suggestions();
+        assert!(game.suggested_transfers.is_empty());
     }
 }

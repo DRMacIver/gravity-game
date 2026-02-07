@@ -2,12 +2,19 @@ use glam::DVec2;
 
 use crate::game::{Game, GameState};
 
+/// Phase of the tutorial — intro pages, then playing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TutorialPhase {
+    Intro(u8),
+    Playing,
+}
+
 /// Steps in the guided tutorial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TutorialStep {
     Welcome,
     MapNavigation,
-    SelectBody,
+    ShowOptions,
     LaunchTransfer,
     TimeWarp,
     ArrivalAndTrading,
@@ -20,7 +27,7 @@ impl TutorialStep {
     const ALL: &'static [Self] = &[
         Self::Welcome,
         Self::MapNavigation,
-        Self::SelectBody,
+        Self::ShowOptions,
         Self::LaunchTransfer,
         Self::TimeWarp,
         Self::ArrivalAndTrading,
@@ -43,16 +50,49 @@ impl TutorialStep {
     }
 }
 
+const INTRO_PAGES: u8 = 3;
+
+/// Get the text for a tutorial intro page.
+pub const fn intro_page_text(page: u8) -> &'static str {
+    match page {
+        0 => "GRAVITY\n\nYou are a space trader in a small solar system.\nBuy resources at stations where they're cheap,\nfly to stations where they're expensive,\nand sell for profit.",
+        1 => "CONTROLS\n\nDrag or WASD to pan the map. Scroll to zoom.\nClick bodies to select destinations.\nPress Enter to launch transfers.\n+/- to speed up or slow down time.",
+        _ => "YOUR SHIP\n\nYour ship uses rocket fuel for each transfer.\nHeavier cargo means more fuel needed.\nPlan your routes and manage your fuel carefully!\n\nPress Enter to begin.",
+    }
+}
+
 /// State for the tutorial system.
 pub struct TutorialState {
     pub step: TutorialStep,
     pub step_timer: f64,
     pub initial_camera: DVec2,
+    pub phase: TutorialPhase,
 }
 
 impl TutorialState {
     pub const fn new(camera_pos: DVec2) -> Self {
-        Self { step: TutorialStep::Welcome, step_timer: 0.0, initial_camera: camera_pos }
+        Self {
+            step: TutorialStep::Welcome,
+            step_timer: 0.0,
+            initial_camera: camera_pos,
+            phase: TutorialPhase::Intro(0),
+        }
+    }
+
+    /// Whether the tutorial is in the intro phase.
+    pub const fn is_intro(&self) -> bool {
+        matches!(self.phase, TutorialPhase::Intro(_))
+    }
+
+    /// Advance the intro page, or transition to playing.
+    pub fn advance_intro(&mut self) {
+        if let TutorialPhase::Intro(page) = self.phase {
+            if page + 1 < INTRO_PAGES {
+                self.phase = TutorialPhase::Intro(page + 1);
+            } else {
+                self.phase = TutorialPhase::Playing;
+            }
+        }
     }
 
     /// Check if the current step's advancement condition is met.
@@ -63,7 +103,7 @@ impl TutorialState {
                 let moved = game.camera.center.distance(self.initial_camera) > 1e8;
                 moved && self.step_timer > 1.0
             }
-            TutorialStep::SelectBody => game.selected_body.is_some(),
+            TutorialStep::ShowOptions => !game.suggested_transfers.is_empty(),
             TutorialStep::LaunchTransfer => matches!(game.state, GameState::InTransit { .. }),
             TutorialStep::TimeWarp => game.time_warp > 1.0,
             TutorialStep::ArrivalAndTrading => game.ship.cargo_mass() > 0.0,
@@ -85,12 +125,10 @@ impl TutorialState {
     pub const fn instruction_text(&self) -> &'static str {
         match self.step {
             TutorialStep::Welcome => "Welcome to Gravity! A space trading adventure awaits.",
-            TutorialStep::MapNavigation => "Use WASD to pan the map and scroll to zoom.",
-            TutorialStep::SelectBody => "Click an inhabited body (bright dot) to select it.",
-            TutorialStep::LaunchTransfer => {
-                "Press Enter to see transfer options, then Enter again to launch."
-            }
-            TutorialStep::TimeWarp => "Press +/= to speed up time, - to slow down.",
+            TutorialStep::MapNavigation => "Drag the map or use WASD to pan. Scroll to zoom.",
+            TutorialStep::ShowOptions => "Press O to see transfer destinations.",
+            TutorialStep::LaunchTransfer => "Select a transfer option and press Enter to launch.",
+            TutorialStep::TimeWarp => "Press + to speed up time, - to slow down.",
             TutorialStep::ArrivalAndTrading => "You've arrived! Buy resources with B, sell with S.",
             TutorialStep::CheckEvents => "Press Tab to see Events. Accept a mission!",
             TutorialStep::Upgrades => {
@@ -104,8 +142,8 @@ impl TutorialState {
     pub const fn hint_text(&self) -> Option<&'static str> {
         match self.step {
             TutorialStep::Welcome => Some("Press Enter to continue."),
-            TutorialStep::MapNavigation => Some("You can also right-click and drag to pan."),
-            TutorialStep::SelectBody => Some("Look for dots with a small green marker."),
+            TutorialStep::MapNavigation => Some("You can also drag with the mouse to pan."),
+            TutorialStep::ShowOptions => Some("The O key shows the cheapest routes from here."),
             TutorialStep::LaunchTransfer => {
                 Some("Choose an affordable option (not red) and press Enter.")
             }
@@ -138,6 +176,7 @@ mod tests {
     use super::*;
     use crate::economy::Resource;
     use crate::events::{EventType, Mission};
+    use crate::transfer::TransferOption;
 
     #[test]
     fn test_new_tutorial_state() {
@@ -145,6 +184,41 @@ mod tests {
         assert_eq!(tut.step, TutorialStep::Welcome);
         assert!((tut.step_timer - 0.0).abs() < 0.001);
         assert_eq!(tut.initial_camera, DVec2::ZERO);
+        assert!(tut.is_intro());
+        assert_eq!(tut.phase, TutorialPhase::Intro(0));
+    }
+
+    #[test]
+    fn test_intro_page_text_nonempty() {
+        for page in 0..3 {
+            assert!(!intro_page_text(page).is_empty());
+        }
+    }
+
+    #[test]
+    fn test_intro_phase_progression() {
+        let mut tut = TutorialState::new(DVec2::ZERO);
+        assert!(tut.is_intro());
+        assert_eq!(tut.phase, TutorialPhase::Intro(0));
+
+        tut.advance_intro();
+        assert_eq!(tut.phase, TutorialPhase::Intro(1));
+        assert!(tut.is_intro());
+
+        tut.advance_intro();
+        assert_eq!(tut.phase, TutorialPhase::Intro(2));
+
+        tut.advance_intro();
+        assert_eq!(tut.phase, TutorialPhase::Playing);
+        assert!(!tut.is_intro());
+    }
+
+    #[test]
+    fn test_advance_intro_from_playing_is_noop() {
+        let mut tut = TutorialState::new(DVec2::ZERO);
+        tut.phase = TutorialPhase::Playing;
+        tut.advance_intro();
+        assert_eq!(tut.phase, TutorialPhase::Playing);
     }
 
     #[test]
@@ -154,7 +228,7 @@ mod tests {
         tut.advance();
         assert_eq!(tut.step, TutorialStep::MapNavigation);
         tut.advance();
-        assert_eq!(tut.step, TutorialStep::SelectBody);
+        assert_eq!(tut.step, TutorialStep::ShowOptions);
         tut.advance();
         assert_eq!(tut.step, TutorialStep::LaunchTransfer);
         tut.advance();
@@ -245,12 +319,22 @@ mod tests {
     }
 
     #[test]
-    fn test_select_body_advance() {
-        let mut game = Game::new(42);
+    fn test_show_options_advance() {
+        let mut game = Game::new_tutorial();
         let mut tut = TutorialState::new(game.camera.center);
-        tut.step = TutorialStep::SelectBody;
+        tut.step = TutorialStep::ShowOptions;
         assert!(!tut.check_advance(&game));
-        game.selected_body = Some(5);
+        game.suggested_transfers.push(crate::game::SuggestedTransfer {
+            body_idx: 2,
+            option: TransferOption {
+                label: "test".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1000.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![],
+            },
+        });
         assert!(tut.check_advance(&game));
     }
 

@@ -332,6 +332,70 @@ impl SolarSystem {
     pub fn first_inhabited(&self) -> Option<usize> {
         self.bodies.iter().position(|b| b.inhabited)
     }
+
+    /// Generate a simplified tutorial solar system with 4 bodies.
+    pub fn generate_tutorial() -> Self {
+        let mut rng = Rng::new(100);
+
+        let bodies = vec![
+            // Star
+            Body {
+                name: "Sol".to_string(),
+                mass: STAR_MASS,
+                radius: 7e8,
+                body_type: BodyType::Star,
+                parent: None,
+                orbit: None,
+                inhabited: false,
+                settlement: None,
+                market: None,
+            },
+            // Alpha Station — 0.8 AU, Mining Outpost
+            Body {
+                name: "Alpha Station".to_string(),
+                mass: 5.972e24,
+                radius: 6e6,
+                body_type: BodyType::Rocky,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::new(AU * 0.8, 0.02, 0.0, 0.0, STAR_MASS)),
+                inhabited: true,
+                settlement: Some(SettlementType::MiningOutpost),
+                market: Some(Market::generate(SettlementType::MiningOutpost, &mut rng)),
+            },
+            // Beta Colony — 1.5 AU, Trade Station
+            Body {
+                name: "Beta Colony".to_string(),
+                mass: 5.972e24 * 1.2,
+                radius: 6e6 * 1.1,
+                body_type: BodyType::Rocky,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::new(AU * 1.5, 0.02, PI * 2.0 / 3.0, PI, STAR_MASS)),
+                inhabited: true,
+                settlement: Some(SettlementType::TradeStation),
+                market: Some(Market::generate(SettlementType::TradeStation, &mut rng)),
+            },
+            // Gamma Hub — 3.0 AU, Tech Hub
+            Body {
+                name: "Gamma Hub".to_string(),
+                mass: 5.972e24 * 0.8,
+                radius: 6e6 * 0.9,
+                body_type: BodyType::Rocky,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::new(
+                    AU * 3.0,
+                    0.02,
+                    PI * 4.0 / 3.0,
+                    PI * 0.5,
+                    STAR_MASS,
+                )),
+                inhabited: true,
+                settlement: Some(SettlementType::TechHub),
+                market: Some(Market::generate(SettlementType::TechHub, &mut rng)),
+            },
+        ];
+
+        Self { bodies, star_mass: STAR_MASS }
+    }
 }
 
 const SYLLABLES: &[&str] = &[
@@ -544,6 +608,49 @@ mod tests {
         let dist = system.approx_star_distance(moon_idx);
         // Moon's star distance should be its parent's orbital distance
         assert!(dist > 0.0);
+    }
+
+    #[test]
+    fn test_generate_tutorial() {
+        let system = SolarSystem::generate_tutorial();
+        assert_eq!(system.bodies.len(), 4);
+        assert_eq!(system.bodies[0].body_type, BodyType::Star);
+        assert_eq!(system.bodies[0].name, "Sol");
+    }
+
+    #[test]
+    fn test_tutorial_bodies_inhabited() {
+        let system = SolarSystem::generate_tutorial();
+        // Alpha Station, Beta Colony, Gamma Hub all inhabited
+        for i in 1..4 {
+            assert!(system.bodies[i].inhabited);
+            assert!(system.bodies[i].settlement.is_some());
+            assert!(system.bodies[i].market.is_some());
+        }
+    }
+
+    #[test]
+    fn test_tutorial_first_inhabited() {
+        let system = SolarSystem::generate_tutorial();
+        let first = system.first_inhabited();
+        assert!(first.is_some());
+        assert_eq!(first.unwrap(), 1);
+    }
+
+    #[test]
+    fn test_tutorial_positions_valid() {
+        let system = SolarSystem::generate_tutorial();
+        for i in 1..4 {
+            let pos = system.body_position(i, 0.0);
+            assert!(pos.length() > 0.0);
+        }
+    }
+
+    #[test]
+    fn test_tutorial_inhabited_indices() {
+        let system = SolarSystem::generate_tutorial();
+        let inhabited = system.inhabited_indices();
+        assert_eq!(inhabited.len(), 3);
     }
 
     #[test]

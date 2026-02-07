@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 
+use log::debug;
 use rusqlite::{params, Connection};
 
 use crate::economy::Resource;
 use crate::events::{EventType, Mission};
-use crate::game::{Camera, Game, GameState, UiPanel};
+use crate::game::{Camera, DragState, Game, GameState, UiPanel};
 use crate::rng::Rng;
 use crate::ship::{CargoItem, Ship};
 use crate::transfer::compute_transfers;
@@ -112,6 +113,7 @@ const fn event_kind_str(et: &EventType) -> &'static str {
 /// Save the current game state to a `SQLite` database.
 #[allow(clippy::cast_possible_wrap)]
 pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
+    debug!("Saving game to {}", path.display());
     let conn = Connection::open(path)?;
     create_schema(&conn)?;
 
@@ -251,6 +253,7 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
 /// Load a game from a `SQLite` database.
 #[allow(clippy::cast_possible_wrap)]
 pub fn load_game(path: &Path) -> Result<Game, SaveError> {
+    debug!("Loading game from {}", path.display());
     let conn = Connection::open(path)?;
 
     #[allow(clippy::type_complexity)]
@@ -518,6 +521,9 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         rng,
         ui_panel: Some(UiPanel::Market),
         trade_amount,
+        drag: DragState::new(),
+        suggested_transfers: Vec::new(),
+        show_suggestions: false,
     })
 }
 

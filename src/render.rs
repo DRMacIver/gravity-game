@@ -4,7 +4,7 @@ use crate::game::{Game, GameState, UiPanel};
 use crate::orbit::AU;
 use crate::save;
 use crate::ship::{UpgradeType, ALL_UPGRADES};
-use crate::tutorial::TutorialState;
+use crate::tutorial::{intro_page_text, TutorialPhase, TutorialState};
 use crate::world::BodyType;
 
 const BG: Color = Color::new(0.02, 0.02, 0.05, 1.0);
@@ -39,6 +39,7 @@ enum FrameResult {
 }
 
 pub async fn run_app() {
+    env_logger::init();
     let save_path = save::default_save_path();
     let mut screen = AppScreen::MainMenu;
 
@@ -71,7 +72,7 @@ pub async fn run_app() {
                         }
                     }
                     MenuChoice::Tutorial => {
-                        let game = Game::new(42);
+                        let game = Game::new_tutorial();
                         let tut = TutorialState::new(game.camera.center);
                         screen = AppScreen::Tutorial(game, tut);
                     }
@@ -99,27 +100,50 @@ pub async fn run_app() {
                 next_frame().await;
             }
             AppScreen::Tutorial(ref mut game, ref mut tut) => {
-                handle_input(game);
-                game.update(f64::from(get_frame_time()));
-                clear_background(BG);
-                draw_system_map(game);
-                draw_ship(game);
-                draw_ui(game);
-                draw_notifications(game);
-                draw_hud(game);
-                draw_tutorial_overlay(tut);
+                if tut.is_intro() {
+                    // Intro screens
+                    clear_background(BG);
+                    draw_tutorial_intro(tut);
+                    if is_key_pressed(KeyCode::Enter) {
+                        tut.advance_intro();
+                    }
+                } else {
+                    handle_input(game);
+                    // O key for suggestions while docked
+                    if is_key_pressed(KeyCode::O) && matches!(game.state, GameState::Docked) {
+                        if game.show_suggestions {
+                            game.show_suggestions = false;
+                        } else {
+                            game.compute_suggestions();
+                        }
+                    }
+                    handle_suggestions_input(game);
 
-                // Check advancement
-                if tut.check_advance(game) {
-                    tut.advance();
-                }
-                tut.step_timer += f64::from(get_frame_time());
+                    game.update(f64::from(get_frame_time()));
+                    clear_background(BG);
+                    draw_system_map(game);
+                    draw_suggestions_trajectories(game);
+                    draw_ship(game);
+                    draw_ui(game);
+                    draw_suggestions_panel(game);
+                    draw_notifications(game);
+                    draw_hud(game);
+                    draw_tutorial_overlay(tut);
 
-                // Enter skips to next step
-                if is_key_pressed(KeyCode::Enter) {
-                    tut.advance();
+                    // Check advancement
+                    if tut.check_advance(game) {
+                        tut.advance();
+                    }
+                    tut.step_timer += f64::from(get_frame_time());
+
+                    // Enter skips to next step (when not in transfer)
+                    if is_key_pressed(KeyCode::Enter)
+                        && !matches!(game.state, GameState::TransferSelect { .. })
+                    {
+                        tut.advance();
+                    }
                 }
-                // Escape exits tutorial
+                // Escape exits tutorial (shared between intro and playing)
                 if is_key_pressed(KeyCode::Escape) {
                     screen = AppScreen::MainMenu;
                 }
@@ -189,16 +213,31 @@ fn menu_button(x: f32, y: f32, w: f32, h: f32, label: &str, enabled: bool) -> bo
 fn run_game_frame(game: &mut Game) -> FrameResult {
     handle_input(game);
 
-    // Escape while docked → save and return to menu
-    if is_key_pressed(KeyCode::Escape) && matches!(game.state, GameState::Docked) {
+    // O key for suggestions while docked
+    if is_key_pressed(KeyCode::O) && matches!(game.state, GameState::Docked) {
+        if game.show_suggestions {
+            game.show_suggestions = false;
+        } else {
+            game.compute_suggestions();
+        }
+    }
+    handle_suggestions_input(game);
+
+    // Escape while docked and not showing suggestions → save and return to menu
+    if is_key_pressed(KeyCode::Escape)
+        && matches!(game.state, GameState::Docked)
+        && !game.show_suggestions
+    {
         return FrameResult::SaveAndMenu;
     }
 
     game.update(f64::from(get_frame_time()));
     clear_background(BG);
     draw_system_map(game);
+    draw_suggestions_trajectories(game);
     draw_ship(game);
     draw_ui(game);
+    draw_suggestions_panel(game);
     draw_notifications(game);
     draw_hud(game);
 
@@ -232,6 +271,111 @@ fn draw_tutorial_overlay(tut: &TutorialState) {
     // Controls
     let controls = "[Enter] Next  [Esc] Exit";
     draw_text(controls, sw - 280.0, 24.0, 16.0, DIM_TEXT);
+}
+
+fn draw_tutorial_intro(tut: &TutorialState) {
+    let sw = screen_width();
+    let sh = screen_height();
+    let page = match tut.phase {
+        TutorialPhase::Intro(p) => p,
+        TutorialPhase::Playing => return,
+    };
+    let text = intro_page_text(page);
+
+    // Dark overlay
+    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.02, 0.04, 0.95));
+
+    // Draw each line centered
+    let mut y = sh / 2.0 - 80.0;
+    for line in text.lines() {
+        let is_title = y < sh / 2.0 - 60.0;
+        let size = if is_title { 48.0 } else { 22.0 };
+        let color = if is_title { BRIGHT } else { TEXT };
+        let text_w = line.len() as f32 * size * 0.45;
+        draw_text(line, (sw - text_w) / 2.0, y, size, color);
+        y += if is_title { 50.0 } else { 30.0 };
+    }
+
+    // Page indicator
+    let indicator = format!("Page {}/{}", page + 1, 3);
+    draw_text(&indicator, sw / 2.0 - 30.0, sh - 60.0, 18.0, DIM_TEXT);
+    draw_text("[Enter] Continue  [Esc] Exit", sw / 2.0 - 120.0, sh - 35.0, 18.0, DIM_TEXT);
+}
+
+fn handle_suggestions_input(game: &mut Game) {
+    if !game.show_suggestions || game.suggested_transfers.is_empty() {
+        return;
+    }
+
+    // Number keys 1-9 to select a suggestion
+    let keys = [
+        KeyCode::Key1,
+        KeyCode::Key2,
+        KeyCode::Key3,
+        KeyCode::Key4,
+        KeyCode::Key5,
+        KeyCode::Key6,
+        KeyCode::Key7,
+        KeyCode::Key8,
+        KeyCode::Key9,
+    ];
+    for (i, &key) in keys.iter().enumerate() {
+        if is_key_pressed(key) && i < game.suggested_transfers.len() {
+            let body_idx = game.suggested_transfers[i].body_idx;
+            game.show_suggestions = false;
+            game.suggested_transfers.clear();
+            game.select_destination(body_idx);
+            return;
+        }
+    }
+
+    // Escape hides suggestions
+    if is_key_pressed(KeyCode::Escape) {
+        game.show_suggestions = false;
+        game.suggested_transfers.clear();
+    }
+}
+
+fn draw_suggestions_panel(game: &Game) {
+    if !game.show_suggestions || game.suggested_transfers.is_empty() {
+        return;
+    }
+
+    let sw = screen_width();
+    let px = sw - PANEL_W - 5.0;
+    let mut y = 5.0;
+    let count = game.suggested_transfers.len();
+    let panel_h = (count as f32).mul_add(55.0, 65.0);
+    draw_panel_bg(px, y, PANEL_W, panel_h, "SUGGESTED TRANSFERS [O]");
+    y += 30.0;
+
+    for (i, sug) in game.suggested_transfers.iter().enumerate() {
+        let name = &game.system.bodies[sug.body_idx].name;
+        let time_str = Game::format_time(sug.option.travel_time);
+        let fuel = sug.option.fuel_required;
+
+        draw_text(&format!("[{}] {name}", i + 1), px + 8.0, y + 18.0, 18.0, BRIGHT);
+        draw_text(
+            &format!("  Time: {time_str}  Fuel: {fuel:.0} kg"),
+            px + 8.0,
+            y + 36.0,
+            16.0,
+            DIM_TEXT,
+        );
+        y += 55.0;
+    }
+
+    draw_text("[Esc] Close  [1-9] Select", px + 8.0, y + 10.0, 16.0, DIM_TEXT);
+}
+
+fn draw_suggestions_trajectories(game: &Game) {
+    if !game.show_suggestions || game.suggested_transfers.is_empty() {
+        return;
+    }
+    for sug in &game.suggested_transfers {
+        let color = Color::new(0.2, 0.8, 1.0, 0.3);
+        draw_trajectory(&sug.option.waypoints, game, color);
+    }
 }
 
 fn handle_input(game: &mut Game) {
@@ -305,13 +449,35 @@ fn handle_input(game: &mut Game) {
         game.refuel();
     }
 
-    // Click on body to select (only if not clicking on the panel)
+    // Left mouse button drag-to-pan / click
+    let (mx, my) = mouse_position();
     if is_mouse_button_pressed(MouseButton::Left) {
-        let (mx, my) = mouse_position();
-        // Don't handle clicks on the right panel area
-        if mx < sw - PANEL_W - 10.0 {
-            handle_body_click(game, mx, my, sw, sh);
+        game.drag.start = Some((mx, my));
+        game.drag.dragging = false;
+    }
+    if is_mouse_button_down(MouseButton::Left) {
+        if let Some((sx, sy)) = game.drag.start {
+            if !game.drag.dragging && (mx - sx).hypot(my - sy) > 5.0 {
+                game.drag.dragging = true;
+            }
+            if game.drag.dragging {
+                let delta = mouse_delta_position();
+                game.camera.center.x -= f64::from(delta.x) * game.camera.zoom;
+                game.camera.center.y += f64::from(delta.y) * game.camera.zoom;
+            }
         }
+    }
+    if is_mouse_button_released(MouseButton::Left) {
+        if !game.drag.dragging {
+            if let Some((sx, sy)) = game.drag.start {
+                // Treat as click — only if not on the panel
+                if sx < sw - PANEL_W - 10.0 {
+                    handle_body_click(game, sx, sy, sw, sh);
+                }
+            }
+        }
+        game.drag.start = None;
+        game.drag.dragging = false;
     }
 
     // Trade amount adjustment
@@ -334,10 +500,7 @@ fn handle_body_click(game: &mut Game, mx: f32, my: f32, sw: f32, sh: f32) {
     let mut closest_idx = None;
     let mut closest_dist = f64::MAX;
 
-    for (i, body) in game.system.bodies.iter().enumerate() {
-        if !body.inhabited && body.body_type != BodyType::Star {
-            continue;
-        }
+    for (i, _body) in game.system.bodies.iter().enumerate() {
         let pos = game.system.body_position(i, game.time);
         let (bx, by) = game.camera.world_to_screen(pos, sw, sh);
         let screen_dist = (mx - bx).hypot(my - by);
@@ -351,8 +514,12 @@ fn handle_body_click(game: &mut Game, mx: f32, my: f32, sw: f32, sh: f32) {
 
     if let Some(idx) = closest_idx {
         game.selected_body = Some(idx);
-        if matches!(game.state, GameState::Docked) && game.system.bodies[idx].inhabited {
+        let body = &game.system.bodies[idx];
+        if matches!(game.state, GameState::Docked) && body.inhabited {
             game.select_destination(idx);
+        } else if !body.inhabited && body.body_type != BodyType::Star {
+            let name = body.name.clone();
+            game.notifications.push((format!("{name} — uninhabited"), 3.0));
         }
     } else {
         game.selected_body = None;
@@ -365,8 +532,14 @@ fn draw_system_map(game: &Game) {
     let sh = screen_height();
     let time = game.time;
 
+    // Determine transit destination index for orbit highlighting
+    let transit_dest = match &game.state {
+        GameState::TransferSelect { to, .. } | GameState::InTransit { to, .. } => Some(*to),
+        GameState::Docked => None,
+    };
+
     // Draw orbits
-    for body in &game.system.bodies {
+    for (i, body) in game.system.bodies.iter().enumerate() {
         if let (Some(orbit), Some(parent_idx)) = (&body.orbit, body.parent) {
             let parent_pos = game.system.body_position(parent_idx, time);
             let (px, py) = game.camera.world_to_screen(parent_pos, sw, sh);
@@ -374,6 +547,10 @@ fn draw_system_map(game: &Game) {
             // Only draw if orbit is visible on screen
             let orbit_radius_px = (orbit.semi_major_axis / game.camera.zoom) as f32;
             if orbit_radius_px > 3.0 && orbit_radius_px < sw * 2.0 {
+                let highlighted = game.selected_body == Some(i)
+                    || game.docked_at == Some(i)
+                    || transit_dest == Some(i);
+                let color = if highlighted { BRIGHT } else { ORBIT_DIM };
                 draw_orbit_ellipse(
                     px,
                     py,
@@ -381,6 +558,7 @@ fn draw_system_map(game: &Game) {
                     orbit.eccentricity,
                     orbit.argument_of_periapsis,
                     game.camera.zoom,
+                    color,
                 );
             }
         }
@@ -474,6 +652,7 @@ fn draw_orbit_ellipse(
     eccentricity: f64,
     arg_peri: f64,
     zoom: f64,
+    color: Color,
 ) {
     let segments = 64;
     let a_px = (semi_major / zoom) as f32;
@@ -506,7 +685,7 @@ fn draw_orbit_ellipse(
         let rx1 = x1 * cos_w - y1 * sin_w;
         let ry1 = -(x1 * sin_w + y1 * cos_w);
 
-        draw_line(ecx + rx0, ecy + ry0, ecx + rx1, ecy + ry1, 1.0, ORBIT_DIM);
+        draw_line(ecx + rx0, ecy + ry0, ecx + rx1, ecy + ry1, 1.0, color);
     }
 }
 
@@ -836,28 +1015,35 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32) {
         draw_text(&format!("{marker} {label}"), px + 8.0, y + 18.0, 18.0, color);
         draw_text(
             &format!(
-                "  dv: {}  time: {}  fuel: {:.0}kg",
+                "  dv: {}  time: {}",
                 Game::format_delta_v(*dv),
                 Game::format_time(*travel_time),
-                fuel_req
             ),
             px + 8.0,
             y + 36.0,
             16.0,
             if *affordable { DIM_TEXT } else { DANGER },
         );
+        let fuel_color = if *affordable { BRIGHT } else { DANGER };
+        draw_text(
+            &format!("  Fuel: {fuel_req:.0} / {:.0} kg", game.ship.fuel),
+            px + 8.0,
+            y + 52.0,
+            16.0,
+            fuel_color,
+        );
 
         // Click to select
         if is_mouse_button_pressed(MouseButton::Left) {
             let (mx, my) = mouse_position();
-            if mx >= px && mx <= px + PANEL_W && my >= y && my <= y + 45.0 {
+            if mx >= px && mx <= px + PANEL_W && my >= y && my <= y + 60.0 {
                 if let GameState::TransferSelect { ref mut selected, .. } = game.state {
                     *selected = i;
                 }
             }
         }
 
-        y += 48.0;
+        y += 64.0;
     }
 
     // Launch button
@@ -973,7 +1159,7 @@ fn draw_hud(game: &Game) {
     let help_x = sw - PANEL_W - 250.0;
     draw_text("[Space] Pause  [+/-] Time warp", help_x, 24.0, 16.0, DIM_TEXT);
     draw_text("[WASD] Pan  [Scroll] Zoom  [Tab] Panels", help_x, 42.0, 16.0, DIM_TEXT);
-    draw_text("[R] Refuel  [1-4] Trade amount  [Esc] Menu", help_x, 60.0, 16.0, DIM_TEXT);
+    draw_text("[R] Refuel  [O] Options  [1-4] Trade  [Esc] Menu", help_x, 60.0, 16.0, DIM_TEXT);
 }
 
 fn wrap_text(text: &str, max_width: f32, font_size: f32) -> Vec<String> {
