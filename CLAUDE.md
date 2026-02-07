@@ -1,46 +1,49 @@
 # gravity-game
 
-## IMPORTANT: Fresh Project Setup
+A space trading game with realistic orbital mechanics, set in a procedurally generated solar system.
 
-**This is a freshly created project from the drmaciver-project template.**
+## Architecture
 
-Your first task is to help set up this project properly:
+Rust library + feature-gated GUI binary. Game logic compiles and tests without the `gui` feature; rendering uses macroquad behind `#[cfg(feature = "gui")]`.
 
-1. **Understand the project's purpose** - Ask the user what this project is for
-2. **Create a development plan** - Track planned work items
-3. **Update this CLAUDE.md** - Replace this section with project-specific instructions
+### Key Modules
 
-Until you've completed setup, this file contains only generic instructions. Update it with:
-- Project overview and architecture
-- Important conventions and patterns
-- Key files and their purposes
-- Any domain-specific knowledge
+| Module | Purpose |
+|--------|---------|
+| `orbit.rs` | Keplerian orbital mechanics (Kepler solver, vis-viva, positions) |
+| `world.rs` | Procedural solar system generation (~300 bodies, ~200 inhabited) |
+| `economy.rs` | Resources (14 types), settlement types (10), market generation |
+| `ship.rs` | Ship stats, Tsiolkovsky fuel equation, upgrades (4 types) |
+| `transfer.rs` | Hohmann-like transfer planning, waypoints, interpolation |
+| `events.rs` | Random events (passengers, deliveries, broadcasts, rare finds) |
+| `game.rs` | Game state machine (Docked/TransferSelect/InTransit), actions |
+| `render.rs` | macroquad wireframe rendering (gui feature only) |
+| `rng.rs` | Thin wrapper around `rand::SmallRng` for deterministic generation |
 
-## Current Capabilities
+### Key Design Decisions
 
-This project was created with the following capabilities (see `.capabilities.json`):
-- **devcontainer**: Development container with all tools pre-installed
-- **claude-code**: Claude Code commands, hooks, and scripts
-
-Additional capabilities may have been added. Check `.capabilities.json` for the full list.
+- **glam 0.27** for vector math (must match macroquad's internal glam version)
+- **Private modules** (`mod` not `pub mod`) — only `VERSION` and `run()` are public
+- **`#![allow(dead_code)]`** at crate level — items used in tests or only via gui feature
+- **Feature-gated rendering** — `cargo llvm-cov --lib` tests logic without gui dependencies
 
 ## Development Commands
 
 ```bash
-just install         # Install dependencies
-just test            # Run tests
-just lint            # Run linters
+just check           # Run all quality gates (lint + format + coverage)
+just test            # Run tests only
+just lint            # Run clippy with all features
 just format          # Format code
-just check           # Run all checks
+just run             # Run the game (requires gui feature)
 ```
 
 ## Quality Standards
 
 - All code must have tests
-- **Warnings are errors**: Treat all warnings as serious issues that must be fixed
-- No linter suppressions without clear justification
-- Fix problems properly rather than suppressing errors
-- Type hints on all functions
+- **Warnings are errors**: clippy pedantic + nursery enabled
+- 100% line coverage (checked by `scripts/check-coverage.py`)
+- Binary wrapper must be < 50 lines
+- Allowed clippy suppressions are documented in `Cargo.toml`
 
 ## Landing Work (Session Completion)
 

@@ -1,33 +1,33 @@
-//! gravity_game library.
+//! `gravity_game` - A space trading game with realistic orbital mechanics.
 //!
-//! This is the main library crate.
+//! Features a procedurally generated solar system with hundreds of inhabited
+//! bodies, Keplerian orbital mechanics, rocket-equation based travel, and
+//! a resource trading economy.
+
+// Game logic modules are consumed via the feature-gated `run()` entry point and tests.
+// Items used only in tests or reserved for future use appear as dead code.
+#![allow(dead_code)]
+
+mod economy;
+mod events;
+mod game;
+mod orbit;
+#[cfg(feature = "gui")]
+mod render;
+mod rng;
+mod ship;
+mod transfer;
+mod world;
 
 /// Library version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Greet a person by name.
+/// Run the game with the graphical interface.
 ///
-/// # Examples
-///
-/// ```
-/// use gravity_game::greet;
-/// assert_eq!(greet("World"), "Hello, World!");
-/// ```
-pub fn greet(name: &str) -> String {
-    format!("Hello, {name}!")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_greet() {
-        assert_eq!(greet("Rust"), "Hello, Rust!");
-    }
-
-    #[test]
-    fn test_version_exists() {
-        assert!(!VERSION.is_empty());
-    }
+/// This launches the main game loop with full rendering.
+/// Requires the `gui` feature to be enabled.
+#[cfg(feature = "gui")]
+pub async fn run() {
+    let mut game = game::Game::new(42);
+    render::run_game_loop(&mut game).await;
 }

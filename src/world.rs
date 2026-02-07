@@ -1,0 +1,573 @@
+use std::f64::consts::PI;
+
+use crate::economy::{Market, SettlementType, ALL_SETTLEMENTS};
+use glam::DVec2;
+
+use crate::orbit::{OrbitalElements, AU};
+use crate::rng::Rng;
+
+const STAR_MASS: f64 = 1.989e30;
+const GAS_GIANT_MASS: f64 = 1.898e27;
+const ICE_GIANT_MASS: f64 = 8.681e25;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyType {
+    Star,
+    GasGiant,
+    IceGiant,
+    Rocky,
+    Moon,
+    Planetoid,
+}
+
+impl BodyType {
+    pub const fn render_radius(self) -> f64 {
+        match self {
+            Self::Star => 7e8,
+            Self::GasGiant => 7e7,
+            Self::IceGiant => 2.5e7,
+            Self::Rocky => 6e6,
+            Self::Moon => 1.5e6,
+            Self::Planetoid => 4e5,
+        }
+    }
+
+    pub const fn color(self) -> [f32; 3] {
+        match self {
+            Self::Star => [1.0, 0.9, 0.4],
+            Self::GasGiant => [0.9, 0.5, 0.2],
+            Self::IceGiant => [0.3, 0.6, 0.9],
+            Self::Rocky => [0.6, 0.5, 0.4],
+            Self::Moon => [0.7, 0.7, 0.7],
+            Self::Planetoid => [0.5, 0.5, 0.5],
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Body {
+    pub name: String,
+    pub mass: f64,
+    pub radius: f64,
+    pub body_type: BodyType,
+    pub parent: Option<usize>,
+    pub orbit: Option<OrbitalElements>,
+    pub inhabited: bool,
+    pub settlement: Option<SettlementType>,
+    pub market: Option<Market>,
+}
+
+pub struct SolarSystem {
+    pub bodies: Vec<Body>,
+    pub star_mass: f64,
+}
+
+impl SolarSystem {
+    pub fn generate(seed: u64) -> Self {
+        let mut rng = Rng::new(seed);
+        let mut bodies = Vec::with_capacity(500);
+
+        // Star
+        bodies.push(Body {
+            name: "Sol".to_string(),
+            mass: STAR_MASS,
+            radius: 7e8,
+            body_type: BodyType::Star,
+            parent: None,
+            orbit: None,
+            inhabited: false,
+            settlement: None,
+            market: None,
+        });
+
+        // Inner rocky planets (0.4 - 1.8 AU)
+        let inner_count = rng.gen_usize(2, 4);
+        for i in 0..inner_count {
+            let dist =
+                AU * rng.gen_range(0.4f64.mul_add(i as f64, 0.4), 0.4f64.mul_add(i as f64, 0.7));
+            let planet_idx = bodies.len();
+            let name = generate_planet_name(&mut rng);
+            bodies.push(Body {
+                name,
+                mass: 5.972e24 * rng.gen_range(0.3, 2.0),
+                radius: 6e6 * rng.gen_range(0.5, 1.5),
+                body_type: BodyType::Rocky,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::new(
+                    dist,
+                    rng.gen_range(0.01, 0.08),
+                    rng.gen_range(0.0, 2.0 * PI),
+                    rng.gen_range(0.0, 2.0 * PI),
+                    STAR_MASS,
+                )),
+                inhabited: false,
+                settlement: None,
+                market: None,
+            });
+
+            // Moons for rocky planets (0-2)
+            let moon_count = rng.gen_usize(0, 3);
+            for j in 0..moon_count {
+                let moon_dist = 3e8 * rng.gen_range(1.0 + j as f64, 2.0 + j as f64);
+                let parent_mass = bodies[planet_idx].mass;
+                let inhabited = rng.gen_bool(0.6);
+                let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
+                let market = settlement.map(|s| Market::generate(s, &mut rng));
+                bodies.push(Body {
+                    name: format!("{}-{}", bodies[planet_idx].name, roman(j + 1)),
+                    mass: 7.35e22 * rng.gen_range(0.1, 1.5),
+                    radius: 1.5e6 * rng.gen_range(0.3, 1.2),
+                    body_type: BodyType::Moon,
+                    parent: Some(planet_idx),
+                    orbit: Some(OrbitalElements::new(
+                        moon_dist,
+                        rng.gen_range(0.0, 0.05),
+                        rng.gen_range(0.0, 2.0 * PI),
+                        rng.gen_range(0.0, 2.0 * PI),
+                        parent_mass,
+                    )),
+                    inhabited,
+                    settlement,
+                    market,
+                });
+            }
+        }
+
+        // Asteroid belt (2.2 - 3.5 AU)
+        let asteroid_count = rng.gen_usize(70, 100);
+        for _ in 0..asteroid_count {
+            let dist = AU * rng.gen_range(2.2, 3.5);
+            let inhabited = rng.gen_bool(0.85);
+            let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
+            let market = settlement.map(|s| Market::generate(s, &mut rng));
+            bodies.push(Body {
+                name: generate_name(&mut rng),
+                mass: 1e18 * rng.gen_range(0.1, 100.0),
+                radius: 4e5 * rng.gen_range(0.2, 3.0),
+                body_type: BodyType::Planetoid,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::new(
+                    dist,
+                    rng.gen_range(0.02, 0.25),
+                    rng.gen_range(0.0, 2.0 * PI),
+                    rng.gen_range(0.0, 2.0 * PI),
+                    STAR_MASS,
+                )),
+                inhabited,
+                settlement,
+                market,
+            });
+        }
+
+        // Gas giants (4.5 - 12 AU)
+        let giant_count = rng.gen_usize(2, 4);
+        for i in 0..giant_count {
+            let dist =
+                AU * rng.gen_range(2.5f64.mul_add(i as f64, 4.5), 2.5f64.mul_add(i as f64, 6.0));
+            let planet_idx = bodies.len();
+            let planet_mass = GAS_GIANT_MASS * rng.gen_range(0.3, 3.0);
+            let name = generate_planet_name(&mut rng);
+            bodies.push(Body {
+                name,
+                mass: planet_mass,
+                radius: 7e7 * rng.gen_range(0.7, 1.3),
+                body_type: BodyType::GasGiant,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::new(
+                    dist,
+                    rng.gen_range(0.01, 0.06),
+                    rng.gen_range(0.0, 2.0 * PI),
+                    rng.gen_range(0.0, 2.0 * PI),
+                    STAR_MASS,
+                )),
+                inhabited: false,
+                settlement: None,
+                market: None,
+            });
+
+            // Gas giant moons (10-25)
+            let moon_count = rng.gen_usize(10, 26);
+            for j in 0..moon_count {
+                let moon_dist = 4e8
+                    * rng.gen_range(0.8f64.mul_add(j as f64, 1.0), 0.8f64.mul_add(j as f64, 1.8));
+                let inhabited = rng.gen_bool(0.7);
+                let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
+                let market = settlement.map(|s| Market::generate(s, &mut rng));
+                bodies.push(Body {
+                    name: format!("{}-{}", bodies[planet_idx].name, roman(j + 1)),
+                    mass: 7.35e22 * rng.gen_range(0.05, 2.0),
+                    radius: 1.5e6 * rng.gen_range(0.2, 1.5),
+                    body_type: BodyType::Moon,
+                    parent: Some(planet_idx),
+                    orbit: Some(OrbitalElements::new(
+                        moon_dist,
+                        rng.gen_range(0.0, 0.05),
+                        rng.gen_range(0.0, 2.0 * PI),
+                        rng.gen_range(0.0, 2.0 * PI),
+                        planet_mass,
+                    )),
+                    inhabited,
+                    settlement,
+                    market,
+                });
+            }
+        }
+
+        // Ice giants (14 - 25 AU)
+        let ice_count = rng.gen_usize(1, 3);
+        for i in 0..ice_count {
+            let dist =
+                AU * rng.gen_range(5.0f64.mul_add(i as f64, 14.0), 5.0f64.mul_add(i as f64, 18.0));
+            let planet_idx = bodies.len();
+            let planet_mass = ICE_GIANT_MASS * rng.gen_range(0.5, 2.0);
+            let name = generate_planet_name(&mut rng);
+            bodies.push(Body {
+                name,
+                mass: planet_mass,
+                radius: 2.5e7 * rng.gen_range(0.8, 1.2),
+                body_type: BodyType::IceGiant,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::new(
+                    dist,
+                    rng.gen_range(0.01, 0.05),
+                    rng.gen_range(0.0, 2.0 * PI),
+                    rng.gen_range(0.0, 2.0 * PI),
+                    STAR_MASS,
+                )),
+                inhabited: false,
+                settlement: None,
+                market: None,
+            });
+
+            // Ice giant moons (5-15)
+            let moon_count = rng.gen_usize(5, 16);
+            for j in 0..moon_count {
+                let moon_dist = 3e8
+                    * rng.gen_range(0.7f64.mul_add(j as f64, 1.0), 0.7f64.mul_add(j as f64, 1.6));
+                let inhabited = rng.gen_bool(0.6);
+                let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
+                let market = settlement.map(|s| Market::generate(s, &mut rng));
+                bodies.push(Body {
+                    name: format!("{}-{}", bodies[planet_idx].name, roman(j + 1)),
+                    mass: 7.35e22 * rng.gen_range(0.05, 1.5),
+                    radius: 1.5e6 * rng.gen_range(0.2, 1.0),
+                    body_type: BodyType::Moon,
+                    parent: Some(planet_idx),
+                    orbit: Some(OrbitalElements::new(
+                        moon_dist,
+                        rng.gen_range(0.0, 0.05),
+                        rng.gen_range(0.0, 2.0 * PI),
+                        rng.gen_range(0.0, 2.0 * PI),
+                        planet_mass,
+                    )),
+                    inhabited,
+                    settlement,
+                    market,
+                });
+            }
+        }
+
+        // Outer belt / TNOs (30 - 50 AU)
+        let outer_count = rng.gen_usize(30, 50);
+        for _ in 0..outer_count {
+            let dist = AU * rng.gen_range(30.0, 50.0);
+            let inhabited = rng.gen_bool(0.7);
+            let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
+            let market = settlement.map(|s| Market::generate(s, &mut rng));
+            bodies.push(Body {
+                name: generate_name(&mut rng),
+                mass: 1e18 * rng.gen_range(0.1, 50.0),
+                radius: 4e5 * rng.gen_range(0.3, 2.0),
+                body_type: BodyType::Planetoid,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::new(
+                    dist,
+                    rng.gen_range(0.02, 0.3),
+                    rng.gen_range(0.0, 2.0 * PI),
+                    rng.gen_range(0.0, 2.0 * PI),
+                    STAR_MASS,
+                )),
+                inhabited,
+                settlement,
+                market,
+            });
+        }
+
+        Self { bodies, star_mass: STAR_MASS }
+    }
+
+    /// Get absolute position of a body at a given time (seconds).
+    pub fn body_position(&self, idx: usize, time: f64) -> DVec2 {
+        let body = &self.bodies[idx];
+        let orbital_pos = body.orbit.as_ref().map_or(DVec2::ZERO, |o| o.position_at_time(time));
+        let parent_pos = body.parent.map_or(DVec2::ZERO, |p| self.body_position(p, time));
+        parent_pos + orbital_pos
+    }
+
+    /// Get the mass of a body's gravitational parent (for orbit calculations).
+    pub fn parent_mass(&self, idx: usize) -> f64 {
+        self.bodies[idx].parent.map_or(0.0, |p| self.bodies[p].mass)
+    }
+
+    /// Get indices of all inhabited bodies.
+    pub fn inhabited_indices(&self) -> Vec<usize> {
+        self.bodies.iter().enumerate().filter(|(_, b)| b.inhabited).map(|(i, _)| i).collect()
+    }
+
+    /// Approximate distance between two bodies' orbits around the star.
+    /// For moons, uses the parent planet's orbital radius.
+    pub fn approx_star_distance(&self, idx: usize) -> f64 {
+        let body = &self.bodies[idx];
+        match body.body_type {
+            BodyType::Star => 0.0,
+            BodyType::Moon => {
+                // Use parent's distance from star
+                body.parent.map_or(0.0, |p| self.approx_star_distance(p))
+            }
+            _ => body.orbit.as_ref().map_or(0.0, |o| o.semi_major_axis),
+        }
+    }
+
+    /// Find the first inhabited body (used for starting location).
+    pub fn first_inhabited(&self) -> Option<usize> {
+        self.bodies.iter().position(|b| b.inhabited)
+    }
+}
+
+const SYLLABLES: &[&str] = &[
+    "al", "an", "ar", "as", "ax", "el", "en", "er", "es", "il", "in", "ir", "is", "ol", "on", "or",
+    "os", "ul", "un", "ba", "be", "bi", "bo", "ca", "ce", "ci", "co", "da", "de", "di", "do", "fa",
+    "fe", "fi", "fo", "ga", "ge", "gi", "go", "ha", "he", "hi", "ho", "ka", "ke", "ki", "ko", "la",
+    "le", "li", "lo", "ma", "me", "mi", "mo", "na", "ne", "ni", "no", "pa", "pe", "pi", "po", "ra",
+    "re", "ri", "ro", "sa", "se", "si", "so", "ta", "te", "ti", "to", "va", "ve", "vi", "vo", "xa",
+    "xe", "xi", "za", "ze", "zi", "zo", "tha", "pho", "tra", "sta", "gra", "pri",
+];
+
+const PLANET_PREFIXES: &[&str] = &[
+    "Jupo", "Sata", "Nepu", "Ura", "Cero", "Venu", "Mera", "Plu", "Eri", "Hau", "Make", "Sedo",
+    "Orcu", "Varo", "Ixo", "Quao", "Gon", "Thera", "Axi", "Pala",
+];
+
+const PLANET_SUFFIXES: &[&str] = &[
+    "ter", "nus", "rne", "ton", "res", "lia", "nis", "tus", "ra", "ron", "cia", "dor", "phis",
+    "mus", "via", "nix", "ber", "dan", "sis", "pho",
+];
+
+fn pick_str<'a>(rng: &mut Rng, items: &[&'a str]) -> &'a str {
+    items[rng.gen_usize(0, items.len())]
+}
+
+fn generate_name(rng: &mut Rng) -> String {
+    let count = rng.gen_usize(2, 4);
+    let mut name = String::new();
+    for _ in 0..count {
+        name.push_str(pick_str(rng, SYLLABLES));
+    }
+    let mut chars = name.chars();
+    chars.next().map_or_else(String::new, |c| {
+        let upper: String = c.to_uppercase().collect();
+        upper + chars.as_str()
+    })
+}
+
+fn generate_planet_name(rng: &mut Rng) -> String {
+    let prefix = pick_str(rng, PLANET_PREFIXES);
+    let suffix = pick_str(rng, PLANET_SUFFIXES);
+    format!("{prefix}{suffix}")
+}
+
+const fn roman(n: usize) -> &'static str {
+    match n {
+        1 => "I",
+        2 => "II",
+        3 => "III",
+        4 => "IV",
+        5 => "V",
+        6 => "VI",
+        7 => "VII",
+        8 => "VIII",
+        9 => "IX",
+        10 => "X",
+        11 => "XI",
+        12 => "XII",
+        13 => "XIII",
+        14 => "XIV",
+        15 => "XV",
+        16 => "XVI",
+        17 => "XVII",
+        18 => "XVIII",
+        19 => "XIX",
+        20 => "XX",
+        21 => "XXI",
+        22 => "XXII",
+        23 => "XXIII",
+        24 => "XXIV",
+        25 => "XXV",
+        _ => "?",
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::float_cmp)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_generate_system() {
+        let system = SolarSystem::generate(42);
+        assert!(system.bodies.len() > 100, "should have many bodies");
+    }
+
+    #[test]
+    fn test_star_is_first() {
+        let system = SolarSystem::generate(42);
+        assert_eq!(system.bodies[0].body_type, BodyType::Star);
+        assert_eq!(system.bodies[0].name, "Sol");
+    }
+
+    #[test]
+    fn test_inhabited_count() {
+        let system = SolarSystem::generate(42);
+        let inhabited = system.inhabited_indices();
+        assert!(inhabited.len() > 100);
+    }
+
+    #[test]
+    fn test_body_position_star() {
+        let system = SolarSystem::generate(42);
+        let pos = system.body_position(0, 0.0);
+        assert_eq!(pos, DVec2::ZERO);
+    }
+
+    #[test]
+    fn test_body_position_planet() {
+        let system = SolarSystem::generate(42);
+        // Find first planet (not star)
+        let planet_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Rocky).unwrap();
+        let pos = system.body_position(planet_idx, 0.0);
+        assert!(pos.length() > 0.0);
+    }
+
+    #[test]
+    fn test_body_position_moon() {
+        let system = SolarSystem::generate(42);
+        let moon_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Moon).unwrap();
+        let pos = system.body_position(moon_idx, 0.0);
+        assert!(pos.length() > 0.0);
+    }
+
+    #[test]
+    fn test_parent_mass() {
+        let system = SolarSystem::generate(42);
+        assert_eq!(system.parent_mass(0), 0.0); // Star has no parent
+        let planet_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Rocky).unwrap();
+        assert!((system.parent_mass(planet_idx) - STAR_MASS).abs() < 1.0);
+    }
+
+    #[test]
+    fn test_first_inhabited() {
+        let system = SolarSystem::generate(42);
+        let first = system.first_inhabited();
+        assert!(first.is_some());
+        assert!(system.bodies[first.unwrap()].inhabited);
+    }
+
+    #[test]
+    fn test_inhabited_have_markets() {
+        let system = SolarSystem::generate(42);
+        for &idx in &system.inhabited_indices() {
+            let body = &system.bodies[idx];
+            assert!(body.settlement.is_some(), "{} should have settlement", body.name);
+            assert!(body.market.is_some(), "{} should have market", body.name);
+        }
+    }
+
+    #[test]
+    fn test_generate_name_nonempty() {
+        let mut rng = Rng::new(42);
+        for _ in 0..100 {
+            let name = generate_name(&mut rng);
+            assert!(!name.is_empty());
+            assert!(name.chars().next().unwrap().is_uppercase());
+        }
+    }
+
+    #[test]
+    fn test_generate_planet_name() {
+        let mut rng = Rng::new(42);
+        for _ in 0..20 {
+            let name = generate_planet_name(&mut rng);
+            assert!(name.len() >= 4);
+        }
+    }
+
+    #[test]
+    fn test_roman_numerals() {
+        assert_eq!(roman(1), "I");
+        assert_eq!(roman(4), "IV");
+        assert_eq!(roman(10), "X");
+        assert_eq!(roman(25), "XXV");
+        assert_eq!(roman(26), "?");
+    }
+
+    #[test]
+    fn test_body_type_colors() {
+        for bt in [
+            BodyType::Star,
+            BodyType::GasGiant,
+            BodyType::IceGiant,
+            BodyType::Rocky,
+            BodyType::Moon,
+            BodyType::Planetoid,
+        ] {
+            let c = bt.color();
+            assert!(c[0] >= 0.0 && c[0] <= 1.0);
+            assert!(c[1] >= 0.0 && c[1] <= 1.0);
+            assert!(c[2] >= 0.0 && c[2] <= 1.0);
+        }
+    }
+
+    #[test]
+    fn test_approx_star_distance() {
+        let system = SolarSystem::generate(42);
+        assert_eq!(system.approx_star_distance(0), 0.0); // Star
+        let planet_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Rocky).unwrap();
+        let dist = system.approx_star_distance(planet_idx);
+        assert!(dist > 0.3 * AU);
+        assert!(dist < 2.0 * AU);
+    }
+
+    #[test]
+    fn test_approx_star_distance_moon() {
+        let system = SolarSystem::generate(42);
+        let moon_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Moon).unwrap();
+        let dist = system.approx_star_distance(moon_idx);
+        // Moon's star distance should be its parent's orbital distance
+        assert!(dist > 0.0);
+    }
+
+    #[test]
+    fn test_deterministic_generation() {
+        let a = SolarSystem::generate(42);
+        let b = SolarSystem::generate(42);
+        assert_eq!(a.bodies.len(), b.bodies.len());
+        for (ba, bb) in a.bodies.iter().zip(b.bodies.iter()) {
+            assert_eq!(ba.name, bb.name);
+            assert_eq!(ba.inhabited, bb.inhabited);
+        }
+    }
+
+    #[test]
+    fn test_render_radius_positive() {
+        for bt in [
+            BodyType::Star,
+            BodyType::GasGiant,
+            BodyType::IceGiant,
+            BodyType::Rocky,
+            BodyType::Moon,
+            BodyType::Planetoid,
+        ] {
+            assert!(bt.render_radius() > 0.0);
+        }
+    }
+}

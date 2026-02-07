@@ -247,6 +247,6 @@ install-tools:
 doc:
 	cargo doc --no-deps --open
 
-# Run the CLI (if cli feature is enabled)
+# Run the game (requires gui feature and display)
 run *ARGS:
-	cargo run --features cli -- {{ARGS}}
+	cargo run --features gui -- {{ARGS}}

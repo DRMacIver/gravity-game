@@ -1,9 +1,6 @@
-//! Integration tests for gravity_game.
-
-use gravity_game::greet;
+//! Integration tests for `gravity_game`.
 
 #[test]
-fn integration_test_greet() {
-    let result = greet("Integration");
-    assert!(result.contains("Integration"));
+fn test_version_exists() {
+    assert!(!gravity_game::VERSION.is_empty());
 }
