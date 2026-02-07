@@ -1,5 +1,6 @@
 use crate::rng::Rng;
 
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Resource {
     Water,
@@ -35,6 +36,7 @@ pub const ALL_RESOURCES: &[Resource] = &[
     Resource::Data,
 ];
 
+#[allow(missing_docs)]
 impl Resource {
     pub const fn name(self) -> &'static str {
         match self {

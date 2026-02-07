@@ -11,6 +11,8 @@
 mod economy;
 mod events;
 mod game;
+#[cfg(feature = "gui")]
+mod input_state;
 mod orbit;
 #[cfg(feature = "gui")]
 mod render;
@@ -32,4 +34,18 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(feature = "gui")]
 pub async fn run() {
     render::run_app().await;
+}
+
+/// Re-exports for the screenshot integration test binary.
+#[cfg(feature = "gui")]
+#[doc(hidden)]
+#[allow(missing_docs)]
+pub mod test_harness {
+    pub use crate::economy::Resource;
+    pub use crate::events::{Event, EventType, Mission};
+    pub use crate::game::{Camera, DragState, Game, GameState, SuggestedTransfer, UiPanel};
+    pub use crate::input_state::InputState;
+    pub use crate::render::{run_game_frame, run_tutorial_frame, FrameResult};
+    pub use crate::ship::UpgradeType;
+    pub use crate::tutorial::{TutorialPhase, TutorialState, TutorialStep};
 }

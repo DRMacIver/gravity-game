@@ -13,6 +13,7 @@ Cargo.lock
 lcov.info
 screenshot.png
 gravity_save.db
+tests/snapshots/actual/
 .claude-reliability/
 
 # claude-reliability managed

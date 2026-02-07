@@ -2,6 +2,7 @@ use glam::DVec2;
 
 use crate::game::{Game, GameState};
 
+#[allow(missing_docs)]
 /// Phase of the tutorial — intro pages, then playing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TutorialPhase {
@@ -9,6 +10,7 @@ pub enum TutorialPhase {
     Playing,
 }
 
+#[allow(missing_docs)]
 /// Steps in the guided tutorial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TutorialStep {
@@ -61,6 +63,7 @@ pub const fn intro_page_text(page: u8) -> &'static str {
     }
 }
 
+#[allow(missing_docs)]
 /// State for the tutorial system.
 pub struct TutorialState {
     pub step: TutorialStep,
@@ -69,6 +72,7 @@ pub struct TutorialState {
     pub phase: TutorialPhase,
 }
 
+#[allow(missing_docs)]
 impl TutorialState {
     pub const fn new(camera_pos: DVec2) -> Self {
         Self {

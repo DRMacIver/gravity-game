@@ -15,6 +15,11 @@ name = "gravity-game"
 path = "src/main.rs"
 required-features = ["gui"]
 
+[[bin]]
+name = "screenshot-test"
+path = "src/bin/screenshot_test.rs"
+required-features = ["gui"]
+
 [features]
 default = []
 gui = ["dep:macroquad", "dep:env_logger"]

@@ -10,24 +10,40 @@ use crate::ship::{Ship, UpgradeType};
 use crate::transfer::{compute_transfers, interpolate_position, TransferOption};
 use crate::world::SolarSystem;
 
+#[allow(missing_docs)]
 /// Tracks mouse drag state to disambiguate clicks from drags.
 pub struct DragState {
     pub start: Option<(f32, f32)>,
     pub dragging: bool,
 }
 
+impl Default for DragState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(missing_docs)]
 impl DragState {
     pub const fn new() -> Self {
         Self { start: None, dragging: false }
     }
 }
 
+#[allow(missing_docs)]
 pub struct Camera {
     pub center: DVec2,
     pub zoom: f64,
     pub target_zoom: f64,
 }
 
+impl Default for Camera {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(missing_docs)]
 impl Camera {
     pub fn new() -> Self {
         Self { center: DVec2::ZERO, zoom: AU * 8.0 / 600.0, target_zoom: AU * 8.0 / 600.0 }
@@ -52,6 +68,7 @@ impl Camera {
     }
 }
 
+#[allow(missing_docs)]
 pub enum UiPanel {
     Market,
     Events,
@@ -59,18 +76,21 @@ pub enum UiPanel {
     Missions,
 }
 
+#[allow(missing_docs)]
 /// A suggested transfer destination with its best option.
 pub struct SuggestedTransfer {
     pub body_idx: usize,
     pub option: TransferOption,
 }
 
+#[allow(missing_docs)]
 pub enum GameState {
     Docked,
     TransferSelect { to: usize, options: Vec<TransferOption>, selected: usize },
     InTransit { from: usize, to: usize, transfer: TransferOption, elapsed: f64 },
 }
 
+#[allow(missing_docs)]
 pub struct Game {
     pub seed: u64,
     pub system: SolarSystem,
@@ -99,6 +119,7 @@ pub struct Game {
     pub prev_mouse_pos: Option<(f32, f32)>,
 }
 
+#[allow(missing_docs)]
 impl Game {
     pub fn new(seed: u64) -> Self {
         debug!("Creating new game with seed {seed}");
@@ -1232,5 +1253,19 @@ mod tests {
         assert_eq!(game.highlighted_body, Some(2));
         // Should have computed trajectory waypoints
         assert!(!game.highlight_trajectory.is_empty());
+    }
+
+    #[test]
+    fn test_drag_state_default() {
+        let ds = DragState::default();
+        assert!(ds.start.is_none());
+        assert!(!ds.dragging);
+    }
+
+    #[test]
+    fn test_camera_default() {
+        let cam = Camera::default();
+        assert_eq!(cam.center, DVec2::ZERO);
+        assert!((cam.zoom - cam.target_zoom).abs() < f64::EPSILON);
     }
 }

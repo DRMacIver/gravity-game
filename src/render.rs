@@ -1,6 +1,7 @@
 use macroquad::prelude::*;
 
 use crate::game::{Game, GameState, UiPanel};
+use crate::input_state::InputState;
 use crate::orbit::AU;
 use crate::save;
 use crate::ship::{UpgradeType, ALL_UPGRADES};
@@ -33,8 +34,11 @@ enum MenuChoice {
     None,
 }
 
-enum FrameResult {
+/// Result of processing a single game frame.
+pub enum FrameResult {
+    /// Keep running.
     Continue,
+    /// Save and return to main menu.
     SaveAndMenu,
 }
 
@@ -46,9 +50,10 @@ pub async fn run_app() {
     loop {
         match screen {
             AppScreen::MainMenu => {
+                let input = InputState::capture();
                 clear_background(BG);
                 let has_save = save::save_exists(&save_path);
-                let choice = draw_main_menu(has_save);
+                let choice = draw_main_menu(has_save, &input);
                 match choice {
                     MenuChoice::NewGame => {
                         let seed = macroquad::miniquad::date::now() as u64;
@@ -59,7 +64,6 @@ pub async fn run_app() {
                             match save::load_game(&save_path) {
                                 Ok(game) => screen = AppScreen::Playing(game),
                                 Err(e) => {
-                                    // Show error briefly and stay on menu
                                     draw_text(
                                         &format!("Load failed: {e}"),
                                         screen_width() / 2.0 - 100.0,
@@ -81,10 +85,12 @@ pub async fn run_app() {
                 next_frame().await;
             }
             AppScreen::Playing(ref mut game) => {
-                let result = run_game_frame(game);
+                let input = InputState::capture();
+                let result = run_game_frame(game, &input);
                 // Manual save: Ctrl+S or F5
-                let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
-                if (ctrl && is_key_pressed(KeyCode::S)) || is_key_pressed(KeyCode::F5) {
+                let ctrl = input.is_key_down(KeyCode::LeftControl)
+                    || input.is_key_down(KeyCode::RightControl);
+                if (ctrl && input.is_key_pressed(KeyCode::S)) || input.is_key_pressed(KeyCode::F5) {
                     let _ = save::save_game(game, &save_path);
                     game.notifications.push(("Game saved".to_string(), 3.0));
                 }
@@ -100,58 +106,9 @@ pub async fn run_app() {
                 next_frame().await;
             }
             AppScreen::Tutorial(ref mut game, ref mut tut) => {
-                if tut.is_intro() {
-                    // Intro screens
-                    clear_background(BG);
-                    draw_tutorial_intro(tut);
-                    if is_key_pressed(KeyCode::Enter) {
-                        tut.advance_intro();
-                    }
-                } else {
-                    handle_input(game);
-                    // O key for suggestions while docked
-                    if is_key_pressed(KeyCode::O) && matches!(game.state, GameState::Docked) {
-                        if game.show_suggestions {
-                            game.show_suggestions = false;
-                        } else {
-                            game.compute_suggestions();
-                        }
-                    }
-                    handle_suggestions_input(game);
-
-                    game.update(f64::from(get_frame_time()));
-
-                    // Camera follows ship during transit
-                    if matches!(game.state, GameState::InTransit { .. }) {
-                        game.camera.center = game.ship_position();
-                    }
-
-                    clear_background(BG);
-                    draw_system_map(game);
-                    draw_suggestions_trajectories(game);
-                    draw_ship(game);
-                    draw_ui(game);
-                    draw_suggestions_panel(game);
-                    draw_route_panel(game);
-                    draw_notifications(game);
-                    draw_hud(game);
-                    draw_tutorial_overlay(tut);
-
-                    // Check advancement
-                    if tut.check_advance(game) {
-                        tut.advance();
-                    }
-                    tut.step_timer += f64::from(get_frame_time());
-
-                    // Enter skips to next step (when not in transfer)
-                    if is_key_pressed(KeyCode::Enter)
-                        && !matches!(game.state, GameState::TransferSelect { .. })
-                    {
-                        tut.advance();
-                    }
-                }
-                // Escape exits tutorial (shared between intro and playing)
-                if is_key_pressed(KeyCode::Escape) {
+                let input = InputState::capture();
+                let exit = run_tutorial_frame(game, tut, &input);
+                if exit {
                     screen = AppScreen::MainMenu;
                 }
                 next_frame().await;
@@ -161,7 +118,7 @@ pub async fn run_app() {
 }
 
 #[allow(clippy::useless_let_if_seq)]
-fn draw_main_menu(has_save: bool) -> MenuChoice {
+fn draw_main_menu(has_save: bool, input: &InputState) -> MenuChoice {
     let sw = screen_width();
     let sh = screen_height();
     let cx = sw / 2.0;
@@ -179,25 +136,33 @@ fn draw_main_menu(has_save: bool) -> MenuChoice {
 
     let mut choice = MenuChoice::None;
 
-    if menu_button(btn_x, btn_y, MENU_BTN_W, MENU_BTN_H, "NEW GAME", true) {
+    if menu_button(btn_x, btn_y, MENU_BTN_W, MENU_BTN_H, "NEW GAME", true, input) {
         choice = MenuChoice::NewGame;
     }
     btn_y += MENU_BTN_H + 12.0;
 
-    if menu_button(btn_x, btn_y, MENU_BTN_W, MENU_BTN_H, "CONTINUE", has_save) {
+    if menu_button(btn_x, btn_y, MENU_BTN_W, MENU_BTN_H, "CONTINUE", has_save, input) {
         choice = MenuChoice::Continue;
     }
     btn_y += MENU_BTN_H + 12.0;
 
-    if menu_button(btn_x, btn_y, MENU_BTN_W, MENU_BTN_H, "TUTORIAL", true) {
+    if menu_button(btn_x, btn_y, MENU_BTN_W, MENU_BTN_H, "TUTORIAL", true, input) {
         choice = MenuChoice::Tutorial;
     }
 
     choice
 }
 
-fn menu_button(x: f32, y: f32, w: f32, h: f32, label: &str, enabled: bool) -> bool {
-    let (mx, my) = mouse_position();
+fn menu_button(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: &str,
+    enabled: bool,
+    input: &InputState,
+) -> bool {
+    let (mx, my) = input.mouse_position();
     let hovered = enabled && mx >= x && mx <= x + w && my >= y && my <= y + h;
     let bg = if !enabled {
         Color::new(0.02, 0.04, 0.03, 0.7)
@@ -214,31 +179,87 @@ fn menu_button(x: f32, y: f32, w: f32, h: f32, label: &str, enabled: bool) -> bo
     let text_w = label.len() as f32 * 12.0;
     draw_text(label, x + (w - text_w) / 2.0, y + h / 2.0 + 8.0, 24.0, text_color);
 
-    hovered && is_mouse_button_pressed(MouseButton::Left)
+    hovered && input.is_mouse_button_pressed(MouseButton::Left)
 }
 
-fn run_game_frame(game: &mut Game) -> FrameResult {
-    handle_input(game);
+/// Process one tutorial frame.  Returns `true` if the tutorial should exit.
+pub fn run_tutorial_frame(game: &mut Game, tut: &mut TutorialState, input: &InputState) -> bool {
+    if tut.is_intro() {
+        clear_background(BG);
+        draw_tutorial_intro(tut);
+        if input.is_key_pressed(KeyCode::Enter) {
+            tut.advance_intro();
+        }
+    } else {
+        handle_input(game, input);
+        // O key for suggestions while docked
+        if input.is_key_pressed(KeyCode::O) && matches!(game.state, GameState::Docked) {
+            if game.show_suggestions {
+                game.show_suggestions = false;
+            } else {
+                game.compute_suggestions();
+            }
+        }
+        handle_suggestions_input(game, input);
+
+        game.update(f64::from(input.frame_time()));
+
+        // Camera follows ship during transit
+        if matches!(game.state, GameState::InTransit { .. }) {
+            game.camera.center = game.ship_position();
+        }
+
+        clear_background(BG);
+        draw_system_map(game);
+        draw_suggestions_trajectories(game);
+        draw_ship(game);
+        draw_ui(game, input);
+        draw_suggestions_panel(game);
+        draw_route_panel(game, input);
+        draw_notifications(game);
+        draw_hud(game);
+        draw_tutorial_overlay(tut);
+
+        // Check advancement
+        if tut.check_advance(game) {
+            tut.advance();
+        }
+        tut.step_timer += f64::from(input.frame_time());
+
+        // Enter skips to next step (when not in transfer)
+        if input.is_key_pressed(KeyCode::Enter)
+            && !matches!(game.state, GameState::TransferSelect { .. })
+        {
+            tut.advance();
+        }
+    }
+    // Escape exits tutorial (shared between intro and playing)
+    input.is_key_pressed(KeyCode::Escape)
+}
+
+/// Process one game frame. Returns whether to save-and-menu.
+pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
+    handle_input(game, input);
 
     // O key for suggestions while docked
-    if is_key_pressed(KeyCode::O) && matches!(game.state, GameState::Docked) {
+    if input.is_key_pressed(KeyCode::O) && matches!(game.state, GameState::Docked) {
         if game.show_suggestions {
             game.show_suggestions = false;
         } else {
             game.compute_suggestions();
         }
     }
-    handle_suggestions_input(game);
+    handle_suggestions_input(game, input);
 
     // Escape while docked and not showing suggestions → save and return to menu
-    if is_key_pressed(KeyCode::Escape)
+    if input.is_key_pressed(KeyCode::Escape)
         && matches!(game.state, GameState::Docked)
         && !game.show_suggestions
     {
         return FrameResult::SaveAndMenu;
     }
 
-    game.update(f64::from(get_frame_time()));
+    game.update(f64::from(input.frame_time()));
 
     // Camera follows ship during transit
     if matches!(game.state, GameState::InTransit { .. }) {
@@ -249,9 +270,9 @@ fn run_game_frame(game: &mut Game) -> FrameResult {
     draw_system_map(game);
     draw_suggestions_trajectories(game);
     draw_ship(game);
-    draw_ui(game);
+    draw_ui(game, input);
     draw_suggestions_panel(game);
-    draw_route_panel(game);
+    draw_route_panel(game, input);
     draw_notifications(game);
     draw_hud(game);
 
@@ -316,7 +337,7 @@ fn draw_tutorial_intro(tut: &TutorialState) {
     draw_text("[Enter] Continue  [Esc] Exit", sw / 2.0 - 120.0, sh - 35.0, 18.0, DIM_TEXT);
 }
 
-fn handle_suggestions_input(game: &mut Game) {
+fn handle_suggestions_input(game: &mut Game, input: &InputState) {
     if !game.show_suggestions || game.suggested_transfers.is_empty() {
         return;
     }
@@ -334,7 +355,7 @@ fn handle_suggestions_input(game: &mut Game) {
         KeyCode::Key9,
     ];
     for (i, &key) in keys.iter().enumerate() {
-        if is_key_pressed(key) && i < game.suggested_transfers.len() {
+        if input.is_key_pressed(key) && i < game.suggested_transfers.len() {
             let body_idx = game.suggested_transfers[i].body_idx;
             game.show_suggestions = false;
             game.suggested_transfers.clear();
@@ -344,7 +365,7 @@ fn handle_suggestions_input(game: &mut Game) {
     }
 
     // Escape hides suggestions
-    if is_key_pressed(KeyCode::Escape) {
+    if input.is_key_pressed(KeyCode::Escape) {
         game.show_suggestions = false;
         game.suggested_transfers.clear();
     }
@@ -382,7 +403,7 @@ fn draw_suggestions_panel(game: &Game) {
     draw_text("[Esc] Close  [1-9] Select", px + 8.0, y + 10.0, 16.0, DIM_TEXT);
 }
 
-fn draw_route_panel(game: &mut Game) {
+fn draw_route_panel(game: &mut Game, input: &InputState) {
     let Some(route) = &game.planned_route else {
         return;
     };
@@ -432,12 +453,12 @@ fn draw_route_panel(game: &mut Game) {
     );
     y += 26.0;
 
-    if show_alt && simple_button(13.0, y, 130.0, 24.0, "Use cheapest") {
+    if show_alt && simple_button(13.0, y, 130.0, 24.0, "Use cheapest", input) {
         game.planned_route = game.cheapest_route.clone();
     }
 
     y += 30.0;
-    if simple_button(13.0, y, 130.0, 24.0, "Clear route") {
+    if simple_button(13.0, y, 130.0, 24.0, "Clear route", input) {
         game.planned_route = None;
         game.fastest_route = None;
         game.cheapest_route = None;
@@ -454,16 +475,16 @@ fn draw_suggestions_trajectories(game: &Game) {
     }
 }
 
-fn handle_input(game: &mut Game) {
+fn handle_input(game: &mut Game, input: &InputState) {
     let sw = screen_width();
     let sh = screen_height();
-    let (mx, my) = mouse_position();
+    let (mx, my) = input.mouse_position();
 
     // Compute pixel delta from previous frame
     let pixel_delta = game.prev_mouse_pos.map_or((0.0, 0.0), |(px, py)| (mx - px, my - py));
 
     // Zoom with scroll wheel
-    let scroll = mouse_wheel().1;
+    let scroll = input.mouse_wheel_y();
     if scroll != 0.0 {
         let factor = if scroll > 0.0 { 0.8 } else { 1.25 };
         game.camera.target_zoom *= factor;
@@ -472,44 +493,44 @@ fn handle_input(game: &mut Game) {
     }
 
     // Pan with right mouse button or WASD
-    if is_mouse_button_down(MouseButton::Right) {
+    if input.is_mouse_button_down(MouseButton::Right) {
         game.camera.center.x -= f64::from(pixel_delta.0) * game.camera.zoom;
         game.camera.center.y += f64::from(pixel_delta.1) * game.camera.zoom;
     }
 
     let pan_speed = game.camera.zoom * 400.0;
-    let dt = f64::from(get_frame_time());
-    if is_key_down(KeyCode::W) || is_key_down(KeyCode::Up) {
+    let dt = f64::from(input.frame_time());
+    if input.is_key_down(KeyCode::W) || input.is_key_down(KeyCode::Up) {
         game.camera.center.y += pan_speed * dt;
     }
-    if is_key_down(KeyCode::S) || is_key_down(KeyCode::Down) {
+    if input.is_key_down(KeyCode::S) || input.is_key_down(KeyCode::Down) {
         game.camera.center.y -= pan_speed * dt;
     }
-    if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) {
+    if input.is_key_down(KeyCode::A) || input.is_key_down(KeyCode::Left) {
         game.camera.center.x -= pan_speed * dt;
     }
-    if is_key_down(KeyCode::D) || is_key_down(KeyCode::Right) {
+    if input.is_key_down(KeyCode::D) || input.is_key_down(KeyCode::Right) {
         game.camera.center.x += pan_speed * dt;
     }
 
     // Time controls
-    if is_key_pressed(KeyCode::Space) {
+    if input.is_key_pressed(KeyCode::Space) {
         game.paused = !game.paused;
     }
-    if is_key_pressed(KeyCode::Equal) || is_key_pressed(KeyCode::KpAdd) {
+    if input.is_key_pressed(KeyCode::Equal) || input.is_key_pressed(KeyCode::KpAdd) {
         game.time_warp = (game.time_warp * 2.0).min(100_000.0);
     }
-    if is_key_pressed(KeyCode::Minus) || is_key_pressed(KeyCode::KpSubtract) {
+    if input.is_key_pressed(KeyCode::Minus) || input.is_key_pressed(KeyCode::KpSubtract) {
         game.time_warp = (game.time_warp / 2.0).max(1.0);
     }
 
     // Escape to cancel transfer select (not docked — docked escape is handled in run_game_frame)
-    if is_key_pressed(KeyCode::Escape) {
+    if input.is_key_pressed(KeyCode::Escape) {
         game.cancel_transfer();
     }
 
     // Tab cycle panels
-    if is_key_pressed(KeyCode::Tab) && matches!(game.state, GameState::Docked) {
+    if input.is_key_pressed(KeyCode::Tab) && matches!(game.state, GameState::Docked) {
         game.ui_panel = match &game.ui_panel {
             Some(UiPanel::Market) => Some(UiPanel::Events),
             Some(UiPanel::Events) => Some(UiPanel::Upgrades),
@@ -519,21 +540,21 @@ fn handle_input(game: &mut Game) {
     }
 
     // Enter to launch
-    if is_key_pressed(KeyCode::Enter) {
+    if input.is_key_pressed(KeyCode::Enter) {
         game.launch_transfer();
     }
 
     // R to refuel
-    if is_key_pressed(KeyCode::R) && matches!(game.state, GameState::Docked) {
+    if input.is_key_pressed(KeyCode::R) && matches!(game.state, GameState::Docked) {
         game.refuel();
     }
 
     // Left mouse button drag-to-pan / click
-    if is_mouse_button_pressed(MouseButton::Left) {
+    if input.is_mouse_button_pressed(MouseButton::Left) {
         game.drag.start = Some((mx, my));
         game.drag.dragging = false;
     }
-    if is_mouse_button_down(MouseButton::Left) {
+    if input.is_mouse_button_down(MouseButton::Left) {
         if let Some((sx, sy)) = game.drag.start {
             if !game.drag.dragging && (mx - sx).hypot(my - sy) > 5.0 {
                 game.drag.dragging = true;
@@ -544,7 +565,7 @@ fn handle_input(game: &mut Game) {
             }
         }
     }
-    if is_mouse_button_released(MouseButton::Left) {
+    if input.is_mouse_button_released(MouseButton::Left) {
         if !game.drag.dragging {
             if let Some((sx, sy)) = game.drag.start {
                 // Treat as click — only if not on the panel
@@ -557,18 +578,20 @@ fn handle_input(game: &mut Game) {
         game.drag.dragging = false;
     }
 
-    // Trade amount adjustment
-    if is_key_pressed(KeyCode::Key1) {
-        game.trade_amount = 10.0;
-    }
-    if is_key_pressed(KeyCode::Key2) {
-        game.trade_amount = 50.0;
-    }
-    if is_key_pressed(KeyCode::Key3) {
-        game.trade_amount = 100.0;
-    }
-    if is_key_pressed(KeyCode::Key4) {
-        game.trade_amount = 500.0;
+    // Trade amount adjustment (only when suggestions not showing)
+    if !game.show_suggestions {
+        if input.is_key_pressed(KeyCode::Key1) {
+            game.trade_amount = 10.0;
+        }
+        if input.is_key_pressed(KeyCode::Key2) {
+            game.trade_amount = 50.0;
+        }
+        if input.is_key_pressed(KeyCode::Key3) {
+            game.trade_amount = 100.0;
+        }
+        if input.is_key_pressed(KeyCode::Key4) {
+            game.trade_amount = 500.0;
+        }
     }
 
     // Store current mouse position for next frame's delta
@@ -831,17 +854,17 @@ fn draw_ship(game: &Game) {
     }
 }
 
-fn draw_ui(game: &mut Game) {
+fn draw_ui(game: &mut Game, input: &InputState) {
     let sw = screen_width();
     let sh = screen_height();
     let px = sw - PANEL_W - 5.0;
 
     match &game.state {
         GameState::Docked => {
-            draw_docked_ui(game, px, sh);
+            draw_docked_ui(game, px, sh, input);
         }
         GameState::TransferSelect { .. } => {
-            draw_transfer_select_ui(game, px, sh);
+            draw_transfer_select_ui(game, px, sh, input);
         }
         GameState::InTransit { .. } => {
             draw_transit_ui(game, px, sh);
@@ -855,18 +878,18 @@ fn draw_panel_bg(x: f32, y: f32, w: f32, h: f32, title: &str) {
     draw_text(title, x + 8.0, y + 22.0, 24.0, BRIGHT);
 }
 
-fn simple_button(x: f32, y: f32, w: f32, h: f32, label: &str) -> bool {
-    let (mx, my) = mouse_position();
+fn simple_button(x: f32, y: f32, w: f32, h: f32, label: &str, input: &InputState) -> bool {
+    let (mx, my) = input.mouse_position();
     let hovered = mx >= x && mx <= x + w && my >= y && my <= y + h;
     let bg =
         if hovered { Color::new(0.0, 0.2, 0.1, 0.9) } else { Color::new(0.0, 0.08, 0.05, 0.9) };
     draw_rectangle(x, y, w, h, bg);
     draw_rectangle_lines(x, y, w, h, 1.0, BORDER);
     draw_text(label, x + 4.0, y + h - 6.0, 18.0, TEXT);
-    hovered && is_mouse_button_pressed(MouseButton::Left)
+    hovered && input.is_mouse_button_pressed(MouseButton::Left)
 }
 
-fn draw_docked_ui(game: &mut Game, px: f32, sh: f32) {
+fn draw_docked_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
     let Some(body_idx) = game.docked_at else {
         return;
     };
@@ -902,8 +925,8 @@ fn draw_docked_ui(game: &mut Game, px: f32, sh: f32) {
         draw_rectangle_lines(tx, y, tab_w, 28.0, 1.0, BORDER);
         let tc = if active { BRIGHT } else { DIM_TEXT };
         draw_text(tab, tx + 4.0, y + 20.0, 18.0, tc);
-        if is_mouse_button_pressed(MouseButton::Left) {
-            let (mx, my) = mouse_position();
+        if input.is_mouse_button_pressed(MouseButton::Left) {
+            let (mx, my) = input.mouse_position();
             if mx >= tx && mx <= tx + tab_w && my >= y && my <= y + 28.0 {
                 game.ui_panel = Some(match i {
                     0 => UiPanel::Market,
@@ -917,15 +940,15 @@ fn draw_docked_ui(game: &mut Game, px: f32, sh: f32) {
     y += 33.0;
 
     match &game.ui_panel {
-        Some(UiPanel::Market) => draw_market_panel(game, px, y, sh),
-        Some(UiPanel::Events) => draw_events_panel(game, px, y, sh),
-        Some(UiPanel::Upgrades) => draw_upgrades_panel(game, px, y, sh),
-        Some(UiPanel::Missions) => draw_missions_panel(game, px, y, sh),
+        Some(UiPanel::Market) => draw_market_panel(game, px, y, sh, input),
+        Some(UiPanel::Events) => draw_events_panel(game, px, y, sh, input),
+        Some(UiPanel::Upgrades) => draw_upgrades_panel(game, px, y, sh, input),
+        Some(UiPanel::Missions) => draw_missions_panel(game, px, y, sh, input),
         None => {}
     }
 }
 
-fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
+fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &InputState) {
     let Some(body_idx) = game.docked_at else {
         return;
     };
@@ -955,6 +978,7 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
             "REFUEL (Fuel: {:.0}% | {:.0}/{:.0} kg)",
             fuel_pct, game.ship.fuel, game.ship.fuel_capacity
         ),
+        input,
     ) {
         game.refuel();
     }
@@ -984,10 +1008,10 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
             draw_text(&format!("{:.1}", entry.sell_price), px + 210.0, y + 18.0, 17.0, TEXT);
             draw_text(&format!("{have:.0}"), px + 270.0, y + 18.0, 17.0, TEXT);
 
-            if simple_button(px + 325.0, y, 30.0, 24.0, "B") {
+            if simple_button(px + 325.0, y, 30.0, 24.0, "B", input) {
                 game.buy_resource(entry.resource);
             }
-            if simple_button(px + 360.0, y, 30.0, 24.0, "S") {
+            if simple_button(px + 360.0, y, 30.0, 24.0, "S", input) {
                 game.sell_resource(entry.resource);
             }
             y += LINE_H;
@@ -995,7 +1019,7 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
     }
 }
 
-fn draw_events_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
+fn draw_events_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &InputState) {
     let panel_h = sh - y - 5.0;
     draw_panel_bg(px, y, PANEL_W, panel_h, "EVENTS");
     y += 25.0;
@@ -1021,12 +1045,13 @@ fn draw_events_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
             draw_text(line, px + 8.0, y + 18.0, 17.0, TEXT);
             y += LINE_H * 0.8;
         }
-        if simple_button(px + PANEL_W - 65.0, LINE_H.mul_add(-0.5, y), 55.0, 24.0, "Accept") {
+        if simple_button(px + PANEL_W - 65.0, LINE_H.mul_add(-0.5, y), 55.0, 24.0, "Accept", input)
+        {
             to_accept = Some(i);
         }
         // Click on event text area to highlight destination
-        if is_mouse_button_pressed(MouseButton::Left) {
-            let (mx, my) = mouse_position();
+        if input.is_mouse_button_pressed(MouseButton::Left) {
+            let (mx, my) = input.mouse_position();
             if mx >= px + 8.0 && mx <= px + PANEL_W - 70.0 && my >= event_start_y && my <= y {
                 to_highlight = Some(i);
             }
@@ -1043,7 +1068,7 @@ fn draw_events_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
     }
 }
 
-fn draw_upgrades_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
+fn draw_upgrades_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &InputState) {
     let panel_h = sh - y - 5.0;
     draw_panel_bg(px, y, PANEL_W, panel_h, "UPGRADES");
     y += 25.0;
@@ -1069,7 +1094,7 @@ fn draw_upgrades_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
             let label = format!("Upgrade: {cost:.0} cr");
             let color = if can_afford { TEXT } else { DANGER };
             draw_text(&label, px + 8.0, y + 18.0, 17.0, color);
-            if can_afford && simple_button(px + PANEL_W - 80.0, y, 70.0, 24.0, "BUY") {
+            if can_afford && simple_button(px + PANEL_W - 80.0, y, 70.0, 24.0, "BUY", input) {
                 game.apply_upgrade(upgrade);
             }
         } else {
@@ -1079,7 +1104,7 @@ fn draw_upgrades_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
     }
 }
 
-fn draw_missions_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
+fn draw_missions_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &InputState) {
     let panel_h = sh - y - 5.0;
     draw_panel_bg(px, y, PANEL_W, panel_h, "ACTIVE MISSIONS");
     y += 25.0;
@@ -1105,8 +1130,8 @@ fn draw_missions_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
             y += LINE_H * 0.8;
         }
         // Click on mission text to highlight destination
-        if is_mouse_button_pressed(MouseButton::Left) {
-            let (mx, my) = mouse_position();
+        if input.is_mouse_button_pressed(MouseButton::Left) {
+            let (mx, my) = input.mouse_position();
             if mx >= px + 8.0 && mx <= px + PANEL_W - 8.0 && my >= mission_start_y && my <= y {
                 to_highlight = Some(i);
             }
@@ -1119,7 +1144,7 @@ fn draw_missions_panel(game: &mut Game, px: f32, mut y: f32, sh: f32) {
     }
 }
 
-fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32) {
+fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
     // We need to extract the data we need before mutably borrowing game
     let (to, selected, options_data) = match &game.state {
         GameState::TransferSelect { to, options, selected } => {
@@ -1175,8 +1200,8 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32) {
         );
 
         // Click to select
-        if is_mouse_button_pressed(MouseButton::Left) {
-            let (mx, my) = mouse_position();
+        if input.is_mouse_button_pressed(MouseButton::Left) {
+            let (mx, my) = input.mouse_position();
             if mx >= px && mx <= px + PANEL_W && my >= y && my <= y + 60.0 {
                 if let GameState::TransferSelect { ref mut selected, .. } = game.state {
                     *selected = i;
@@ -1191,7 +1216,7 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32) {
     y += 5.0;
     let can_launch = options_data.get(selected).is_some_and(|(_, _, _, _, affordable)| *affordable);
     if can_launch {
-        if simple_button(px + 8.0, y, PANEL_W - 16.0, 30.0, "LAUNCH [Enter]") {
+        if simple_button(px + 8.0, y, PANEL_W - 16.0, 30.0, "LAUNCH [Enter]", input) {
             game.launch_transfer();
         }
     } else {
@@ -1199,7 +1224,7 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32) {
     }
 
     y += 36.0;
-    if simple_button(px + 8.0, y, PANEL_W - 16.0, 30.0, "CANCEL [Esc]") {
+    if simple_button(px + 8.0, y, PANEL_W - 16.0, 30.0, "CANCEL [Esc]", input) {
         game.cancel_transfer();
     }
 }

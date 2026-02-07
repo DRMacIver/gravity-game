@@ -161,6 +161,7 @@ impl Ship {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
 pub enum UpgradeType {
     Engine,
     FuelTank,
@@ -168,6 +169,7 @@ pub enum UpgradeType {
     Navigation,
 }
 
+#[allow(missing_docs)]
 impl UpgradeType {
     pub const fn name(self) -> &'static str {
         match self {

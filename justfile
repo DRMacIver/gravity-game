@@ -201,13 +201,14 @@ test *ARGS:
 test-cov:
 	uv run scripts/check-coverage.py
 
-# Check that binary entry points are thin wrappers (max 50 lines)
+# Check that the main binary entry point is a thin wrapper (max 50 lines)
+# Test binaries (screenshot-test etc.) are excluded — they are test drivers, not wrappers.
 check-bin-size:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	MAX_LINES=50
 	FAILED=0
-	for file in src/main.rs src/bin/*.rs; do
+	for file in src/main.rs; do
 		[ -f "$file" ] || continue
 		lines=$(wc -l < "$file")
 		if [ "$lines" -gt "$MAX_LINES" ]; then
@@ -246,6 +247,24 @@ install-tools:
 # Generate documentation
 doc:
 	cargo doc --no-deps --open
+
+# Run screenshot integration tests standalone (no coverage)
+screenshot-test:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	cargo build --release --features gui --bin screenshot-test
+	xvfb-run -a -s "-screen 0 800x600x24" \
+		target/release/screenshot-test
+	echo "Screenshot tests passed"
+
+# Update golden snapshots
+screenshot-update:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	cargo build --release --features gui --bin screenshot-test
+	SNAPSHOT_UPDATE=1 xvfb-run -a -s "-screen 0 800x600x24" \
+		target/release/screenshot-test
+	echo "Golden snapshots updated"
 
 # Run the game (requires gui feature and display)
 run *ARGS:

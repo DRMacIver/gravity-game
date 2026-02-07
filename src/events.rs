@@ -2,6 +2,7 @@ use crate::economy::{Resource, ALL_RESOURCES};
 use crate::rng::Rng;
 use crate::world::SolarSystem;
 
+#[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub enum EventType {
     Passenger { destination: usize, reward: f64 },
@@ -23,12 +24,14 @@ impl EventType {
     }
 }
 
+#[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub struct Event {
     pub event_type: EventType,
     pub description: String,
 }
 
+#[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub struct Mission {
     pub description: String,

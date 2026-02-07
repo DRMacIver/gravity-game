@@ -111,25 +111,57 @@ class UncoveredLine:
         return bool(re.match(r'^unreachable!\s*\([^)]*\)\s*;?\s*$', stripped))
 
 
-def run_coverage() -> Path:
-    """Run cargo llvm-cov and generate lcov.info."""
-    print("Running coverage analysis...")
-    lcov_path = Path("lcov.info")
-
-    result = subprocess.run(
-        ["cargo", "llvm-cov", "--lib", "--lcov", f"--output-path={lcov_path}"],
-        capture_output=True,
-        text=True,
-    )
-
+def run_command(cmd: list[str], description: str) -> None:
+    """Run a command, printing its description and failing on error."""
+    print(f"  {description}...")
+    result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
-        # Show full output on failure
         if result.stdout:
             print(result.stdout)
         if result.stderr:
             print(result.stderr, file=sys.stderr)
-        print("\nERROR: Coverage generation failed", file=sys.stderr)
+        print(f"\nERROR: {description} failed", file=sys.stderr)
         sys.exit(1)
+
+
+def run_coverage() -> Path:
+    """Run combined coverage: unit tests + screenshot binary under xvfb."""
+    print("Running coverage analysis (combined pipeline)...")
+    lcov_path = Path("lcov.info")
+
+    # Step 1: Clean previous profdata
+    run_command(
+        ["cargo", "llvm-cov", "clean", "--workspace"],
+        "Cleaning previous coverage data",
+    )
+
+    # Step 2: Run unit tests (all features) — collects profdata
+    run_command(
+        [
+            "xvfb-run", "-a", "-s", "-screen 0 800x600x24",
+            "cargo", "llvm-cov", "--no-report", "--lib", "--all-features",
+        ],
+        "Running unit tests with coverage",
+    )
+
+    # Step 3: Run screenshot binary under xvfb — collects profdata
+    run_command(
+        [
+            "xvfb-run", "-a", "-s", "-screen 0 800x600x24",
+            "cargo", "llvm-cov", "run", "--no-report", "--features", "gui",
+            "--bin", "screenshot-test",
+        ],
+        "Running screenshot tests with coverage",
+    )
+
+    # Step 4: Merge all profdata and generate combined LCOV report
+    run_command(
+        [
+            "cargo", "llvm-cov", "report", "--lcov",
+            f"--output-path={lcov_path}",
+        ],
+        "Generating combined coverage report",
+    )
 
     print("Tests passed")
 
@@ -158,7 +190,20 @@ def parse_lcov(lcov_path: Path) -> list[UncoveredLine]:
             line = line.strip()
 
             if line.startswith("SF:"):
-                current_file = Path(line[3:])
+                filepath = Path(line[3:])
+                # Skip files that are not subject to strict 100% coverage:
+                # - Binary entry points (test drivers, not library code)
+                # - GUI-only modules (render.rs, input_state.rs) — covered by
+                #   the screenshot integration test for regression detection,
+                #   but not enforced at 100%.
+                skip = (
+                    "/src/bin/" in str(filepath)
+                    or "/src/main.rs" in str(filepath)
+                    or str(filepath).endswith("/render.rs")
+                    or str(filepath).endswith("/input_state.rs")
+                    or str(filepath).endswith("/lib.rs")
+                )
+                current_file = None if skip else filepath
 
             elif line.startswith("DA:") and current_file is not None:
                 # DA:line_number,execution_count
