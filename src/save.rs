@@ -790,6 +790,8 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         news_feed: Vec::new(),
         transit_event_cooldown: 0.0,
         pending_transit_event: None,
+        scenario_progress: None,
+        scenario_won: false,
     })
 }
 

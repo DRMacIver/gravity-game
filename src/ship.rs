@@ -643,6 +643,21 @@ impl UpgradeType {
 pub const ALL_UPGRADES: &[UpgradeType] =
     &[UpgradeType::Engine, UpgradeType::FuelTank, UpgradeType::CargoHold, UpgradeType::Navigation];
 
+/// Public accessor for engine exhaust velocity at a given level.
+pub const fn engine_ve_pub(level: u32) -> f64 {
+    engine_ve(level)
+}
+
+/// Public accessor for fuel capacity at a given level.
+pub const fn fuel_capacity_pub(level: u32) -> f64 {
+    fuel_capacity(level)
+}
+
+/// Public accessor for cargo capacity at a given level.
+pub const fn cargo_capacity_pub(level: u32) -> f64 {
+    cargo_capacity(level)
+}
+
 const fn engine_ve(level: u32) -> f64 {
     match level {
         2 => 80_000.0,
@@ -1103,6 +1118,17 @@ mod tests {
                 let desc = mt.description(level);
                 assert!(!desc.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn test_pub_accessors_match_private() {
+        for level in 1..=5 {
+            assert_eq!(engine_ve_pub(level), engine_ve(level));
+        }
+        for level in 1..=4 {
+            assert_eq!(fuel_capacity_pub(level), fuel_capacity(level));
+            assert_eq!(cargo_capacity_pub(level), cargo_capacity(level));
         }
     }
 }

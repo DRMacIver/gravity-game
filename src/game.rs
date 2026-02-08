@@ -12,6 +12,7 @@ use crate::news::{self, NewsItem};
 use crate::orbit::AU;
 use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
+use crate::scenario::{self, Scenario, ScenarioProgress};
 use crate::ship::{Ship, UpgradeType};
 use crate::tech::TechState;
 use crate::transfer::{
@@ -249,6 +250,10 @@ pub struct Game {
     pub transit_event_cooldown: f64,
     /// Pending transit event awaiting player response.
     pub pending_transit_event: Option<crate::events::TransitEvent>,
+    /// Scenario progress tracker (None if not in scenario mode).
+    pub scenario_progress: Option<ScenarioProgress>,
+    /// Whether the player has won the current scenario.
+    pub scenario_won: bool,
 }
 
 #[allow(missing_docs)]
@@ -296,6 +301,8 @@ impl Game {
             news_feed: Vec::new(),
             transit_event_cooldown: 0.0,
             pending_transit_event: None,
+            scenario_progress: None,
+            scenario_won: false,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -354,10 +361,97 @@ impl Game {
             news_feed: Vec::new(),
             transit_event_cooldown: 0.0,
             pending_transit_event: None,
+            scenario_progress: None,
+            scenario_won: false,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
         game
+    }
+
+    /// Create a game from a scenario definition.
+    pub fn new_from_scenario(scen: &Scenario, base_seed: u64) -> Self {
+        let seed = base_seed.wrapping_add(scen.seed_offset);
+        let system = SolarSystem::generate(seed);
+        let start = system.first_inhabited().unwrap_or(1);
+        let mut rng = Rng::new(seed.wrapping_add(1000));
+        let events = generate_events(&system, start, 0.0, &mut rng);
+
+        let sc = &scen.starting;
+        let mut ship = Ship::new_class(sc.ship_class);
+        ship.credits = sc.credits;
+        ship.engine_level = sc.engine_level;
+        ship.exhaust_velocity = crate::ship::engine_ve_pub(sc.engine_level);
+        ship.fuel_tank_level = sc.fuel_tank_level;
+        ship.fuel_capacity = crate::ship::fuel_capacity_pub(sc.fuel_tank_level);
+        ship.cargo_level = sc.cargo_level;
+        ship.cargo_capacity = crate::ship::cargo_capacity_pub(sc.cargo_level);
+        ship.nav_level = sc.nav_level;
+        ship.fuel = ship.fuel_capacity * sc.fuel_fraction;
+        for &(module_type, level) in &sc.modules {
+            ship.install_module(module_type, level);
+        }
+        for &(resource, amount) in &sc.preloaded_cargo {
+            ship.add_cargo(resource, amount);
+        }
+
+        let mut game = Self {
+            seed,
+            system,
+            ship,
+            state: GameState::Docked,
+            camera: Camera::new(),
+            time: 0.0,
+            time_warp: 1.0,
+            paused: false,
+            docked_at: Some(start),
+            selected_body: None,
+            active_missions: Vec::new(),
+            available_events: events,
+            notifications: Vec::new(),
+            arrival_timer: 0.0,
+            rng,
+            ui_panel: Some(UiPanel::Market),
+            trade_amount: 10.0,
+            drag: DragState::new(),
+            suggested_transfers: Vec::new(),
+            show_suggestions: false,
+            highlighted_body: None,
+            highlight_trajectory: Vec::new(),
+            planned_route: None,
+            fastest_route: None,
+            cheapest_route: None,
+            prev_mouse_pos: None,
+            last_prices: HashMap::new(),
+            stats: GameStats::default(),
+            compare_mode: false,
+            is_tutorial: scen.is_tutorial,
+            player_age: PlayerAge::new(sc.starting_age),
+            tech: TechState::all_unlocked(),
+            news_feed: Vec::new(),
+            transit_event_cooldown: 0.0,
+            pending_transit_event: None,
+            scenario_progress: None,
+            scenario_won: false,
+        };
+        game.stats.bodies_visited.insert(start);
+        game.time_warp = game.default_time_warp();
+
+        // Initialize scenario progress tracking
+        let progress = ScenarioProgress::new(scen, &game);
+        game.scenario_progress = Some(progress);
+
+        game
+    }
+
+    /// Check if the current scenario's victory condition is met.
+    pub fn check_scenario_victory(&self) -> bool {
+        let Some(ref progress) = self.scenario_progress else { return false };
+        let scenarios = scenario::get_scenarios();
+        let Some(scen) = scenarios.iter().find(|s| s.id == progress.scenario_id) else {
+            return false;
+        };
+        scenario::check_victory(&scen.victory, self, progress)
     }
 
     /// Push a notification with a given level and duration.
@@ -3036,5 +3130,99 @@ mod tests {
         if let GameState::TransferSelect { computed_at, .. } = game.state {
             assert!(computed_at > 0.0);
         }
+    }
+
+    #[test]
+    fn test_new_from_scenario_basic() {
+        let scenarios = scenario::get_scenarios();
+        let scen = &scenarios[0]; // First Steps
+        let game = Game::new_from_scenario(scen, 42);
+        assert!(game.docked_at.is_some());
+        assert!(matches!(game.state, GameState::Docked));
+        assert!(game.scenario_progress.is_some());
+        assert!(!game.scenario_won);
+        let progress = game.scenario_progress.as_ref().unwrap();
+        assert_eq!(progress.scenario_id, 1);
+    }
+
+    #[test]
+    fn test_new_from_scenario_with_modules() {
+        let scenarios = scenario::get_scenarios();
+        // Scenario 5: Passenger Run — starts with PassengerBerth
+        let scen = &scenarios[4];
+        let game = Game::new_from_scenario(scen, 42);
+        assert!(!game.ship.modules.is_empty());
+    }
+
+    #[test]
+    fn test_new_from_scenario_with_preloaded_cargo() {
+        let scenarios = scenario::get_scenarios();
+        // Scenario 4: Express Delivery — preloaded with Pharmaceuticals
+        let scen = &scenarios[3];
+        let game = Game::new_from_scenario(scen, 42);
+        assert!(game.ship.cargo_amount(Resource::Pharmaceuticals) > 0.0);
+    }
+
+    #[test]
+    fn test_new_from_scenario_with_engine_level() {
+        let scenarios = scenario::get_scenarios();
+        // Scenario 8: The Long Haul — engine L2
+        let scen = &scenarios[7];
+        let game = Game::new_from_scenario(scen, 42);
+        assert_eq!(game.ship.engine_level, 2);
+        assert!(game.ship.exhaust_velocity > 50_000.0);
+    }
+
+    #[test]
+    fn test_new_from_scenario_freighter_class() {
+        let scenarios = scenario::get_scenarios();
+        // Scenario 93: The Heir — Freighter class
+        let scen = &scenarios[92];
+        let game = Game::new_from_scenario(scen, 42);
+        assert_eq!(game.ship.ship_class, crate::ship::ShipClass::Freighter);
+    }
+
+    #[test]
+    fn test_check_scenario_victory_no_scenario() {
+        let game = Game::new(42);
+        assert!(!game.check_scenario_victory());
+    }
+
+    #[test]
+    fn test_check_scenario_victory_invalid_id() {
+        let scenarios = scenario::get_scenarios();
+        let scen = &scenarios[0];
+        let mut game = Game::new_from_scenario(scen, 42);
+        // Corrupt the scenario ID to something that doesn't exist
+        if let Some(ref mut p) = game.scenario_progress {
+            p.scenario_id = 999;
+        }
+        assert!(!game.check_scenario_victory());
+    }
+
+    #[test]
+    fn test_check_scenario_victory_earn_profit() {
+        let scenarios = scenario::get_scenarios();
+        let scen = &scenarios[0]; // EarnProfit(5000)
+        let mut game = Game::new_from_scenario(scen, 42);
+        // Starting credits = 10k from default
+        assert!(!game.check_scenario_victory());
+        game.ship.credits += 5_000.0;
+        assert!(game.check_scenario_victory());
+    }
+
+    #[test]
+    fn test_check_scenario_victory_composite() {
+        let scenarios = scenario::get_scenarios();
+        // Scenario 11: Supply Chain — All(CompleteTrades(3), VisitStations(3))
+        let scen = &scenarios[10];
+        let mut game = Game::new_from_scenario(scen, 42);
+        assert!(!game.check_scenario_victory());
+        // Satisfy both conditions
+        game.stats.trades_completed += 3;
+        game.stats.bodies_visited.insert(100);
+        game.stats.bodies_visited.insert(101);
+        // Already has start body, so 3 total
+        assert!(game.check_scenario_victory());
     }
 }
