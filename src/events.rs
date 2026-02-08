@@ -397,6 +397,10 @@ pub enum TransitEventType {
     Salvage { resource: Resource, amount_kg: f64 },
     /// Navigation hazard — adds time to transit.
     NavigationHazard { delay_seconds: f64 },
+    /// Pirate ambush — cargo stolen during transit.
+    PirateAmbush { resource: Resource, amount_kg: f64 },
+    /// Anomaly discovery — scientific data or rare find worth credits.
+    AnomalyDiscovery { credits: f64 },
 }
 
 /// Roll for transit events during a flight.
@@ -420,7 +424,7 @@ pub fn check_transit_event(
     }
 
     let roll = rng.gen_range(0.0, 1.0);
-    if roll < 0.3 {
+    if roll < 0.20 {
         // Distress signal
         let dest = pick_different_body(rng, &inhabited, from);
         let reward = rng.gen_range(5_000.0, 25_000.0);
@@ -429,14 +433,14 @@ pub fn check_transit_event(
             description: format!("Distress signal received from {name}! Reward: {reward:.0} cr"),
             event_type: TransitEventType::DistressSignal { body_idx: dest, reward },
         })
-    } else if roll < 0.5 {
+    } else if roll < 0.35 {
         // Fuel leak
         let amount = rng.gen_range(50.0, 200.0);
         Some(TransitEvent {
             description: format!("Minor fuel leak detected! Lost {amount:.0} kg of fuel."),
             event_type: TransitEventType::FuelLeak { amount },
         })
-    } else if roll < 0.75 {
+    } else if roll < 0.55 {
         // Salvage
         let resource = *rng.pick(ALL_RESOURCES);
         let amount_kg = rng.gen_range(20.0, 100.0);
@@ -447,7 +451,7 @@ pub fn check_transit_event(
             ),
             event_type: TransitEventType::Salvage { resource, amount_kg },
         })
-    } else {
+    } else if roll < 0.70 {
         // Navigation hazard
         let delay_days = rng.gen_range(1.0, 10.0);
         let delay_seconds = delay_days * 86_400.0;
@@ -456,6 +460,26 @@ pub fn check_transit_event(
                 "Navigation hazard! Forced to detour — adds {delay_days:.0} days to journey."
             ),
             event_type: TransitEventType::NavigationHazard { delay_seconds },
+        })
+    } else if roll < 0.85 {
+        // Pirate ambush — lose some cargo
+        let resource = *rng.pick(ALL_RESOURCES);
+        let amount_kg = rng.gen_range(10.0, 80.0);
+        Some(TransitEvent {
+            description: format!(
+                "Pirate raiders! They seized {amount_kg:.0} kg of {}.",
+                resource.name()
+            ),
+            event_type: TransitEventType::PirateAmbush { resource, amount_kg },
+        })
+    } else {
+        // Anomaly discovery — scientific data worth credits
+        let credits = rng.gen_range(1_000.0, 8_000.0);
+        Some(TransitEvent {
+            description: format!(
+                "Anomaly detected! Scanning yields valuable data worth {credits:.0} cr."
+            ),
+            event_type: TransitEventType::AnomalyDiscovery { credits },
         })
     }
 }
@@ -468,6 +492,12 @@ pub fn apply_transit_event(event: &TransitEvent, ship: &mut crate::ship::Ship) {
         }
         TransitEventType::Salvage { resource, amount_kg } => {
             ship.add_cargo(*resource, *amount_kg);
+        }
+        TransitEventType::PirateAmbush { resource, amount_kg } => {
+            ship.remove_cargo(*resource, *amount_kg);
+        }
+        TransitEventType::AnomalyDiscovery { credits } => {
+            ship.credits += credits;
         }
         // Distress signals require player choice; nav hazards are handled by caller
         TransitEventType::DistressSignal { .. } | TransitEventType::NavigationHazard { .. } => {}
@@ -1062,6 +1092,8 @@ mod tests {
         let mut found_fuel_leak = false;
         let mut found_salvage = false;
         let mut found_hazard = false;
+        let mut found_pirate = false;
+        let mut found_anomaly = false;
         for seed in 0..2000 {
             let mut rng = Rng::new(seed);
             if let Some(event) =
@@ -1072,6 +1104,8 @@ mod tests {
                     TransitEventType::FuelLeak { .. } => found_fuel_leak = true,
                     TransitEventType::Salvage { .. } => found_salvage = true,
                     TransitEventType::NavigationHazard { .. } => found_hazard = true,
+                    TransitEventType::PirateAmbush { .. } => found_pirate = true,
+                    TransitEventType::AnomalyDiscovery { .. } => found_anomaly = true,
                 }
                 assert!(!event.description.is_empty());
             }
@@ -1080,6 +1114,8 @@ mod tests {
         assert!(found_fuel_leak, "should generate fuel leak");
         assert!(found_salvage, "should generate salvage");
         assert!(found_hazard, "should generate navigation hazard");
+        assert!(found_pirate, "should generate pirate ambush");
+        assert!(found_anomaly, "should generate anomaly discovery");
     }
 
     #[test]
@@ -1156,6 +1192,49 @@ mod tests {
         };
         apply_transit_event(&event, &mut ship);
         assert!((ship.fuel - initial_fuel).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_apply_transit_event_pirate_ambush() {
+        let mut ship = crate::ship::Ship::new_starter();
+        ship.add_cargo(Resource::Electronics, 50.0);
+        let event = TransitEvent {
+            description: "Pirates!".to_string(),
+            event_type: TransitEventType::PirateAmbush {
+                resource: Resource::Electronics,
+                amount_kg: 30.0,
+            },
+        };
+        apply_transit_event(&event, &mut ship);
+        assert!((ship.cargo_amount(Resource::Electronics) - 20.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_apply_transit_event_pirate_no_cargo() {
+        let mut ship = crate::ship::Ship::new_starter();
+        let initial_credits = ship.credits;
+        let event = TransitEvent {
+            description: "Pirates!".to_string(),
+            event_type: TransitEventType::PirateAmbush {
+                resource: Resource::Electronics,
+                amount_kg: 30.0,
+            },
+        };
+        // No cargo to steal — should not crash or affect credits
+        apply_transit_event(&event, &mut ship);
+        assert!((ship.credits - initial_credits).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_apply_transit_event_anomaly_discovery() {
+        let mut ship = crate::ship::Ship::new_starter();
+        let initial_credits = ship.credits;
+        let event = TransitEvent {
+            description: "Anomaly!".to_string(),
+            event_type: TransitEventType::AnomalyDiscovery { credits: 5000.0 },
+        };
+        apply_transit_event(&event, &mut ship);
+        assert!((ship.credits - initial_credits - 5000.0).abs() < 0.01);
     }
 
     #[test]

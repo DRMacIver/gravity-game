@@ -651,6 +651,20 @@ impl Game {
                                 transit_notification =
                                     Some((event.description.clone(), NotificationLevel::Warning));
                             }
+                            crate::events::TransitEventType::PirateAmbush {
+                                resource,
+                                amount_kg,
+                            } => {
+                                self.ship.remove_cargo(*resource, *amount_kg);
+                                transit_notification =
+                                    Some((event.description.clone(), NotificationLevel::Error));
+                            }
+                            crate::events::TransitEventType::AnomalyDiscovery { credits } => {
+                                self.ship.credits += credits;
+                                self.stats.credits_earned += credits;
+                                transit_notification =
+                                    Some((event.description.clone(), NotificationLevel::Success));
+                            }
                             crate::events::TransitEventType::DistressSignal { .. } => {
                                 transit_notification =
                                     Some((event.description.clone(), NotificationLevel::Info));
