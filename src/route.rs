@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crate::orbit::G;
 use crate::ship::Ship;
-use crate::transfer::{compute_transfers, TransferOption};
+use crate::transfer::{compute_slingshot_transfers, compute_transfers, TransferOption};
 use crate::world::SolarSystem;
 
 /// Which metric to optimize the route for.
@@ -294,7 +294,7 @@ pub fn find_route_with_config(
     None
 }
 
-/// Try a direct single-hop transfer. Returns a Route if affordable.
+/// Try a direct single-hop transfer (including slingshots). Returns a Route if affordable.
 fn try_direct(
     system: &SolarSystem,
     ship: &Ship,
@@ -302,19 +302,23 @@ fn try_direct(
     to: usize,
     current_time: f64,
 ) -> Option<Route> {
-    let options = compute_transfers(system, ship, from, to, current_time);
+    let mut options = compute_transfers(system, ship, from, to, current_time);
+    // Also consider slingshot options (gravity assists)
+    options.extend(compute_slingshot_transfers(system, ship, from, to, current_time));
+
     let best = options
         .into_iter()
         .filter(|o| o.affordable)
         .min_by(|a, b| a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(Ordering::Equal))?;
 
+    let total_time = best.wait_time + best.travel_time;
     let hop = RouteHop {
         body_idx: to,
-        departure_time: current_time,
-        arrival_time: current_time + best.travel_time,
+        departure_time: current_time + best.wait_time,
+        arrival_time: current_time + total_time,
         transfer: best.clone(),
         fuel_cost: best.fuel_required,
-        refuel_cost: 0.0, // No refuel needed for direct
+        refuel_cost: 0.0,
     };
     Some(Route::from_hops(vec![hop]))
 }
