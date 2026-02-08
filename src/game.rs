@@ -5,7 +5,8 @@ use log::debug;
 
 use crate::economy::Resource;
 use crate::events::{
-    check_mission_complete, generate_events, generate_events_scaled, Event, EventType, Mission,
+    check_mission_complete, generate_events, generate_events_scaled, generate_tutorial_events,
+    Event, EventType, Mission,
 };
 use crate::orbit::AU;
 use crate::rng::Rng;
@@ -176,6 +177,8 @@ pub struct Game {
     pub stats: GameStats,
     /// Whether the price comparison overlay is shown on the market panel.
     pub compare_mode: bool,
+    /// Whether this is a tutorial game (guarantees mission events on arrival).
+    pub is_tutorial: bool,
 }
 
 #[allow(missing_docs)]
@@ -217,6 +220,7 @@ impl Game {
             last_prices: HashMap::new(),
             stats: GameStats::default(),
             compare_mode: false,
+            is_tutorial: false,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -228,7 +232,7 @@ impl Game {
         let system = SolarSystem::generate_tutorial();
         let start = system.first_inhabited().unwrap_or(1);
         let mut rng = Rng::new(100);
-        let events = generate_events(&system, start, 0.0, &mut rng);
+        let events = generate_tutorial_events(&system, start, 0.0, &mut rng);
 
         let mut ship = Ship::new_starter();
         ship.fuel = ship.fuel_capacity; // Start with full fuel
@@ -271,6 +275,7 @@ impl Game {
             last_prices: HashMap::new(),
             stats: GameStats::default(),
             compare_mode: false,
+            is_tutorial: true,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -354,14 +359,18 @@ impl Game {
                 // Snapshot prices for trend indicators
                 self.snapshot_prices(dest);
 
-                // Generate events at new location (scaled by progression)
-                self.available_events = generate_events_scaled(
-                    &self.system,
-                    dest,
-                    self.time,
-                    &mut self.rng,
-                    self.stats.credits_earned,
-                );
+                // Generate events at new location
+                self.available_events = if self.is_tutorial {
+                    generate_tutorial_events(&self.system, dest, self.time, &mut self.rng)
+                } else {
+                    generate_events_scaled(
+                        &self.system,
+                        dest,
+                        self.time,
+                        &mut self.rng,
+                        self.stats.credits_earned,
+                    )
+                };
 
                 // Check mission completions
                 self.check_missions(dest);
@@ -2040,5 +2049,28 @@ mod tests {
         if prices.len() >= 2 {
             assert!(prices[0].3 >= prices[1].3);
         }
+    }
+
+    #[test]
+    fn test_is_tutorial_flag() {
+        let game = Game::new(42);
+        assert!(!game.is_tutorial);
+        let tutorial = Game::new_tutorial();
+        assert!(tutorial.is_tutorial);
+    }
+
+    #[test]
+    fn test_tutorial_arrival_generates_missions() {
+        let mut game = Game::new_tutorial();
+        game.select_destination(2);
+        game.launch_transfer();
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let travel = transfer.travel_time;
+            game.update(travel / game.time_warp + 1.0);
+        }
+        assert!(matches!(game.state, GameState::Docked));
+        // Tutorial should always have at least one mission-type event
+        let has_mission = game.available_events.iter().any(|e| e.event_type.is_mission());
+        assert!(has_mission);
     }
 }

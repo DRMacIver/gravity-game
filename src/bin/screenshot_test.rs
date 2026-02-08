@@ -179,17 +179,31 @@ async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>
     }
     frame!(InputState::empty(0.1), capture "step_view_market");
 
-    advance_if_stuck(&mut tut);
+    // ViewMarket should have auto-advanced (panel open + timer > 1s)
+    for _ in 0..5 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+        if tut.step == TutorialStep::BuyGoods {
+            break;
+        }
+    }
+    assert_eq!(tut.step, TutorialStep::BuyGoods, "ViewMarket should auto-advance");
 
     // === BuyGoods step (buy some Water) ===
     game.buy_resource(Resource::Water);
-    for _ in 0..2 {
+    for _ in 0..4 {
         frame!(InputState::empty(0.016));
         next_frame().await;
     }
     frame!(InputState::empty(0.016), capture "step_buy_goods");
-
-    advance_if_stuck(&mut tut);
+    for _ in 0..5 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+        if tut.step == TutorialStep::MapNavigation {
+            break;
+        }
+    }
+    assert_eq!(tut.step, TutorialStep::MapNavigation, "BuyGoods should auto-advance");
 
     // === MapNavigation step (pan with W key) ===
     for _ in 0..19 {
@@ -197,8 +211,14 @@ async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>
         next_frame().await;
     }
     frame!(InputState::empty(0.1).with_key_down(KeyCode::W), capture "step_map_nav");
-
-    advance_if_stuck(&mut tut);
+    for _ in 0..5 {
+        frame!(InputState::empty(0.1).with_key_down(KeyCode::W));
+        next_frame().await;
+        if tut.step == TutorialStep::SelectDestination {
+            break;
+        }
+    }
+    assert_eq!(tut.step, TutorialStep::SelectDestination, "MapNavigation should auto-advance");
 
     // === SelectDestination step (press O for suggestions) ===
     frame!(InputState::empty(0.016).with_key_pressed(KeyCode::O));
@@ -258,30 +278,138 @@ async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>
     }
     frame!(InputState::empty(0.016), capture "step_sell_goods");
 
-    advance_if_stuck(&mut tut);
+    // === CheckEvents step (open Events tab, wait for timer > 1s) ===
+    // SellGoods auto-advances immediately (credits increased from sell)
+    for _ in 0..10 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+        if tut.step == TutorialStep::CheckEvents {
+            break;
+        }
+    }
+    assert_eq!(tut.step, TutorialStep::CheckEvents);
+    game.ui_panel = Some(UiPanel::Events);
+    for _ in 0..14 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+    }
+    frame!(InputState::empty(0.1), capture "step_check_events");
+
+    // === AcceptMission step (accept an event — guaranteed by generate_tutorial_events) ===
+    for _ in 0..5 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+        if tut.step == TutorialStep::AcceptMission {
+            break;
+        }
+    }
+    assert_eq!(tut.step, TutorialStep::AcceptMission);
+    assert!(!game.available_events.is_empty(), "Tutorial should guarantee mission events");
+    game.accept_event(0);
+    for _ in 0..4 {
+        frame!(InputState::empty(0.016));
+        next_frame().await;
+    }
+    frame!(InputState::empty(0.016), capture "step_accept_mission");
+
+    // === Refuel step (press R to top up fuel) ===
+    for _ in 0..5 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+        if tut.step == TutorialStep::Refuel {
+            break;
+        }
+    }
+    assert_eq!(tut.step, TutorialStep::Refuel);
+    game.refuel();
+    for _ in 0..4 {
+        frame!(InputState::empty(0.016));
+        next_frame().await;
+    }
+    frame!(InputState::empty(0.016), capture "step_refuel");
+
+    // === ViewUpgrades step (open Upgrades tab, wait for timer > 1s) ===
+    for _ in 0..5 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+        if tut.step == TutorialStep::ViewUpgrades {
+            break;
+        }
+    }
+    assert_eq!(tut.step, TutorialStep::ViewUpgrades);
+    game.ui_panel = Some(UiPanel::Upgrades);
+    for _ in 0..14 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+    }
+    frame!(InputState::empty(0.1), capture "step_view_upgrades");
+
+    // === UseSuggestions step (press O for suggestions) ===
+    for _ in 0..5 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+        if tut.step == TutorialStep::UseSuggestions {
+            break;
+        }
+    }
+    assert_eq!(tut.step, TutorialStep::UseSuggestions);
+    // Tutorial-mode O key to toggle suggestions (covers lines 136-139)
+    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::O));
+    next_frame().await;
+    for _ in 0..4 {
+        frame!(InputState::empty(0.016));
+        next_frame().await;
+    }
+    frame!(InputState::empty(0.016), capture "step_use_suggestions");
+    // Toggle off and back on (covers both branches)
+    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::O));
+    next_frame().await;
+
+    // === CompleteMission step (complete the mission) ===
+    for _ in 0..5 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+        if tut.step == TutorialStep::CompleteMission {
+            break;
+        }
+    }
+    assert_eq!(tut.step, TutorialStep::CompleteMission);
+    // Complete mission by clearing active_missions (simulates delivery)
+    game.active_missions.clear();
+    for _ in 0..10 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+    }
+    frame!(InputState::empty(0.016), capture "step_complete_mission");
 
     // === Explore step (wait for timer > 3s) ===
-    for _ in 0..39 {
+    for _ in 0..5 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+        if tut.step == TutorialStep::Explore {
+            break;
+        }
+    }
+    assert_eq!(tut.step, TutorialStep::Explore);
+    for _ in 0..35 {
         frame!(InputState::empty(0.1));
         next_frame().await;
     }
     frame!(InputState::empty(0.1), capture "step_explore");
-
-    // === Tutorial-mode O key to toggle suggestions (covers lines 136-139) ===
-    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::O));
-    next_frame().await;
-    // Toggle off
-    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::O));
-    next_frame().await;
 
     // === Tutorial-mode Enter to skip step (covers lines 170-172) ===
     frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Enter));
     next_frame().await;
 
     // === Complete ===
-    while tut.step != TutorialStep::Complete {
-        tut.advance();
+    for _ in 0..5 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+        if tut.step == TutorialStep::Complete {
+            break;
+        }
     }
+    assert_eq!(tut.step, TutorialStep::Complete);
     for _ in 0..2 {
         frame!(InputState::empty(0.016));
         next_frame().await;
@@ -1174,12 +1302,6 @@ fn capture_screenshot(
     let width = image.width() as u32;
     let height = image.height() as u32;
     screenshots.push((name, image.bytes, width, height));
-}
-
-fn advance_if_stuck(tut: &mut TutorialState) {
-    if tut.step != TutorialStep::Complete {
-        tut.advance();
-    }
 }
 
 fn verify_screenshots(screenshots: &[(&str, Vec<u8>, u32, u32)], update_mode: bool) {

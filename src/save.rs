@@ -684,6 +684,7 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         last_prices: HashMap::new(),
         stats: game_stats,
         compare_mode: false,
+        is_tutorial: false,
     })
 }
 

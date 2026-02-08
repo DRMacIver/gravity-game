@@ -45,6 +45,17 @@ pub enum EventType {
 }
 
 impl EventType {
+    /// Whether this event is a completable mission (has a destination to travel to).
+    pub const fn is_mission(&self) -> bool {
+        matches!(
+            self,
+            Self::Passenger { .. }
+                | Self::Delivery { .. }
+                | Self::Distress { .. }
+                | Self::Survey { .. }
+        )
+    }
+
     /// Returns the destination body index for events that have one.
     pub const fn destination_body(&self) -> Option<usize> {
         match self {
@@ -259,6 +270,32 @@ pub fn generate_events_scaled(
     events
 }
 
+/// Generate events for the tutorial, guaranteeing at least one acceptible mission.
+/// Falls back to a Passenger mission to the nearest other inhabited body.
+pub fn generate_tutorial_events(
+    system: &SolarSystem,
+    body_idx: usize,
+    current_time: f64,
+    rng: &mut Rng,
+) -> Vec<Event> {
+    let mut events = generate_events(system, body_idx, current_time, rng);
+
+    // Ensure at least one mission-type event (Passenger/Delivery/Survey/Distress)
+    let has_mission = events.iter().any(|e| e.event_type.is_mission());
+
+    if !has_mission {
+        let inhabited = system.inhabited_indices();
+        let dest = pick_different(rng, &inhabited, body_idx);
+        let dest_name = &system.bodies[dest].name;
+        events.push(Event {
+            description: format!("Passenger wants transport to {dest_name}. Reward: 1500 cr"),
+            event_type: EventType::Passenger { destination: dest, reward: 1500.0 },
+        });
+    }
+
+    events
+}
+
 fn pick_different(rng: &mut Rng, options: &[usize], exclude: usize) -> usize {
     loop {
         let choice = *rng.pick(options);
@@ -323,6 +360,39 @@ pub struct MissionResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_is_mission() {
+        assert!(EventType::Passenger { destination: 0, reward: 100.0 }.is_mission());
+        assert!(EventType::Delivery {
+            destination: 0,
+            resource: Resource::Water,
+            amount_kg: 10.0,
+            reward: 100.0
+        }
+        .is_mission());
+        assert!(
+            EventType::Distress { destination: 0, reward: 100.0, deadline: 1000.0 }.is_mission()
+        );
+        assert!(EventType::Survey { destination: 0, reward: 100.0 }.is_mission());
+        assert!(!EventType::BroadcastRequest {
+            body: 0,
+            resource: Resource::Water,
+            bonus_multiplier: 1.5,
+            deadline: 1000.0
+        }
+        .is_mission());
+        assert!(!EventType::RareFind { resource: Resource::Water, amount_kg: 10.0, price: 50.0 }
+            .is_mission());
+        assert!(!EventType::Smuggle {
+            destination: 0,
+            resource: Resource::Water,
+            amount_kg: 10.0,
+            reward: 100.0,
+            fine_chance: 0.3
+        }
+        .is_mission());
+    }
 
     #[test]
     fn test_generate_events() {
@@ -712,5 +782,40 @@ mod tests {
         let result = check_mission_complete(&mission, 5, |_| 60.0, &mut rng);
         assert!(result.is_some());
         assert!((result.unwrap().reward - 10000.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_generate_tutorial_events_always_has_mission() {
+        let system = SolarSystem::generate_tutorial();
+        let start = system.first_inhabited().unwrap();
+        // Test across many seeds — should always have at least one mission event
+        for seed in 0..50 {
+            let mut rng = Rng::new(seed);
+            let events = generate_tutorial_events(&system, start, 0.0, &mut rng);
+            let has_mission = events.iter().any(|e| e.event_type.is_mission());
+            assert!(has_mission, "seed {seed} should generate at least one mission");
+        }
+    }
+
+    #[test]
+    fn test_generate_tutorial_events_fallback() {
+        // Use a system with few inhabited bodies to maximize chance of needing fallback
+        let system = SolarSystem::generate_tutorial();
+        let start = system.first_inhabited().unwrap();
+        // Run enough seeds that some will have no natural missions
+        let mut fallback_needed = false;
+        for seed in 0..100 {
+            let mut rng_check = Rng::new(seed);
+            let normal = generate_events(&system, start, 0.0, &mut rng_check);
+            let has_natural_mission = normal.iter().any(|e| e.event_type.is_mission());
+            if !has_natural_mission {
+                fallback_needed = true;
+                let mut rng_tut = Rng::new(seed);
+                let tutorial = generate_tutorial_events(&system, start, 0.0, &mut rng_tut);
+                assert!(tutorial.len() > normal.len());
+                break;
+            }
+        }
+        assert!(fallback_needed, "should find a seed where fallback is needed");
     }
 }
