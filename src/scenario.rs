@@ -1633,6 +1633,133 @@ pub fn get_scenarios() -> Vec<Scenario> {
 /// Total number of scenarios designed.
 pub const TOTAL_SCENARIOS: u32 = 100;
 
+/// Number of tiers in the scenario campaign.
+pub const NUM_TIERS: usize = 8;
+
+/// Tier boundaries: (start ID, end ID, name).
+pub const TIERS: [(u32, u32, &str); NUM_TIERS] = [
+    (1, 10, "Tutorial & Basics"),
+    (11, 25, "Trading Fundamentals"),
+    (26, 40, "Navigation & Orbital Mechanics"),
+    (41, 55, "Ship Customisation & Upgrades"),
+    (56, 70, "Events, News & Living World"),
+    (71, 85, "Advanced Challenges"),
+    (86, 95, "Expert Scenarios"),
+    (96, 100, "Legendary"),
+];
+
+/// Get the tier index (0-based) for a scenario ID.
+pub fn tier_for_scenario(id: u32) -> usize {
+    TIERS.iter().position(|&(start, end, _)| id >= start && id <= end).unwrap_or(0)
+}
+
+/// Campaign state tracking progress across scenarios.
+#[derive(Clone, Debug)]
+pub struct CampaignState {
+    /// Set of completed scenario IDs.
+    pub completed: std::collections::HashSet<u32>,
+}
+
+impl Default for CampaignState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CampaignState {
+    /// Create a new empty campaign.
+    pub fn new() -> Self {
+        Self { completed: std::collections::HashSet::new() }
+    }
+
+    /// Mark a scenario as completed.
+    pub fn complete_scenario(&mut self, id: u32) {
+        self.completed.insert(id);
+    }
+
+    /// Check if a scenario is completed.
+    pub fn is_completed(&self, id: u32) -> bool {
+        self.completed.contains(&id)
+    }
+
+    /// Get the highest tier that is fully unlocked.
+    /// Tier 0 (Tutorial & Basics) is always unlocked.
+    /// Each subsequent tier unlocks when 60% of the previous tier is completed.
+    pub fn highest_unlocked_tier(&self) -> usize {
+        let mut unlocked = 0;
+        for (tier_idx, &(start, end, _)) in TIERS.iter().enumerate() {
+            if tier_idx == 0 {
+                unlocked = 0;
+                continue;
+            }
+            let prev = &TIERS[tier_idx - 1];
+            let prev_total = prev.1 - prev.0 + 1;
+            let prev_completed =
+                (prev.0..=prev.1).filter(|id| self.is_completed(*id)).count() as u32;
+            let threshold = (f64::from(prev_total) * 0.6).ceil() as u32;
+            if prev_completed >= threshold {
+                unlocked = tier_idx;
+            } else {
+                break;
+            }
+            let _ = (start, end);
+        }
+        unlocked
+    }
+
+    /// Get scenarios available to play (in unlocked tiers, not yet completed).
+    pub fn available_scenarios(&self) -> Vec<&'static Scenario> {
+        let max_tier = self.highest_unlocked_tier();
+        let scenarios = get_scenarios();
+        // Leak the Vec to get 'static references (this is fine since scenarios are constant data)
+        let scenarios: &'static [Scenario] = scenarios.leak();
+        scenarios
+            .iter()
+            .filter(|s| {
+                let tier = tier_for_scenario(s.id);
+                tier <= max_tier
+            })
+            .collect()
+    }
+
+    /// Number of scenarios completed in total.
+    pub fn total_completed(&self) -> usize {
+        self.completed.len()
+    }
+
+    /// Completion percentage for a given tier index.
+    pub fn tier_completion(&self, tier_idx: usize) -> f64 {
+        if tier_idx >= NUM_TIERS {
+            return 0.0;
+        }
+        let (start, end, _) = TIERS[tier_idx];
+        let total = f64::from(end - start + 1);
+        let completed = (start..=end).filter(|id| self.is_completed(*id)).count() as f64;
+        completed / total
+    }
+}
+
+/// Configuration for sandbox mode — customizable free-play.
+#[derive(Clone, Debug)]
+#[allow(missing_docs)]
+pub struct SandboxConfig {
+    pub system_size: SystemSize,
+    pub starting: StartingConditions,
+    pub all_tech_unlocked: bool,
+    pub seed: Option<u64>,
+}
+
+impl Default for SandboxConfig {
+    fn default() -> Self {
+        Self {
+            system_size: SystemSize::Large,
+            starting: StartingConditions::default(),
+            all_tech_unlocked: true,
+            seed: None,
+        }
+    }
+}
+
 /// Format a victory condition as a human-readable goal string.
 pub fn victory_description(condition: &VictoryCondition) -> String {
     match condition {
@@ -1942,5 +2069,122 @@ mod tests {
         assert!(!check_victory(&cond, &game, &progress));
         game.ship.add_cargo(Resource::Water, 150.0);
         assert!(check_victory(&cond, &game, &progress));
+    }
+
+    // ===== Campaign State Tests =====
+
+    #[test]
+    fn test_campaign_state_new() {
+        let campaign = CampaignState::new();
+        assert!(campaign.completed.is_empty());
+        assert_eq!(campaign.total_completed(), 0);
+    }
+
+    #[test]
+    fn test_campaign_state_default() {
+        let campaign = CampaignState::default();
+        assert!(campaign.completed.is_empty());
+    }
+
+    #[test]
+    fn test_campaign_complete_scenario() {
+        let mut campaign = CampaignState::new();
+        assert!(!campaign.is_completed(1));
+        campaign.complete_scenario(1);
+        assert!(campaign.is_completed(1));
+        assert_eq!(campaign.total_completed(), 1);
+    }
+
+    #[test]
+    fn test_campaign_tier_unlock_initial() {
+        let campaign = CampaignState::new();
+        // Tier 0 always unlocked
+        assert_eq!(campaign.highest_unlocked_tier(), 0);
+    }
+
+    #[test]
+    fn test_campaign_tier_unlock_after_completing_tier_1() {
+        let mut campaign = CampaignState::new();
+        // Tier 1 has 10 scenarios (1-10), 60% = 6 needed
+        for id in 1..=6 {
+            campaign.complete_scenario(id);
+        }
+        assert_eq!(campaign.highest_unlocked_tier(), 1);
+    }
+
+    #[test]
+    fn test_campaign_tier_not_unlocked_insufficient() {
+        let mut campaign = CampaignState::new();
+        // Only 5 of 10 — not enough for 60%
+        for id in 1..=5 {
+            campaign.complete_scenario(id);
+        }
+        assert_eq!(campaign.highest_unlocked_tier(), 0);
+    }
+
+    #[test]
+    fn test_campaign_tier_completion() {
+        let mut campaign = CampaignState::new();
+        campaign.complete_scenario(1);
+        campaign.complete_scenario(2);
+        // Tier 0 has 10 scenarios, 2 done = 20%
+        let pct = campaign.tier_completion(0);
+        assert!((pct - 0.2).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_campaign_tier_completion_out_of_bounds() {
+        let campaign = CampaignState::new();
+        assert_eq!(campaign.tier_completion(99), 0.0);
+    }
+
+    #[test]
+    fn test_campaign_available_scenarios() {
+        let campaign = CampaignState::new();
+        let available = campaign.available_scenarios();
+        // Should have tier 0 scenarios (1-10)
+        assert_eq!(available.len(), 10);
+        assert_eq!(available[0].id, 1);
+        assert_eq!(available[9].id, 10);
+    }
+
+    #[test]
+    fn test_campaign_available_scenarios_with_unlock() {
+        let mut campaign = CampaignState::new();
+        for id in 1..=6 {
+            campaign.complete_scenario(id);
+        }
+        let available = campaign.available_scenarios();
+        // Tier 0 (10) + Tier 1 (15) = 25
+        assert_eq!(available.len(), 25);
+    }
+
+    #[test]
+    fn test_tier_for_scenario() {
+        assert_eq!(tier_for_scenario(1), 0);
+        assert_eq!(tier_for_scenario(10), 0);
+        assert_eq!(tier_for_scenario(11), 1);
+        assert_eq!(tier_for_scenario(25), 1);
+        assert_eq!(tier_for_scenario(26), 2);
+        assert_eq!(tier_for_scenario(96), 7);
+        assert_eq!(tier_for_scenario(100), 7);
+    }
+
+    #[test]
+    fn test_tier_constants() {
+        assert_eq!(NUM_TIERS, 8);
+        assert_eq!(TIERS[0].2, "Tutorial & Basics");
+        assert_eq!(TIERS[7].2, "Legendary");
+    }
+
+    // ===== Sandbox Config Tests =====
+
+    #[test]
+    fn test_sandbox_config_default() {
+        let config = SandboxConfig::default();
+        assert_eq!(config.system_size, SystemSize::Large);
+        assert!(config.all_tech_unlocked);
+        assert!(config.seed.is_none());
+        assert_eq!(config.starting.credits, 10_000.0);
     }
 }

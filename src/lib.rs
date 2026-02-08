@@ -141,7 +141,9 @@ pub mod test_harness {
         draw_main_menu, menu_button, run_game_frame, run_tutorial_frame, FrameResult, MenuChoice,
     };
     pub use crate::route::{Route, RouteHop};
-    pub use crate::scenario::{get_scenarios, Scenario, ScenarioProgress};
+    pub use crate::scenario::{
+        get_scenarios, CampaignState, SandboxConfig, Scenario, ScenarioProgress,
+    };
     pub use crate::ship::{ShipClass, UpgradeType};
     pub use crate::transfer::{compute_slingshot_transfers, compute_transfers, TransferOption};
     pub use crate::tutorial::{TutorialPhase, TutorialState, TutorialStep};

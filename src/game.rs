@@ -12,7 +12,7 @@ use crate::news::{self, NewsItem};
 use crate::orbit::AU;
 use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
-use crate::scenario::{self, Scenario, ScenarioProgress};
+use crate::scenario::{self, SandboxConfig, Scenario, ScenarioProgress};
 use crate::ship::{Ship, UpgradeType};
 use crate::tech::TechState;
 use crate::transfer::{
@@ -441,6 +441,83 @@ impl Game {
         let progress = ScenarioProgress::new(scen, &game);
         game.scenario_progress = Some(progress);
 
+        game
+    }
+
+    /// Create a sandbox game with custom configuration.
+    pub fn new_sandbox(config: &SandboxConfig) -> Self {
+        let seed = config.seed.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(42, |d| d.as_secs())
+        });
+        let system = SolarSystem::generate(seed);
+        let start = system.first_inhabited().unwrap_or(1);
+        let mut rng = Rng::new(seed.wrapping_add(1000));
+        let events = generate_events(&system, start, 0.0, &mut rng);
+
+        let sc = &config.starting;
+        let mut ship = Ship::new_class(sc.ship_class);
+        ship.credits = sc.credits;
+        ship.engine_level = sc.engine_level;
+        ship.exhaust_velocity = crate::ship::engine_ve_pub(sc.engine_level);
+        ship.fuel_tank_level = sc.fuel_tank_level;
+        ship.fuel_capacity = crate::ship::fuel_capacity_pub(sc.fuel_tank_level);
+        ship.cargo_level = sc.cargo_level;
+        ship.cargo_capacity = crate::ship::cargo_capacity_pub(sc.cargo_level);
+        ship.nav_level = sc.nav_level;
+        ship.fuel = ship.fuel_capacity * sc.fuel_fraction;
+        for &(module_type, level) in &sc.modules {
+            ship.install_module(module_type, level);
+        }
+        for &(resource, amount) in &sc.preloaded_cargo {
+            ship.add_cargo(resource, amount);
+        }
+
+        let tech =
+            if config.all_tech_unlocked { TechState::all_unlocked() } else { TechState::new() };
+
+        let mut game = Self {
+            seed,
+            system,
+            ship,
+            state: GameState::Docked,
+            camera: Camera::new(),
+            time: 0.0,
+            time_warp: 1.0,
+            paused: false,
+            docked_at: Some(start),
+            selected_body: None,
+            active_missions: Vec::new(),
+            available_events: events,
+            notifications: Vec::new(),
+            arrival_timer: 0.0,
+            rng,
+            ui_panel: Some(UiPanel::Market),
+            trade_amount: 10.0,
+            drag: DragState::new(),
+            suggested_transfers: Vec::new(),
+            show_suggestions: false,
+            highlighted_body: None,
+            highlight_trajectory: Vec::new(),
+            planned_route: None,
+            fastest_route: None,
+            cheapest_route: None,
+            prev_mouse_pos: None,
+            last_prices: HashMap::new(),
+            stats: GameStats::default(),
+            compare_mode: false,
+            is_tutorial: false,
+            player_age: PlayerAge::new(sc.starting_age),
+            tech,
+            news_feed: Vec::new(),
+            transit_event_cooldown: 0.0,
+            pending_transit_event: None,
+            scenario_progress: None,
+            scenario_won: false,
+        };
+        game.stats.bodies_visited.insert(start);
+        game.time_warp = game.default_time_warp();
         game
     }
 
@@ -3224,5 +3301,48 @@ mod tests {
         game.stats.bodies_visited.insert(101);
         // Already has start body, so 3 total
         assert!(game.check_scenario_victory());
+    }
+
+    #[test]
+    fn test_new_sandbox_default() {
+        let config = SandboxConfig::default();
+        let game = Game::new_sandbox(&config);
+        assert!(game.docked_at.is_some());
+        assert!(matches!(game.state, GameState::Docked));
+        assert!(game.scenario_progress.is_none());
+        assert!(!game.scenario_won);
+        // All tech unlocked by default
+        assert!(game.tech.has(crate::tech::Tech::AdvancedPropulsion));
+    }
+
+    #[test]
+    fn test_new_sandbox_with_seed() {
+        let config = SandboxConfig { seed: Some(123), ..SandboxConfig::default() };
+        let game = Game::new_sandbox(&config);
+        assert_eq!(game.seed, 123);
+    }
+
+    #[test]
+    fn test_new_sandbox_no_tech() {
+        let config = SandboxConfig { all_tech_unlocked: false, ..SandboxConfig::default() };
+        let game = Game::new_sandbox(&config);
+        assert!(!game.tech.has(crate::tech::Tech::AdvancedPropulsion));
+    }
+
+    #[test]
+    fn test_new_sandbox_custom_starting() {
+        let starting = crate::scenario::StartingConditions {
+            credits: 100_000.0,
+            engine_level: 3,
+            modules: vec![(crate::ship::ModuleType::PassengerBerth, 1)],
+            preloaded_cargo: vec![(Resource::Water, 100.0)],
+            ..crate::scenario::StartingConditions::default()
+        };
+        let config = SandboxConfig { seed: Some(42), starting, ..SandboxConfig::default() };
+        let game = Game::new_sandbox(&config);
+        assert!(game.ship.credits > 99_999.0);
+        assert_eq!(game.ship.engine_level, 3);
+        assert!(!game.ship.modules.is_empty());
+        assert!(game.ship.cargo_amount(Resource::Water) > 0.0);
     }
 }
