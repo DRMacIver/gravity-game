@@ -6,10 +6,10 @@
 
 use gravity_game::test_harness::{
     draw_main_menu, draw_scenario_browser, menu_button, run_game_frame, run_tutorial_frame,
-    Anomaly, AnomalyType, BodyType, CampaignState, Contract, ContractType, CrewMember, CrewRole,
-    Event, EventType, Faction, FrameResult, Game, GameState, InputState, InsurancePolicy,
-    InsuranceType, MenuChoice, Mission, Resource, Route, RouteHop, ScenarioBrowserResult,
-    TransferOption, TutorialState, TutorialStep, UiPanel,
+    Anomaly, AnomalyType, BlackMarket, BlackMarketEntry, BodyType, CampaignState, Contraband,
+    Contract, ContractType, CrewMember, CrewRole, Event, EventType, Faction, FrameResult, Game,
+    GameState, InputState, InsurancePolicy, InsuranceType, MenuChoice, Mission, Resource, Route,
+    RouteHop, ScenarioBrowserResult, TransferOption, TutorialState, TutorialStep, UiPanel,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -495,6 +495,67 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_market");
     next_frame().await;
+
+    // --- Market panel with black market (station has black market + player has contraband) ---
+    // Trim regular market to 3 entries so the black market section fits on screen
+    let saved_market = game.docked_at.and_then(|idx| game.system.bodies[idx].market.clone());
+    if let Some(idx) = game.docked_at {
+        if let Some(ref mut market) = game.system.bodies[idx].market {
+            market.entries.truncate(3);
+        }
+    }
+    game.current_black_market = Some(BlackMarket {
+        entries: vec![
+            BlackMarketEntry {
+                contraband: Contraband::Weapons,
+                buy_price: 600.0,
+                sell_price: 400.0,
+                stock: 50.0,
+            },
+            BlackMarketEntry {
+                contraband: Contraband::Stimulants,
+                buy_price: 350.0,
+                sell_price: 250.0,
+                stock: 80.0,
+            },
+            BlackMarketEntry {
+                contraband: Contraband::CounterfeitGoods,
+                buy_price: 220.0,
+                sell_price: 150.0,
+                stock: 30.0,
+            },
+        ],
+    });
+    game.contraband.add(Contraband::Weapons, 10.0);
+    game.contraband.add(Contraband::Stimulants, 5.0);
+    game.ship.credits = 100_000.0;
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_black_market");
+    next_frame().await;
+    // Click Buy button on first BM entry (y~462 with 3 market entries)
+    // y = 185(tabs) + 25(header) + 31(trade) + 32(refuel) + 31(cargo) + 24(cols) + 3*26(entries)
+    //   + 8 + 24(BM header) + 24(BM cols) = 482
+    let bm_entry_y = 482.0_f32;
+    let bm_buy_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 310.0, bm_entry_y + 12.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &bm_buy_click);
+    next_frame().await;
+    // Click Sell button on first BM entry
+    let bm_sell_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 332.0, bm_entry_y + 12.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &bm_sell_click);
+    next_frame().await;
+    // Restore market and clear black market state for remaining tests
+    if let Some(idx) = game.docked_at {
+        game.system.bodies[idx].market = saved_market;
+    }
+    game.current_black_market = None;
+    game.contraband = gravity_game::test_harness::ContrabandInventory::new();
 
     // --- Price comparison mode (C key toggle) ---
     // Now shows all inhabited stations, not just visited ones

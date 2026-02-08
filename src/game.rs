@@ -4,6 +4,9 @@ use glam::DVec2;
 use log::debug;
 
 use crate::anomaly::AnomalyTracker;
+use crate::black_market::{
+    self, BlackMarket, Contraband, ContrabandInventory, DETECTION_REP_PENALTY,
+};
 use crate::contract::ContractBoard;
 use crate::crew::Crew;
 use crate::economy::Resource;
@@ -275,6 +278,10 @@ pub struct Game {
     pub insurance: InsurancePortfolio,
     /// Anomaly tracker.
     pub anomalies: AnomalyTracker,
+    /// Player's contraband inventory.
+    pub contraband: ContrabandInventory,
+    /// Black market at the current station (generated on arrival).
+    pub current_black_market: Option<BlackMarket>,
 }
 
 #[allow(missing_docs)]
@@ -329,9 +336,12 @@ impl Game {
             contract_board: ContractBoard::new(),
             insurance: InsurancePortfolio::new(),
             anomalies: AnomalyTracker::new(),
+            contraband: ContrabandInventory::new(),
+            current_black_market: None,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
+        game.generate_black_market_for(start);
         game
     }
 
@@ -394,9 +404,12 @@ impl Game {
             contract_board: ContractBoard::new(),
             insurance: InsurancePortfolio::new(),
             anomalies: AnomalyTracker::new(),
+            contraband: ContrabandInventory::new(),
+            current_black_market: None,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
+        game.generate_black_market_for(start);
         game
     }
 
@@ -469,6 +482,8 @@ impl Game {
             contract_board: ContractBoard::new(),
             insurance: InsurancePortfolio::new(),
             anomalies: AnomalyTracker::new(),
+            contraband: ContrabandInventory::new(),
+            current_black_market: None,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -476,6 +491,7 @@ impl Game {
         // Initialize scenario progress tracking
         let progress = ScenarioProgress::new(scen, &game);
         game.scenario_progress = Some(progress);
+        game.generate_black_market_for(start);
 
         game
     }
@@ -556,9 +572,12 @@ impl Game {
             contract_board: ContractBoard::new(),
             insurance: InsurancePortfolio::new(),
             anomalies: AnomalyTracker::new(),
+            contraband: ContrabandInventory::new(),
+            current_black_market: None,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
+        game.generate_black_market_for(start);
         game
     }
 
@@ -812,6 +831,10 @@ impl Game {
 
                 // Check mission completions
                 self.check_missions(dest);
+
+                // Check contraband detection and generate black market
+                self.check_contraband_on_arrival(dest);
+                self.generate_black_market_for(dest);
 
                 // Route auto-advance
                 self.advance_route(dest);
@@ -1211,6 +1234,99 @@ impl Game {
                 }
             }
         }
+    }
+
+    /// Whether the player's current docked station has a black market.
+    pub fn has_black_market(&self) -> bool {
+        self.docked_at
+            .and_then(|idx| self.system.bodies[idx].settlement)
+            .is_some_and(black_market::has_black_market)
+    }
+
+    /// Buy contraband from the current station's black market.
+    pub fn buy_contraband(&mut self, contraband: Contraband) -> bool {
+        let amount = self.trade_amount;
+        let Some(ref mut bm) = self.current_black_market else { return false };
+        let Some(entry) = bm.entries.iter_mut().find(|e| e.contraband == contraband) else {
+            return false;
+        };
+        if entry.stock < amount {
+            self.notify("Not enough stock", NotificationLevel::Error, 3.0);
+            return false;
+        }
+        let total_cost = entry.buy_price * amount;
+        if self.ship.credits < total_cost {
+            self.notify("Not enough credits", NotificationLevel::Error, 3.0);
+            return false;
+        }
+        if self.ship.cargo_space_remaining() < amount {
+            self.notify("Cargo hold full", NotificationLevel::Error, 3.0);
+            return false;
+        }
+        self.ship.credits -= total_cost;
+        entry.stock -= amount;
+        self.contraband.add(contraband, amount);
+        true
+    }
+
+    /// Sell contraband to the current station's black market.
+    pub fn sell_contraband(&mut self, contraband: Contraband) -> bool {
+        let amount = self.trade_amount.min(self.contraband.amount(contraband));
+        if amount < 0.01 {
+            self.notify("Nothing to sell", NotificationLevel::Error, 3.0);
+            return false;
+        }
+        let Some(ref bm) = self.current_black_market else { return false };
+        let Some(entry) = bm.entries.iter().find(|e| e.contraband == contraband) else {
+            return false;
+        };
+        let total_value = entry.sell_price * amount;
+        self.contraband.remove(contraband, amount);
+        self.ship.credits += total_value;
+        self.stats.trades_completed += 1;
+        self.stats.credits_earned += total_value;
+        self.notify(
+            format!("Sold {amount:.0} kg of {} for {total_value:.0} cr", contraband.name()),
+            NotificationLevel::Success,
+            3.0,
+        );
+        true
+    }
+
+    /// Check contraband detection on arrival at a station without a black market.
+    /// If detected, confiscate all contraband and apply reputation penalty.
+    fn check_contraband_on_arrival(&mut self, body_idx: usize) {
+        if self.contraband.is_empty() {
+            return;
+        }
+        let settlement = self.system.bodies[body_idx].settlement;
+        let is_black_market = settlement.is_some_and(black_market::has_black_market);
+        if is_black_market {
+            return;
+        }
+        let hold_level = self.ship.module_level(crate::ship::ModuleType::SmugglerHold);
+        if black_market::check_detection(hold_level, &mut self.rng) {
+            let value = self.contraband.confiscate_all();
+            if let Some(s) = settlement {
+                let faction = Faction::from_settlement(s);
+                self.reputation.modify(faction, -DETECTION_REP_PENALTY);
+            }
+            self.notify(
+                format!("Contraband detected! {value:.0} cr worth confiscated"),
+                NotificationLevel::Error,
+                5.0,
+            );
+        } else {
+            self.notify("Passed inspection", NotificationLevel::Info, 3.0);
+        }
+    }
+
+    /// Generate black market for a station on arrival, if applicable.
+    fn generate_black_market_for(&mut self, body_idx: usize) {
+        let has_bm =
+            self.system.bodies[body_idx].settlement.is_some_and(black_market::has_black_market);
+        self.current_black_market =
+            if has_bm { Some(BlackMarket::generate(&mut self.rng)) } else { None };
     }
 
     pub fn accept_event(&mut self, event_idx: usize) {
@@ -3981,5 +4097,229 @@ mod tests {
             }
         }
         assert!(found, "Expected at least one anomaly discovery across 50 seeds");
+    }
+
+    // --- Black market tests ---
+
+    #[test]
+    fn test_has_black_market() {
+        let game = Game::new(42);
+        // has_black_market depends on current docked station's settlement type
+        // Just test the method runs without panicking
+        let _ = game.has_black_market();
+    }
+
+    #[test]
+    fn test_buy_contraband_at_black_market_station() {
+        let mut game = Game::new(42);
+        game.ship.credits = 100_000.0;
+        // Find a trade station or colony to dock at
+        let bm_idx = game.system.bodies.iter().enumerate().find_map(|(i, b)| {
+            b.settlement.filter(|&s| crate::black_market::has_black_market(s)).map(|_| i)
+        });
+        if let Some(idx) = bm_idx {
+            game.docked_at = Some(idx);
+            game.generate_black_market_for(idx);
+            assert!(game.has_black_market());
+            let success = game.buy_contraband(crate::black_market::Contraband::Weapons);
+            assert!(success);
+            assert!(game.contraband.amount(crate::black_market::Contraband::Weapons) > 0.0);
+        }
+    }
+
+    #[test]
+    fn test_sell_contraband_at_black_market_station() {
+        let mut game = Game::new(42);
+        game.ship.credits = 100_000.0;
+        let bm_idx = game.system.bodies.iter().enumerate().find_map(|(i, b)| {
+            b.settlement.filter(|&s| crate::black_market::has_black_market(s)).map(|_| i)
+        });
+        if let Some(idx) = bm_idx {
+            game.docked_at = Some(idx);
+            game.generate_black_market_for(idx);
+            // Buy some first
+            game.buy_contraband(crate::black_market::Contraband::Stimulants);
+            let before_credits = game.ship.credits;
+            let success = game.sell_contraband(crate::black_market::Contraband::Stimulants);
+            assert!(success);
+            assert!(game.ship.credits > before_credits);
+        }
+    }
+
+    #[test]
+    fn test_buy_contraband_no_credits() {
+        let mut game = Game::new(42);
+        game.ship.credits = 0.0;
+        let bm_idx = game.system.bodies.iter().enumerate().find_map(|(i, b)| {
+            b.settlement.filter(|&s| crate::black_market::has_black_market(s)).map(|_| i)
+        });
+        if let Some(idx) = bm_idx {
+            game.docked_at = Some(idx);
+            game.generate_black_market_for(idx);
+            let success = game.buy_contraband(crate::black_market::Contraband::Weapons);
+            assert!(!success);
+        }
+    }
+
+    #[test]
+    fn test_buy_contraband_cargo_full() {
+        let mut game = Game::new(42);
+        game.ship.credits = 100_000.0;
+        game.ship.cargo_capacity = 1.0; // very small
+        game.trade_amount = 10.0; // exceeds capacity
+        let bm_idx = game.system.bodies.iter().enumerate().find_map(|(i, b)| {
+            b.settlement.filter(|&s| crate::black_market::has_black_market(s)).map(|_| i)
+        });
+        if let Some(idx) = bm_idx {
+            game.docked_at = Some(idx);
+            game.generate_black_market_for(idx);
+            let success = game.buy_contraband(crate::black_market::Contraband::Weapons);
+            assert!(!success);
+        }
+    }
+
+    #[test]
+    fn test_buy_contraband_no_black_market() {
+        let mut game = Game::new(42);
+        game.current_black_market = None;
+        let success = game.buy_contraband(crate::black_market::Contraband::Weapons);
+        assert!(!success);
+    }
+
+    #[test]
+    fn test_sell_contraband_nothing_to_sell() {
+        let mut game = Game::new(42);
+        let bm_idx = game.system.bodies.iter().enumerate().find_map(|(i, b)| {
+            b.settlement.filter(|&s| crate::black_market::has_black_market(s)).map(|_| i)
+        });
+        if let Some(idx) = bm_idx {
+            game.docked_at = Some(idx);
+            game.generate_black_market_for(idx);
+            let success = game.sell_contraband(crate::black_market::Contraband::Weapons);
+            assert!(!success);
+        }
+    }
+
+    #[test]
+    fn test_sell_contraband_no_black_market() {
+        let mut game = Game::new(42);
+        game.contraband.add(crate::black_market::Contraband::Weapons, 10.0);
+        game.current_black_market = None;
+        let success = game.sell_contraband(crate::black_market::Contraband::Weapons);
+        assert!(!success);
+    }
+
+    #[test]
+    fn test_contraband_detection_on_arrival() {
+        // Test that contraband detection fires on arrival at a non-black-market station
+        let mut game = Game::new(42);
+        game.contraband.add(crate::black_market::Contraband::Weapons, 50.0);
+        // Find a non-black-market station
+        let non_bm_idx = game.system.bodies.iter().enumerate().find_map(|(i, b)| {
+            b.settlement.filter(|&s| !crate::black_market::has_black_market(s)).map(|_| i)
+        });
+        if let Some(idx) = non_bm_idx {
+            // Force detection by running the check many times
+            let mut detected = false;
+            for seed in 0..100 {
+                let mut test_game = Game::new(seed);
+                test_game.contraband.add(crate::black_market::Contraband::Weapons, 50.0);
+                test_game.check_contraband_on_arrival(idx);
+                if test_game.contraband.is_empty() {
+                    detected = true;
+                    // Verify reputation penalty was applied
+                    let settlement = test_game.system.bodies[idx].settlement.unwrap();
+                    let faction = Faction::from_settlement(settlement);
+                    assert!(test_game.reputation.get(faction) < 0.0);
+                    break;
+                }
+            }
+            assert!(detected, "Expected detection in 100 attempts at 30% chance");
+        }
+    }
+
+    #[test]
+    fn test_contraband_no_detection_at_black_market() {
+        let mut game = Game::new(42);
+        game.contraband.add(crate::black_market::Contraband::Weapons, 50.0);
+        let bm_idx = game.system.bodies.iter().enumerate().find_map(|(i, b)| {
+            b.settlement.filter(|&s| crate::black_market::has_black_market(s)).map(|_| i)
+        });
+        if let Some(idx) = bm_idx {
+            let before = game.contraband.amount(crate::black_market::Contraband::Weapons);
+            game.check_contraband_on_arrival(idx);
+            let after = game.contraband.amount(crate::black_market::Contraband::Weapons);
+            assert!((before - after).abs() < f64::EPSILON, "should not confiscate at BM station");
+        }
+    }
+
+    #[test]
+    fn test_contraband_empty_no_check() {
+        let mut game = Game::new(42);
+        // Empty contraband: should not produce any notification
+        let notif_count = game.notifications.len();
+        game.check_contraband_on_arrival(game.docked_at.unwrap_or(1));
+        assert_eq!(game.notifications.len(), notif_count);
+    }
+
+    #[test]
+    fn test_generate_black_market_for_bm_station() {
+        let mut game = Game::new(42);
+        let bm_idx = game.system.bodies.iter().enumerate().find_map(|(i, b)| {
+            b.settlement.filter(|&s| crate::black_market::has_black_market(s)).map(|_| i)
+        });
+        if let Some(idx) = bm_idx {
+            game.generate_black_market_for(idx);
+            assert!(game.current_black_market.is_some());
+        }
+    }
+
+    #[test]
+    fn test_generate_black_market_for_non_bm_station() {
+        let mut game = Game::new(42);
+        let non_bm_idx = game.system.bodies.iter().enumerate().find_map(|(i, b)| {
+            b.settlement.filter(|&s| !crate::black_market::has_black_market(s)).map(|_| i)
+        });
+        if let Some(idx) = non_bm_idx {
+            game.generate_black_market_for(idx);
+            assert!(game.current_black_market.is_none());
+        }
+    }
+
+    #[test]
+    fn test_buy_contraband_not_enough_stock() {
+        let mut game = Game::new(42);
+        game.ship.credits = 1_000_000.0;
+        let bm_idx = game.system.bodies.iter().enumerate().find_map(|(i, b)| {
+            b.settlement.filter(|&s| crate::black_market::has_black_market(s)).map(|_| i)
+        });
+        if let Some(idx) = bm_idx {
+            game.docked_at = Some(idx);
+            game.generate_black_market_for(idx);
+            // Set trade amount higher than any stock
+            game.trade_amount = 10_000.0;
+            let success = game.buy_contraband(crate::black_market::Contraband::Weapons);
+            assert!(!success);
+        }
+    }
+
+    #[test]
+    fn test_buy_contraband_missing_entry() {
+        let mut game = Game::new(42);
+        game.ship.credits = 100_000.0;
+        // Create a black market with no entries to exercise the find() else branch
+        game.current_black_market = Some(crate::black_market::BlackMarket { entries: Vec::new() });
+        let success = game.buy_contraband(crate::black_market::Contraband::Weapons);
+        assert!(!success);
+    }
+
+    #[test]
+    fn test_sell_contraband_missing_entry() {
+        let mut game = Game::new(42);
+        game.contraband.add(crate::black_market::Contraband::Weapons, 10.0);
+        // Create a black market with no entries to exercise the find() else branch
+        game.current_black_market = Some(crate::black_market::BlackMarket { entries: Vec::new() });
+        let success = game.sell_contraband(crate::black_market::Contraband::Weapons);
+        assert!(!success);
     }
 }

@@ -806,6 +806,8 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         contract_board: crate::contract::ContractBoard::new(),
         insurance: crate::insurance::InsurancePortfolio::new(),
         anomalies: crate::anomaly::AnomalyTracker::new(),
+        contraband: crate::black_market::ContrabandInventory::new(),
+        current_black_market: None,
     })
 }
 

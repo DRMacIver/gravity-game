@@ -10,6 +10,7 @@
 
 mod agent;
 mod anomaly;
+mod black_market;
 mod contract;
 mod crew;
 mod economy;
@@ -170,6 +171,7 @@ pub mod playtest {
 #[allow(missing_docs)]
 pub mod test_harness {
     pub use crate::anomaly::{Anomaly, AnomalyTracker, AnomalyType};
+    pub use crate::black_market::{BlackMarket, BlackMarketEntry, Contraband, ContrabandInventory};
     pub use crate::contract::{Contract, ContractBoard, ContractType};
     pub use crate::crew::{Crew, CrewMember, CrewRole};
     pub use crate::economy::Resource;

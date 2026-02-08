@@ -1276,6 +1276,61 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
             y += LINE_H;
         }
     }
+
+    // Black market section (only at TradeStation / Colony)
+    if game.current_black_market.is_some() && y < sh - 80.0 {
+        y += 8.0;
+        let bm_color = Color::new(1.0, 0.3, 0.3, 1.0);
+        draw_text("BLACK MARKET", px + 8.0, y + 18.0, 17.0, bm_color);
+        y += 24.0;
+
+        // Column headers
+        draw_text("Item", px + 8.0, y + 18.0, 15.0, DIM_TEXT);
+        draw_text("Buy", px + 115.0, y + 18.0, 15.0, DIM_TEXT);
+        draw_text("Sell", px + 165.0, y + 18.0, 15.0, DIM_TEXT);
+        draw_text("Stock", px + 210.0, y + 18.0, 15.0, DIM_TEXT);
+        draw_text("Have", px + 260.0, y + 18.0, 15.0, DIM_TEXT);
+        y += 24.0;
+
+        let bm_entries: Vec<_> =
+            game.current_black_market.as_ref().map_or_else(Vec::new, |bm| bm.entries.clone());
+
+        for entry in &bm_entries {
+            if y > sh - 30.0 {
+                break;
+            }
+            let have = game.contraband.amount(entry.contraband);
+            let name = entry.contraband.name();
+            let short_name = if name.len() > 12 { &name[..12] } else { name };
+
+            draw_text(short_name, px + 8.0, y + 18.0, 17.0, bm_color);
+            draw_text(&format!("{:.0}", entry.buy_price), px + 115.0, y + 18.0, 17.0, TEXT);
+            draw_text(&format!("{:.0}", entry.sell_price), px + 165.0, y + 18.0, 17.0, TEXT);
+            draw_text(&format!("{:.0}", entry.stock), px + 210.0, y + 18.0, 17.0, TEXT);
+            draw_text(&format!("{have:.0}"), px + 260.0, y + 18.0, 17.0, TEXT);
+
+            let btn_x = px + 300.0;
+            if simple_button(btn_x, y, 20.0, 24.0, "B", input) {
+                game.buy_contraband(entry.contraband);
+            }
+            if simple_button(btn_x + 22.0, y, 20.0, 24.0, "S", input) {
+                game.sell_contraband(entry.contraband);
+            }
+            y += LINE_H;
+        }
+
+        // Show contraband warning
+        if !game.contraband.is_empty() {
+            let total = game.contraband.total_weight();
+            draw_text(
+                &format!("Carrying {total:.0} kg contraband"),
+                px + 8.0,
+                y + 18.0,
+                15.0,
+                WARNING,
+            );
+        }
+    }
 }
 
 fn draw_price_comparison(game: &Game, px: f32, mut y: f32, sh: f32) {
