@@ -1035,10 +1035,10 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
 
     // Column headers
     draw_text("Resource", px + 8.0, y + 18.0, 17.0, DIM_TEXT);
-    draw_text("Buy", px + 135.0, y + 18.0, 17.0, DIM_TEXT);
-    draw_text("Sell", px + 185.0, y + 18.0, 17.0, DIM_TEXT);
-    draw_text("Profit", px + 235.0, y + 18.0, 17.0, DIM_TEXT);
-    draw_text("Have", px + 285.0, y + 18.0, 17.0, DIM_TEXT);
+    draw_text("Buy", px + 105.0, y + 18.0, 17.0, DIM_TEXT);
+    draw_text("Sell", px + 155.0, y + 18.0, 17.0, DIM_TEXT);
+    draw_text("Profit", px + 200.0, y + 18.0, 17.0, DIM_TEXT);
+    draw_text("Have", px + 250.0, y + 18.0, 17.0, DIM_TEXT);
     y += 24.0;
 
     // Clone market data to avoid borrow issues
@@ -1054,7 +1054,7 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
             }
             let have = game.ship.cargo_amount(entry.resource);
             let name = entry.resource.name();
-            let short_name = if name.len() > 12 { &name[..12] } else { name };
+            let short_name = if name.len() > 10 { &name[..10] } else { name };
 
             // Color resource name by produces (green) / consumes (yellow)
             let name_color = settlement.map_or(TEXT, |s| {
@@ -1082,16 +1082,16 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
             let trend_color = if trend_str == "^" { DANGER } else { BRIGHT };
             draw_text(
                 &format!("{:.1}{trend_str}", entry.buy_price()),
-                px + 135.0,
+                px + 105.0,
                 y + 18.0,
                 17.0,
                 TEXT,
             );
             if !trend_str.is_empty() {
                 let x_off = format!("{:.1}", entry.buy_price()).len() as f32 * 9.0;
-                draw_text(&trend_str, px + 135.0 + x_off, y + 18.0, 17.0, trend_color);
+                draw_text(&trend_str, px + 105.0 + x_off, y + 18.0, 17.0, trend_color);
             }
-            draw_text(&format!("{:.1}", entry.sell_price()), px + 185.0, y + 18.0, 17.0, TEXT);
+            draw_text(&format!("{:.1}", entry.sell_price()), px + 155.0, y + 18.0, 17.0, TEXT);
 
             // Profit column: best sell price elsewhere minus buy price here
             let (profit_text, profit_dest) =
@@ -1110,24 +1110,24 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
             } else {
                 DIM_TEXT
             };
-            draw_text(&profit_text, px + 235.0, y + 18.0, 17.0, profit_color);
+            draw_text(&profit_text, px + 200.0, y + 18.0, 17.0, profit_color);
             if !profit_dest.is_empty() {
-                draw_text(&profit_dest, px + 258.0, y + 18.0, 13.0, DIM_TEXT);
+                draw_text(&profit_dest, px + 223.0, y + 18.0, 13.0, DIM_TEXT);
             }
-            draw_text(&format!("{have:.0}"), px + 285.0, y + 18.0, 17.0, TEXT);
+            draw_text(&format!("{have:.0}"), px + 250.0, y + 18.0, 17.0, TEXT);
 
             // B = buy trade_amount, + = buy max, S = sell trade_amount, - = sell all
-            let btn_x = px + 310.0;
-            if simple_button(btn_x, y, 22.0, 24.0, "B", input) {
+            let btn_x = px + 290.0;
+            if simple_button(btn_x, y, 20.0, 24.0, "B", input) {
                 game.buy_resource(entry.resource);
             }
-            if simple_button(btn_x + 24.0, y, 22.0, 24.0, "+", input) {
+            if simple_button(btn_x + 22.0, y, 20.0, 24.0, "+", input) {
                 game.buy_max_resource(entry.resource);
             }
-            if simple_button(btn_x + 50.0, y, 22.0, 24.0, "S", input) {
+            if simple_button(btn_x + 44.0, y, 20.0, 24.0, "S", input) {
                 game.sell_resource(entry.resource);
             }
-            if simple_button(btn_x + 74.0, y, 22.0, 24.0, "-", input) {
+            if simple_button(btn_x + 66.0, y, 20.0, 24.0, "-", input) {
                 game.sell_all_resource(entry.resource);
             }
             y += LINE_H;
@@ -1166,11 +1166,11 @@ fn draw_price_comparison(game: &Game, px: f32, mut y: f32, sh: f32) {
 
     // Column headers: Resource | Here | Station1 | Station2 | Station3
     draw_text("Resource", px + 8.0, y + 18.0, 15.0, DIM_TEXT);
-    draw_text("Here", px + 110.0, y + 18.0, 15.0, DIM_TEXT);
+    draw_text("Here", px + 90.0, y + 18.0, 15.0, DIM_TEXT);
     for (i, &idx) in stations.iter().enumerate() {
         let name = &game.system.bodies[idx].name;
         let short = if name.len() > 7 { &name[..7] } else { name };
-        let col_x = (i as f32).mul_add(80.0, 170.0);
+        let col_x = (i as f32).mul_add(75.0, 140.0);
         draw_text(short, px + col_x, y + 18.0, 15.0, DIM_TEXT);
     }
     y += 24.0;
@@ -1185,11 +1185,11 @@ fn draw_price_comparison(game: &Game, px: f32, mut y: f32, sh: f32) {
 
         // Current station buy price (what you'd pay here)
         let here_buy = current_market.and_then(|m| m.buy_price(*resource)).unwrap_or(0.0);
-        draw_text(&format!("{here_buy:.1}"), px + 110.0, y + 18.0, 15.0, TEXT);
+        draw_text(&format!("{here_buy:.1}"), px + 90.0, y + 18.0, 15.0, TEXT);
 
         // Destination sell prices
         for (i, &idx) in stations.iter().enumerate() {
-            let col_x = (i as f32).mul_add(80.0, 170.0);
+            let col_x = (i as f32).mul_add(75.0, 140.0);
             let sell = game.system.bodies[idx]
                 .market
                 .as_ref()
@@ -1213,11 +1213,15 @@ fn draw_events_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
     }
 
     // Clone to avoid borrow issues
-    let events: Vec<String> = game.available_events.iter().map(|e| e.description.clone()).collect();
+    let events: Vec<(String, Option<usize>)> = game
+        .available_events
+        .iter()
+        .map(|e| (e.description.clone(), e.event_type.destination_body()))
+        .collect();
 
     let mut to_accept = None;
     let mut to_highlight = None;
-    for (i, desc) in events.iter().enumerate() {
+    for (i, (desc, dest_body)) in events.iter().enumerate() {
         if y > sh - 40.0 {
             break;
         }
@@ -1226,6 +1230,12 @@ fn draw_events_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
         let lines = wrap_text(desc, PANEL_W - 60.0, 17.0);
         for line in &lines {
             draw_text(line, px + 8.0, y + 18.0, 17.0, TEXT);
+            y += LINE_H * 0.8;
+        }
+        // Show destination tag
+        if let Some(body_idx) = dest_body {
+            let dest_name = &game.system.bodies[*body_idx].name;
+            draw_text(&format!("-> {dest_name}"), px + 8.0, y + 18.0, 15.0, BRIGHT);
             y += LINE_H * 0.8;
         }
         if simple_button(px + PANEL_W - 65.0, LINE_H.mul_add(-0.5, y), 55.0, 24.0, "Accept", input)
@@ -1248,6 +1258,14 @@ fn draw_events_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
         game.accept_event(idx);
     } else if let Some(idx) = to_highlight {
         game.highlight_event_destination(idx);
+    } else {
+        // Auto-highlight first event with a destination
+        for (i, (_, dest)) in events.iter().enumerate() {
+            if dest.is_some() {
+                game.highlight_event_destination(i);
+                break;
+            }
+        }
     }
 }
 
@@ -1380,10 +1398,19 @@ fn draw_stats_panel(game: &Game, px: f32, mut y: f32) {
 fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
     // We need to extract the data we need before mutably borrowing game
     let (to, selected, options_data) = match &game.state {
-        GameState::TransferSelect { to, options, selected } => {
-            let data: Vec<(String, f64, f64, f64, bool)> = options
+        GameState::TransferSelect { to, options, selected, .. } => {
+            let data: Vec<(String, f64, f64, f64, f64, bool)> = options
                 .iter()
-                .map(|o| (o.label.clone(), o.delta_v, o.travel_time, o.fuel_required, o.affordable))
+                .map(|o| {
+                    (
+                        o.label.clone(),
+                        o.delta_v,
+                        o.travel_time,
+                        o.wait_time,
+                        o.fuel_required,
+                        o.affordable,
+                    )
+                })
                 .collect();
             (*to, *selected, data)
         }
@@ -1397,7 +1424,9 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
     draw_panel_bg(px, y, PANEL_W, panel_h, &format!("TRANSFER TO: {dest_name}"));
     y += 30.0;
 
-    for (i, (label, dv, travel_time, fuel_req, affordable)) in options_data.iter().enumerate() {
+    for (i, (label, dv, travel_time, wait_time, fuel_req, affordable)) in
+        options_data.iter().enumerate()
+    {
         if y > 5.0 + panel_h - 30.0 {
             break;
         }
@@ -1411,7 +1440,12 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
         };
 
         let marker = if is_selected { ">" } else { " " };
-        draw_text(&format!("{marker} {label}"), px + 8.0, y + 18.0, 18.0, color);
+        let wait_str = if *wait_time > 86_400.0 {
+            format!("  wait: {}", Game::format_time(*wait_time))
+        } else {
+            String::new()
+        };
+        draw_text(&format!("{marker} {label}{wait_str}"), px + 8.0, y + 18.0, 18.0, color);
         draw_text(
             &format!(
                 "  dv: {}  time: {}",
@@ -1448,7 +1482,8 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
 
     // Launch button
     y += 5.0;
-    let can_launch = options_data.get(selected).is_some_and(|(_, _, _, _, affordable)| *affordable);
+    let can_launch =
+        options_data.get(selected).is_some_and(|(_, _, _, _, _, affordable)| *affordable);
     if can_launch {
         if simple_button(px + 8.0, y, PANEL_W - 16.0, 30.0, "LAUNCH [Enter]", input) {
             game.launch_transfer();
@@ -1456,7 +1491,7 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
     } else {
         // Show how much more fuel is needed
         let fuel_needed =
-            options_data.get(selected).map_or(0.0, |(_, _, _, fuel_req, _)| *fuel_req);
+            options_data.get(selected).map_or(0.0, |(_, _, _, _, fuel_req, _)| *fuel_req);
         let gap = fuel_needed - game.ship.fuel;
         let refuel_cost = gap * 0.5;
         draw_text(

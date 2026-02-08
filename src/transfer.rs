@@ -12,6 +12,8 @@ pub struct TransferOption {
     pub label: String,
     pub delta_v: f64,
     pub travel_time: f64,
+    /// Time to wait before departure (0 = depart now).
+    pub wait_time: f64,
     pub fuel_required: f64,
     pub affordable: bool,
     pub waypoints: Vec<DVec2>,
@@ -48,17 +50,13 @@ pub fn compute_transfers(
     let a_transfer = (r1 + r2) / 2.0;
     let hohmann_time = PI * (a_transfer.powi(3) / (G * system.star_mass)).sqrt();
 
-    // Departure orbital velocity (for delta-v calculation)
-    let orbital_vel = departure_velocity(system, from_idx, current_time);
-
-    // Find the travel time that minimises departure delta-v (coarse search)
-    let base_time = find_min_energy_time(
+    // Find the optimal (wait_time, travel_time) that minimises departure delta-v
+    let (base_wait, base_time) = find_min_energy_time(
         system,
+        from_idx,
         to_idx,
         current_time,
         system.star_mass,
-        from_pos,
-        orbital_vel,
         hohmann_time,
     );
 
@@ -75,39 +73,44 @@ pub fn compute_transfers(
     let offset = (7 - num_options.min(7)) / 2;
 
     let count = num_options.min(7);
+    let depart_time = current_time + base_wait;
+    let depart_pos = system.body_position(from_idx, depart_time);
+    let depart_orbital_vel = departure_velocity(system, from_idx, depart_time);
+
     let mut options: Vec<TransferOption> = (0..count)
         .map(|i| {
             let idx = offset + i;
             let travel_time = base_time * time_multipliers[idx];
-            let arrival_pos = system.body_position(to_idx, current_time + travel_time);
+            let arrival_pos = system.body_position(to_idx, depart_time + travel_time);
 
             // Solve Lambert (high-fidelity) to find departure velocity
             let dep_vel = solve_lambert(
                 system.star_mass,
-                from_pos,
+                depart_pos,
                 arrival_pos,
                 travel_time,
-                orbital_vel,
+                depart_orbital_vel,
                 VERLET_STEPS,
             );
 
             // Delta-v = change from orbital velocity + moon escape/capture
-            let transfer_dv = (dep_vel - orbital_vel).length();
+            let transfer_dv = (dep_vel - depart_orbital_vel).length();
             let delta_v = (transfer_dv + escape_dv + capture_dv).max(100.0);
             let fuel_required = ship.fuel_for_delta_v(delta_v).unwrap_or(f64::INFINITY);
             let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
 
-            let waypoints = simulate_transfer(system.star_mass, from_pos, dep_vel, travel_time);
+            let waypoints = simulate_transfer(system.star_mass, depart_pos, dep_vel, travel_time);
 
             TransferOption {
                 label: String::new(), // assigned after sorting
                 delta_v,
                 travel_time,
+                wait_time: base_wait,
                 fuel_required,
                 affordable,
                 waypoints,
                 departure_vel: dep_vel,
-                orbital_vel,
+                orbital_vel: depart_orbital_vel,
                 arrival_pos,
             }
         })
@@ -127,45 +130,66 @@ pub fn compute_transfers(
     options
 }
 
-/// Search over travel times to find the one with minimum departure delta-v.
+/// Search over departure offsets and travel times to find the combination
+/// with minimum departure delta-v.
 ///
-/// Uses a coarse Lambert solve (fewer Verlet steps) for speed.
+/// Returns `(wait_time, travel_time)` — the wait before departure and the
+/// travel duration. Uses a coarse Lambert solve (fewer Verlet steps) for speed.
 /// Only accepts solutions where the Lambert solver actually converges
 /// (endpoint error < 5% of target distance).
 fn find_min_energy_time(
     system: &SolarSystem,
+    from_idx: usize,
     to_idx: usize,
     current_time: f64,
     star_mass: f64,
-    from_pos: DVec2,
-    orbital_vel: DVec2,
     hohmann_time: f64,
-) -> f64 {
+) -> (f64, f64) {
+    let mut best_wait = 0.0_f64;
     let mut best_time = hohmann_time;
     let mut best_dv = f64::INFINITY;
 
-    // Sample 40 travel times from 10% to 200% of Hohmann time
-    for i in 0..40 {
-        let frac = 1.9f64.mul_add(f64::from(i) / 39.0, 0.1);
-        let t = hohmann_time * frac;
-        let arrival_pos = system.body_position(to_idx, current_time + t);
-        let dep_vel =
-            solve_lambert(star_mass, from_pos, arrival_pos, t, orbital_vel, VERLET_STEPS_FAST);
+    // Estimate destination's orbital period for departure offset range
+    let r2 = system.approx_star_distance(to_idx).max(1.0);
+    let dest_period = 2.0 * PI * (r2.powi(3) / (G * star_mass)).sqrt();
 
-        // Verify the Lambert solver actually converged for this time
-        let endpoint = integrate_endpoint(star_mass, from_pos, dep_vel, t, VERLET_STEPS_FAST);
-        let error_frac = endpoint.distance(arrival_pos) / arrival_pos.length();
-        if error_frac > 0.05 {
-            continue; // skip times where solver didn't converge
-        }
+    // Search grid: 10 departure offsets x 10 travel times = 100 combinations
+    let n_depart = 10;
+    let n_travel = 10;
+    for d in 0..n_depart {
+        let wait = dest_period * f64::from(d) / f64::from(n_depart);
+        let depart_time = current_time + wait;
+        let dep_pos = system.body_position(from_idx, depart_time);
+        let dep_orbital_vel = departure_velocity(system, from_idx, depart_time);
 
-        let dv = (dep_vel - orbital_vel).length();
-        if dv < best_dv {
-            best_dv = dv;
-            best_time = t;
+        for t_i in 0..n_travel {
+            let frac = 1.9f64.mul_add(f64::from(t_i) / f64::from(n_travel - 1), 0.1);
+            let t = hohmann_time * frac;
+            let arrival_pos = system.body_position(to_idx, depart_time + t);
+            let dep_vel = solve_lambert(
+                star_mass,
+                dep_pos,
+                arrival_pos,
+                t,
+                dep_orbital_vel,
+                VERLET_STEPS_FAST,
+            );
+
+            let endpoint = integrate_endpoint(star_mass, dep_pos, dep_vel, t, VERLET_STEPS_FAST);
+            let error_frac = endpoint.distance(arrival_pos) / arrival_pos.length();
+            if error_frac > 0.05 {
+                continue;
+            }
+
+            let dv = (dep_vel - dep_orbital_vel).length();
+            if dv < best_dv {
+                best_dv = dv;
+                best_wait = wait;
+                best_time = t;
+            }
         }
     }
-    best_time
+    (best_wait, best_time)
 }
 
 /// Compute escape delta-v for a moon (to leave its parent's gravity well).
@@ -779,24 +803,27 @@ mod tests {
         let hohmann_time = PI * (a_t.powi(3) / (G * system.star_mass)).sqrt();
         let orbital_vel = departure_velocity(&system, 1, 0.0);
 
-        let best = find_min_energy_time(
-            &system,
-            2,
-            0.0,
-            system.star_mass,
-            from_pos,
-            orbital_vel,
-            hohmann_time,
-        );
-        // Optimal time should be between 10% and 200% of Hohmann time
+        let (wait, best) = find_min_energy_time(&system, 1, 2, 0.0, system.star_mass, hohmann_time);
+        // Wait time should be non-negative
+        assert!(wait >= 0.0);
+        // Optimal travel time should be between 10% and 200% of Hohmann time
         assert!(best > hohmann_time * 0.09);
         assert!(best < hohmann_time * 2.01);
 
-        // The optimal time should give a lower delta-v than Hohmann
-        let opt_arrival = system.body_position(2, best);
-        let opt_vel =
-            solve_lambert(system.star_mass, from_pos, opt_arrival, best, orbital_vel, VERLET_STEPS);
-        let opt_dv = (opt_vel - orbital_vel).length();
+        // The optimal time should give a lower delta-v than Hohmann at t=0
+        let depart_time = wait;
+        let dep_pos = system.body_position(1, depart_time);
+        let dep_orbital_vel = departure_velocity(&system, 1, depart_time);
+        let opt_arrival = system.body_position(2, depart_time + best);
+        let opt_vel = solve_lambert(
+            system.star_mass,
+            dep_pos,
+            opt_arrival,
+            best,
+            dep_orbital_vel,
+            VERLET_STEPS,
+        );
+        let opt_dv = (opt_vel - dep_orbital_vel).length();
 
         let hoh_arrival = system.body_position(2, hohmann_time);
         let hoh_vel = solve_lambert(

@@ -136,7 +136,7 @@ impl SolarSystem {
         }
 
         // Asteroid belt (2.2 - 3.5 AU)
-        let asteroid_count = rng.gen_usize(70, 100);
+        let asteroid_count = rng.gen_usize(35, 50);
         for _ in 0..asteroid_count {
             let dist = AU * rng.gen_range(2.2, 3.5);
             let inhabited = rng.gen_bool(0.85);
@@ -188,7 +188,7 @@ impl SolarSystem {
             });
 
             // Gas giant moons (10-25)
-            let moon_count = rng.gen_usize(10, 26);
+            let moon_count = rng.gen_usize(5, 13);
             for j in 0..moon_count {
                 let moon_dist = 4e8
                     * rng.gen_range(0.8f64.mul_add(j as f64, 1.0), 0.8f64.mul_add(j as f64, 1.8));
@@ -242,7 +242,7 @@ impl SolarSystem {
             });
 
             // Ice giant moons (5-15)
-            let moon_count = rng.gen_usize(5, 16);
+            let moon_count = rng.gen_usize(3, 9);
             for j in 0..moon_count {
                 let moon_dist = 3e8
                     * rng.gen_range(0.7f64.mul_add(j as f64, 1.0), 0.7f64.mul_add(j as f64, 1.6));
@@ -270,7 +270,7 @@ impl SolarSystem {
         }
 
         // Outer belt / TNOs (30 - 50 AU)
-        let outer_count = rng.gen_usize(30, 50);
+        let outer_count = rng.gen_usize(15, 25);
         for _ in 0..outer_count {
             let dist = AU * rng.gen_range(30.0, 50.0);
             let inhabited = rng.gen_bool(0.7);
@@ -479,7 +479,7 @@ mod tests {
     #[test]
     fn test_generate_system() {
         let system = SolarSystem::generate(42);
-        assert!(system.bodies.len() > 100, "should have many bodies");
+        assert!(system.bodies.len() > 50, "should have many bodies");
     }
 
     #[test]
@@ -493,7 +493,7 @@ mod tests {
     fn test_inhabited_count() {
         let system = SolarSystem::generate(42);
         let inhabited = system.inhabited_indices();
-        assert!(inhabited.len() > 100);
+        assert!(inhabited.len() > 40);
     }
 
     #[test]
@@ -570,6 +570,12 @@ mod tests {
         assert_eq!(roman(1), "I");
         assert_eq!(roman(4), "IV");
         assert_eq!(roman(10), "X");
+        assert_eq!(roman(12), "XII");
+        assert_eq!(roman(13), "XIII");
+        assert_eq!(roman(14), "XIV");
+        assert_eq!(roman(15), "XV");
+        assert_eq!(roman(16), "XVI");
+        assert_eq!(roman(17), "XVII");
         assert_eq!(roman(18), "XVIII");
         assert_eq!(roman(19), "XIX");
         assert_eq!(roman(20), "XX");

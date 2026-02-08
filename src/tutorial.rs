@@ -1,6 +1,7 @@
 use glam::DVec2;
 
 use crate::game::{Game, GameState, UiPanel};
+use crate::orbit::AU;
 
 #[allow(missing_docs)]
 /// Phase of the tutorial — intro pages, then playing.
@@ -28,6 +29,8 @@ pub enum TutorialStep {
     ViewUpgrades,
     UseSuggestions,
     CompleteMission,
+    BuyEngineUpgrade,
+    ReachOuterSystem,
     Explore,
     Complete,
 }
@@ -48,6 +51,8 @@ impl TutorialStep {
         Self::ViewUpgrades,
         Self::UseSuggestions,
         Self::CompleteMission,
+        Self::BuyEngineUpgrade,
+        Self::ReachOuterSystem,
         Self::Explore,
         Self::Complete,
     ];
@@ -154,6 +159,19 @@ impl TutorialState {
                 // Advances when missions_completed increases (tracked via step_credits field)
                 game.active_missions.is_empty() && self.step_timer > 0.5
             }
+            TutorialStep::BuyEngineUpgrade => game.ship.engine_level >= 2,
+            TutorialStep::ReachOuterSystem => {
+                // Advance when docked at a body >= 2.5 AU from the star
+                if !matches!(game.state, GameState::Docked) {
+                    return false;
+                }
+                game.docked_at.is_some_and(|idx| {
+                    game.system.bodies[idx]
+                        .orbit
+                        .as_ref()
+                        .is_some_and(|o| o.semi_major_axis >= AU * 2.5)
+                })
+            }
             TutorialStep::Explore => self.step_timer > 3.0,
             TutorialStep::Complete => false,
         }
@@ -199,10 +217,10 @@ impl TutorialState {
                 "You've arrived! Water is expensive here (yellow). Sell it for profit!"
             }
             TutorialStep::CheckEvents => {
-                "Events offer missions with bonus rewards. Check the Events tab."
+                "Contracts and opportunities appear in the Events tab. Check it out."
             }
             TutorialStep::AcceptMission => {
-                "Missions pay extra on top of trading. Accept one to boost your income."
+                "Accept an event to turn it into an active mission. Boost your income!"
             }
             TutorialStep::Refuel => "Fuel costs 0.5 cr/kg. Press R to top up for longer trips.",
             TutorialStep::ViewUpgrades => {
@@ -213,6 +231,12 @@ impl TutorialState {
             }
             TutorialStep::CompleteMission => {
                 "Deliver to the mission destination to earn your reward. Use O for routes."
+            }
+            TutorialStep::BuyEngineUpgrade => {
+                "You've earned enough for an engine upgrade! Open Upgrades and buy a better engine."
+            }
+            TutorialStep::ReachOuterSystem => {
+                "Your new engine can reach Gamma Hub! Fly there to unlock high-tech trading."
             }
             TutorialStep::Explore => {
                 "You've got the basics! The Profit column shows where to sell each resource."
@@ -240,11 +264,17 @@ impl TutorialState {
                 Some("Press Tab for Market, then click S next to a resource.")
             }
             TutorialStep::CheckEvents => Some("Press Tab to cycle to the Events panel."),
-            TutorialStep::AcceptMission => Some("Click Accept next to a mission."),
+            TutorialStep::AcceptMission => Some("Click Accept next to an event."),
             TutorialStep::Refuel => Some("Press R to buy fuel at 0.5 cr/kg."),
             TutorialStep::ViewUpgrades => Some("Press Tab to cycle to the Upgrades panel."),
             TutorialStep::UseSuggestions => Some("Press O while docked to see options."),
             TutorialStep::CompleteMission => Some("Click a destination or use suggestions."),
+            TutorialStep::BuyEngineUpgrade => {
+                Some("Press Tab to Upgrades, then click BUY next to Engine.")
+            }
+            TutorialStep::ReachOuterSystem => {
+                Some("Click Gamma Hub on the map and launch a transfer.")
+            }
             TutorialStep::Welcome | TutorialStep::Explore | TutorialStep::Complete => None,
         }
     }
@@ -388,6 +418,10 @@ mod tests {
         tut.advance();
         assert_eq!(tut.step, TutorialStep::CompleteMission);
         tut.advance();
+        assert_eq!(tut.step, TutorialStep::BuyEngineUpgrade);
+        tut.advance();
+        assert_eq!(tut.step, TutorialStep::ReachOuterSystem);
+        tut.advance();
         assert_eq!(tut.step, TutorialStep::Explore);
         tut.advance();
         assert_eq!(tut.step, TutorialStep::Complete);
@@ -430,7 +464,7 @@ mod tests {
     fn test_step_number_and_total() {
         let mut tut = TutorialState::new(DVec2::ZERO);
         assert_eq!(tut.step_number(), 1);
-        assert_eq!(tut.total_steps(), 16);
+        assert_eq!(tut.total_steps(), 18);
         tut.advance();
         assert_eq!(tut.step_number(), 2);
     }
@@ -533,6 +567,7 @@ mod tests {
                 label: "test".to_string(),
                 delta_v: 1000.0,
                 travel_time: 1000.0,
+                wait_time: 0.0,
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],
@@ -590,6 +625,7 @@ mod tests {
                 label: "test".to_string(),
                 delta_v: 1000.0,
                 travel_time: 1000.0,
+                wait_time: 0.0,
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],
@@ -629,6 +665,7 @@ mod tests {
                 label: "test".to_string(),
                 delta_v: 1000.0,
                 travel_time: 1000.0,
+                wait_time: 0.0,
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],
@@ -756,6 +793,57 @@ mod tests {
     }
 
     #[test]
+    fn test_buy_engine_upgrade_advance() {
+        let mut game = Game::new_tutorial();
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::BuyEngineUpgrade;
+        // Engine level 1 → should not advance
+        assert_eq!(game.ship.engine_level, 1);
+        assert!(!tut.check_advance(&game));
+        // Upgrade engine
+        game.ship.engine_level = 2;
+        assert!(tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_reach_outer_system_advance() {
+        let mut game = Game::new_tutorial();
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::ReachOuterSystem;
+        // Docked at Alpha (0.8 AU) → should not advance
+        assert!(!tut.check_advance(&game));
+        // Dock at Gamma Hub (3.0 AU, body index 3)
+        game.docked_at = Some(3);
+        assert!(tut.check_advance(&game));
+    }
+
+    #[test]
+    fn test_reach_outer_system_not_while_in_transit() {
+        let mut game = Game::new_tutorial();
+        let mut tut = TutorialState::new(game.camera.center);
+        tut.step = TutorialStep::ReachOuterSystem;
+        game.docked_at = Some(3);
+        game.state = GameState::InTransit {
+            from: 1,
+            to: 3,
+            transfer: TransferOption {
+                label: "test".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1000.0,
+                wait_time: 0.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
+            },
+            elapsed: 0.0,
+        };
+        assert!(!tut.check_advance(&game));
+    }
+
+    #[test]
     fn test_explore_advance() {
         let game = Game::new(42);
         let mut tut = TutorialState::new(game.camera.center);
@@ -840,7 +928,7 @@ mod tests {
     #[test]
     fn test_step_index() {
         assert_eq!(TutorialStep::Welcome.index(), 0);
-        assert_eq!(TutorialStep::Complete.index(), 15);
+        assert_eq!(TutorialStep::Complete.index(), 17);
     }
 
     #[test]

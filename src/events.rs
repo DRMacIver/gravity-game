@@ -1,4 +1,4 @@
-use crate::economy::{Resource, ALL_RESOURCES};
+use crate::economy::{Resource, SettlementType, ALL_RESOURCES};
 use crate::rng::Rng;
 use crate::world::SolarSystem;
 
@@ -145,7 +145,7 @@ pub fn generate_events_scaled(
     // Delivery event (35% chance)
     if rng.gen_bool(0.35) {
         let dest = pick_different(rng, &inhabited, body_idx);
-        let resource = *rng.pick(ALL_RESOURCES);
+        let resource = pick_non_produced_resource(rng, system.bodies[dest].settlement);
         let amount_kg = rng.gen_range(20.0, 200.0);
         let reward = amount_kg * resource.base_price() * rng.gen_range(1.5, 3.0) * reward_mult;
         let dest_name = &system.bodies[dest].name;
@@ -161,7 +161,7 @@ pub fn generate_events_scaled(
     // Broadcast request (25% chance)
     if rng.gen_bool(0.25) {
         let requesting_body = pick_different(rng, &inhabited, body_idx);
-        let resource = *rng.pick(ALL_RESOURCES);
+        let resource = pick_non_produced_resource(rng, system.bodies[requesting_body].settlement);
         let bonus = rng.gen_range(1.5, 2.5);
         let deadline = current_time + rng.gen_range(2e6, 1e7);
         let body_name = &system.bodies[requesting_body].name;
@@ -219,7 +219,7 @@ pub fn generate_events_scaled(
     let smuggle_chance = if credits > 500_000.0 { 0.2 } else { 0.1 };
     if rng.gen_bool(smuggle_chance) {
         let dest = pick_different(rng, &inhabited, body_idx);
-        let resource = *rng.pick(ALL_RESOURCES);
+        let resource = pick_non_produced_resource(rng, system.bodies[dest].settlement);
         let amount_kg = rng.gen_range(30.0, 150.0);
         let reward = amount_kg * resource.base_price() * rng.gen_range(2.5, 4.0) * reward_mult;
         let dest_name = &system.bodies[dest].name;
@@ -303,6 +303,20 @@ fn pick_different(rng: &mut Rng, options: &[usize], exclude: usize) -> usize {
             return choice;
         }
     }
+}
+
+/// Pick a resource that the destination settlement doesn't produce.
+/// Re-rolls up to 3 times; returns whatever was picked last.
+fn pick_non_produced_resource(rng: &mut Rng, settlement: Option<SettlementType>) -> Resource {
+    let mut resource = *rng.pick(ALL_RESOURCES);
+    for _ in 0..3 {
+        let dominated = settlement.is_some_and(|s| s.produces().contains(&resource));
+        if !dominated {
+            break;
+        }
+        resource = *rng.pick(ALL_RESOURCES);
+    }
+    resource
 }
 
 /// Check if a mission is complete. Returns the reward if so.
@@ -795,6 +809,45 @@ mod tests {
             let has_mission = events.iter().any(|e| e.event_type.is_mission());
             assert!(has_mission, "seed {seed} should generate at least one mission");
         }
+    }
+
+    #[test]
+    fn test_delivery_avoids_produced_resource() {
+        let system = SolarSystem::generate(42);
+        let inhabited = system.inhabited_indices();
+        for seed in 0..100 {
+            let mut rng = Rng::new(seed);
+            let events = generate_events(&system, inhabited[0], 0.0, &mut rng);
+            for event in &events {
+                if let EventType::Delivery { destination, resource, .. }
+                | EventType::Smuggle { destination, resource, .. } = &event.event_type
+                {
+                    let settlement = system.bodies[*destination].settlement;
+                    if let Some(s) = settlement {
+                        assert!(!s.produces().contains(resource));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_pick_non_produced_resource_avoids_produced() {
+        let settlement = Some(SettlementType::AgriDome);
+        // AgriDome produces Organics + Carbon
+        for seed in 0..100 {
+            let mut rng = Rng::new(seed);
+            let resource = pick_non_produced_resource(&mut rng, settlement);
+            assert_ne!(resource, Resource::Organics, "seed {seed}");
+            assert_ne!(resource, Resource::Carbon, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn test_pick_non_produced_resource_no_settlement() {
+        let mut rng = Rng::new(42);
+        // No settlement — any resource is fine, just shouldn't panic
+        let _resource = pick_non_produced_resource(&mut rng, None);
     }
 
     #[test]

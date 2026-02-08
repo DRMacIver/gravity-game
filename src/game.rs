@@ -140,7 +140,7 @@ impl Default for GameStats {
 #[allow(missing_docs)]
 pub enum GameState {
     Docked,
-    TransferSelect { to: usize, options: Vec<TransferOption>, selected: usize },
+    TransferSelect { to: usize, options: Vec<TransferOption>, selected: usize, computed_at: f64 },
     InTransit { from: usize, to: usize, transfer: TransferOption, elapsed: f64 },
 }
 
@@ -236,8 +236,6 @@ impl Game {
 
         let mut ship = Ship::new_starter();
         ship.fuel = ship.fuel_capacity; // Start with full fuel
-        ship.exhaust_velocity = 100_000.0; // Doubled from starter 50k
-        ship.nav_level = 3; // Show all transfer options
         ship.credits = 15_000.0;
 
         // Tighter zoom for the small tutorial system
@@ -320,6 +318,19 @@ impl Game {
         for body in &mut self.system.bodies {
             if let Some(market) = &mut body.market {
                 market.update(game_dt);
+            }
+        }
+
+        // Recompute transfers if time has drifted too far from when they were computed
+        if let GameState::TransferSelect { to, ref mut options, selected: _, ref mut computed_at } =
+            self.state
+        {
+            let shortest = options.iter().map(|o| o.travel_time).reduce(f64::min).unwrap_or(1e6);
+            let threshold = (shortest * 0.01).clamp(86_400.0, 864_000.0);
+            if (self.time - *computed_at).abs() > threshold {
+                let from = self.docked_at.unwrap_or(0);
+                *options = compute_transfers(&self.system, &self.ship, from, to, self.time);
+                *computed_at = self.time;
             }
         }
 
@@ -594,7 +605,12 @@ impl Game {
                         );
                     }
                 }
-                self.state = GameState::TransferSelect { to: body_idx, options, selected: 0 };
+                self.state = GameState::TransferSelect {
+                    to: body_idx,
+                    options,
+                    selected: 0,
+                    computed_at: self.time,
+                };
             }
         }
     }
@@ -607,13 +623,17 @@ impl Game {
     }
 
     pub fn launch_transfer(&mut self) {
-        if let GameState::TransferSelect { to, ref options, selected } = self.state {
+        if let GameState::TransferSelect { to, ref options, selected, .. } = self.state {
             let option = &options[selected];
             if option.affordable && self.ship.burn_fuel(option.delta_v) {
                 let from = self.docked_at.unwrap_or(0);
                 let dest_name = self.system.bodies[to].name.clone();
                 self.stats.fuel_consumed += option.fuel_required;
                 let travel_time = option.travel_time;
+                // Advance time by wait period (instant skip)
+                if option.wait_time > 0.0 {
+                    self.time += option.wait_time;
+                }
                 debug!("Launching transfer to {dest_name}");
                 self.state =
                     GameState::InTransit { from, to, transfer: option.clone(), elapsed: 0.0 };
@@ -1440,8 +1460,8 @@ mod tests {
         assert!(matches!(game.state, GameState::Docked));
         assert_eq!(game.system.bodies.len(), 4);
         assert!((game.ship.fuel - game.ship.fuel_capacity).abs() < 0.01);
-        assert!((game.ship.exhaust_velocity - 100_000.0).abs() < 0.01);
-        assert_eq!(game.ship.nav_level, 3);
+        assert!((game.ship.exhaust_velocity - 50_000.0).abs() < 0.01);
+        assert_eq!(game.ship.nav_level, 1);
         assert!((game.ship.credits - 15_000.0).abs() < 0.01);
     }
 
@@ -1453,6 +1473,29 @@ mod tests {
         let dest = inhabited.iter().find(|&&i| i != docked).unwrap();
         let options = compute_transfers(&game.system, &game.ship, docked, *dest, game.time);
         assert!(options.iter().any(|o| o.affordable));
+    }
+
+    #[test]
+    fn test_transfer_select_recomputes_on_time_drift() {
+        let mut game = Game::new_tutorial();
+        game.select_destination(2); // Beta Colony
+        assert!(matches!(game.state, GameState::TransferSelect { .. }));
+
+        // Get the initial computed_at
+        let GameState::TransferSelect { computed_at: initial_computed_at, .. } = game.state else {
+            panic!("not in TransferSelect");
+        };
+
+        // Advance time far beyond the recompute threshold (> 864,000s = 10 days)
+        game.time += 1_000_000.0;
+        game.update(0.001); // tiny dt, but time already jumped
+
+        // computed_at should have been updated
+        if let GameState::TransferSelect { computed_at, .. } = game.state {
+            assert!(computed_at > initial_computed_at);
+        } else {
+            panic!("should still be in TransferSelect");
+        }
     }
 
     #[test]
@@ -1498,6 +1541,7 @@ mod tests {
                 label: "test".to_string(),
                 delta_v: 1000.0,
                 travel_time: 1000.0,
+                wait_time: 0.0,
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],
@@ -1654,6 +1698,7 @@ mod tests {
                 label: "test".to_string(),
                 delta_v: 1000.0,
                 travel_time: 1000.0,
+                wait_time: 0.0,
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],
@@ -1672,6 +1717,7 @@ mod tests {
                 label: "test2".to_string(),
                 delta_v: 1000.0,
                 travel_time: 1000.0,
+                wait_time: 0.0,
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],
@@ -1703,6 +1749,7 @@ mod tests {
                 label: "test".to_string(),
                 delta_v: 1000.0,
                 travel_time: 1000.0,
+                wait_time: 0.0,
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],
@@ -1731,6 +1778,7 @@ mod tests {
                 label: "test".to_string(),
                 delta_v: 1000.0,
                 travel_time: 1000.0,
+                wait_time: 0.0,
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![],

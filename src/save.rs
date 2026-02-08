@@ -754,6 +754,7 @@ mod tests {
                 label: "test".to_string(),
                 delta_v: 5000.0,
                 travel_time: 1e7,
+                wait_time: 0.0,
                 fuel_required: 100.0,
                 affordable: true,
                 waypoints: vec![DVec2::ZERO],
@@ -1026,7 +1027,8 @@ mod tests {
 
         let mut game = Game::new(42);
         // Construct TransferSelect directly (avoids slow compute_transfers)
-        game.state = GameState::TransferSelect { to: 5, options: vec![], selected: 0 };
+        game.state =
+            GameState::TransferSelect { to: 5, options: vec![], selected: 0, computed_at: 0.0 };
         assert!(matches!(game.state, GameState::TransferSelect { .. }));
 
         save_game(&mut game, &path).unwrap();

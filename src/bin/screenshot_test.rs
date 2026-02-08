@@ -382,6 +382,39 @@ async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>
     }
     frame!(InputState::empty(0.016), capture "step_complete_mission");
 
+    // === BuyEngineUpgrade step (upgrade engine to level 2) ===
+    for _ in 0..5 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+        if tut.step == TutorialStep::BuyEngineUpgrade {
+            break;
+        }
+    }
+    assert_eq!(tut.step, TutorialStep::BuyEngineUpgrade);
+    game.ship.engine_level = 2;
+    game.ship.exhaust_velocity = 80_000.0;
+    for _ in 0..5 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+    }
+    frame!(InputState::empty(0.016), capture "step_buy_engine_upgrade");
+
+    // === ReachOuterSystem step (dock at Gamma Hub, body 3) ===
+    for _ in 0..5 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+        if tut.step == TutorialStep::ReachOuterSystem {
+            break;
+        }
+    }
+    assert_eq!(tut.step, TutorialStep::ReachOuterSystem);
+    game.docked_at = Some(3); // Gamma Hub at 3.0 AU
+    for _ in 0..5 {
+        frame!(InputState::empty(0.1));
+        next_frame().await;
+    }
+    frame!(InputState::empty(0.016), capture "step_reach_outer_system");
+
     // === Explore step (wait for timer > 3s) ===
     for _ in 0..5 {
         frame!(InputState::empty(0.1));
@@ -491,9 +524,9 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     next_frame().await;
 
     // --- Click B (buy) button for first resource ---
-    // B button at px + 310, y = first_resource_y, w=22, h=24
+    // B button at px + 290, y = first_resource_y, w=20, h=24
     let buy_click = InputState::empty(0.016)
-        .with_mouse_pos(px + 321.0, first_resource_y + 12.0)
+        .with_mouse_pos(px + 300.0, first_resource_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     game.ship.credits = 100_000.0;
     game.ui_panel = Some(UiPanel::Market);
@@ -502,7 +535,7 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
 
     // --- Click + (buy max) button for first resource ---
     let buy_max_click = InputState::empty(0.016)
-        .with_mouse_pos(px + 345.0, first_resource_y + 12.0)
+        .with_mouse_pos(px + 322.0, first_resource_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     game.ui_panel = Some(UiPanel::Market);
     run_game_frame(&mut game, &buy_max_click);
@@ -510,7 +543,7 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
 
     // --- Click S (sell) button for first resource ---
     let sell_click = InputState::empty(0.016)
-        .with_mouse_pos(px + 371.0, first_resource_y + 12.0)
+        .with_mouse_pos(px + 344.0, first_resource_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     game.ui_panel = Some(UiPanel::Market);
     run_game_frame(&mut game, &sell_click);
@@ -518,7 +551,7 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
 
     // --- Click - (sell all) button for first resource ---
     let sell_all_click = InputState::empty(0.016)
-        .with_mouse_pos(px + 395.0, first_resource_y + 12.0)
+        .with_mouse_pos(px + 366.0, first_resource_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     game.ui_panel = Some(UiPanel::Market);
     run_game_frame(&mut game, &sell_all_click);
@@ -566,8 +599,8 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     // First render to see the layout
     run_game_frame(&mut game, &input);
     next_frame().await;
-    // Now click accept — the button is at approximately y = 148 + 20.8 - 13 = ~156
-    let accept_y = 148.0 + 20.8 - 13.0;
+    // Now click accept — text line 20.8, dest tag 20.8, accept at y + LINE_H*-0.5
+    let accept_y = 148.0 + 20.8 + 20.8 - 13.0;
     let accept_click = InputState::empty(0.016)
         .with_mouse_pos(px + 360.0, accept_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -884,6 +917,7 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
         label: "Economy".to_string(),
         delta_v: 1000.0,
         travel_time: 86400.0,
+        wait_time: 0.0,
         fuel_required: 100.0,
         affordable: true,
         waypoints: vec![glam::DVec2::ZERO, glam::DVec2::new(1e11, 0.0)],
@@ -1205,8 +1239,8 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
 
     // --- Event accept button at correct y (covers lines 1145-1146, 1161) ---
     // Events panel: tabs_end_y(153) + panel header(25) = 178, event text starts at 178
-    // Wrapped text ~1 line (LINE_H*0.8 = 20.8), accept button at text_end - LINE_H/2
-    let event_accept_y = tabs_end_y + 25.0 + 20.8 - 13.0; // ~185.8
+    // Wrapped text ~1 line (20.8), dest tag (20.8), accept at text_end - LINE_H/2
+    let event_accept_y = tabs_end_y + 25.0 + 20.8 + 20.8 - 13.0;
     game.available_events = vec![Event {
         description: "Quick passenger job".to_string(),
         event_type: EventType::Passenger { destination: 2, reward: 500.0 },
