@@ -276,6 +276,13 @@ verify scenario:
 		target/release/verify {{scenario}}
 	echo "Verification screenshots saved to tests/snapshots/verify/"
 
+# Run AI playtest on scenarios (no GUI needed)
+playtest *ARGS:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	cargo build --release --bin playtest
+	target/release/playtest {{ARGS}}
+
 # Run the game (requires gui feature and display)
 run *ARGS:
 	cargo run --features gui -- {{ARGS}}

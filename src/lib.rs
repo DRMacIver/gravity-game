@@ -8,6 +8,7 @@
 // Items used only in tests or reserved for future use appear as dead code.
 #![allow(dead_code)]
 
+mod agent;
 mod economy;
 mod events;
 mod game;
@@ -124,6 +125,12 @@ pub async fn run() {
             }
         }
     }
+}
+
+/// Public playtest API for AI agent-driven scenario testing.
+#[allow(missing_docs)]
+pub mod playtest {
+    pub use crate::agent::{run_scenario, EndReason, PlaytestResult};
 }
 
 /// Re-exports for the screenshot integration test binary.

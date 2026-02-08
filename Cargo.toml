@@ -30,6 +30,10 @@ name = "verify"
 path = "src/bin/verify.rs"
 required-features = ["gui"]
 
+[[bin]]
+name = "playtest"
+path = "src/bin/playtest.rs"
+
 [features]
 default = []
 gui = ["dep:macroquad", "dep:env_logger", "dep:png"]
