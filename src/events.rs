@@ -371,6 +371,113 @@ pub struct MissionResult {
     pub smuggle_caught: bool,
 }
 
+/// A mid-transit event that can occur during space flight.
+#[derive(Clone, Debug)]
+pub struct TransitEvent {
+    /// Description of what happened.
+    pub description: String,
+    /// Type of transit event.
+    pub event_type: TransitEventType,
+}
+
+/// Types of events that can happen during transit.
+#[derive(Clone, Debug)]
+pub enum TransitEventType {
+    /// Distress signal from a nearby body — player can divert.
+    DistressSignal { body_idx: usize, reward: f64 },
+    /// Fuel leak reduces available fuel.
+    FuelLeak { amount: f64 },
+    /// Found salvage floating in space — free resources.
+    Salvage { resource: Resource, amount_kg: f64 },
+    /// Navigation hazard — adds time to transit.
+    NavigationHazard { delay_seconds: f64 },
+}
+
+/// Roll for transit events during a flight.
+///
+/// Called periodically during transit. Chance increases with distance traveled.
+pub fn check_transit_event(
+    system: &SolarSystem,
+    from: usize,
+    _to: usize,
+    _time: f64,
+    rng: &mut Rng,
+) -> Option<TransitEvent> {
+    // 5% chance per check
+    if rng.gen_range(0.0, 1.0) > 0.05 {
+        return None;
+    }
+
+    let inhabited = system.inhabited_indices();
+    if inhabited.len() < 2 {
+        return None;
+    }
+
+    let roll = rng.gen_range(0.0, 1.0);
+    if roll < 0.3 {
+        // Distress signal
+        let dest = pick_different_body(rng, &inhabited, from);
+        let reward = rng.gen_range(5_000.0, 25_000.0);
+        let name = &system.bodies[dest].name;
+        Some(TransitEvent {
+            description: format!("Distress signal received from {name}! Reward: {reward:.0} cr"),
+            event_type: TransitEventType::DistressSignal { body_idx: dest, reward },
+        })
+    } else if roll < 0.5 {
+        // Fuel leak
+        let amount = rng.gen_range(50.0, 200.0);
+        Some(TransitEvent {
+            description: format!("Minor fuel leak detected! Lost {amount:.0} kg of fuel."),
+            event_type: TransitEventType::FuelLeak { amount },
+        })
+    } else if roll < 0.75 {
+        // Salvage
+        let resource = *rng.pick(ALL_RESOURCES);
+        let amount_kg = rng.gen_range(20.0, 100.0);
+        Some(TransitEvent {
+            description: format!(
+                "Detected salvage: {amount_kg:.0} kg of {} floating nearby!",
+                resource.name()
+            ),
+            event_type: TransitEventType::Salvage { resource, amount_kg },
+        })
+    } else {
+        // Navigation hazard
+        let delay_days = rng.gen_range(1.0, 10.0);
+        let delay_seconds = delay_days * 86_400.0;
+        Some(TransitEvent {
+            description: format!(
+                "Navigation hazard! Forced to detour — adds {delay_days:.0} days to journey."
+            ),
+            event_type: TransitEventType::NavigationHazard { delay_seconds },
+        })
+    }
+}
+
+/// Apply a transit event's effects to the game state.
+pub fn apply_transit_event(event: &TransitEvent, ship: &mut crate::ship::Ship) {
+    match &event.event_type {
+        TransitEventType::FuelLeak { amount } => {
+            ship.fuel = (ship.fuel - amount).max(0.0);
+        }
+        TransitEventType::Salvage { resource, amount_kg } => {
+            ship.add_cargo(*resource, *amount_kg);
+        }
+        // Distress signals require player choice; nav hazards are handled by caller
+        TransitEventType::DistressSignal { .. } | TransitEventType::NavigationHazard { .. } => {}
+    }
+}
+
+fn pick_different_body(rng: &mut Rng, inhabited: &[usize], exclude: usize) -> usize {
+    for _ in 0..10 {
+        let idx = inhabited[rng.gen_range(0.0, inhabited.len() as f64) as usize % inhabited.len()];
+        if idx != exclude {
+            return idx;
+        }
+    }
+    inhabited[0]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -870,5 +977,143 @@ mod tests {
             }
         }
         assert!(fallback_needed, "should find a seed where fallback is needed");
+    }
+
+    #[test]
+    fn test_check_transit_event_most_miss() {
+        let system = SolarSystem::generate_tutorial();
+        let inhabited = system.inhabited_indices();
+        let mut rng = Rng::new(42);
+        // Most checks should return None (95% miss rate)
+        let mut none_count = 0;
+        for _ in 0..100 {
+            if check_transit_event(&system, inhabited[0], inhabited[1], 0.0, &mut rng).is_none() {
+                none_count += 1;
+            }
+        }
+        assert!(none_count > 50, "most transit checks should miss");
+    }
+
+    #[test]
+    fn test_check_transit_event_all_types() {
+        let system = SolarSystem::generate_tutorial();
+        let inhabited = system.inhabited_indices();
+        let mut found_distress = false;
+        let mut found_fuel_leak = false;
+        let mut found_salvage = false;
+        let mut found_hazard = false;
+        for seed in 0..2000 {
+            let mut rng = Rng::new(seed);
+            if let Some(event) =
+                check_transit_event(&system, inhabited[0], inhabited[1], 0.0, &mut rng)
+            {
+                match &event.event_type {
+                    TransitEventType::DistressSignal { .. } => found_distress = true,
+                    TransitEventType::FuelLeak { .. } => found_fuel_leak = true,
+                    TransitEventType::Salvage { .. } => found_salvage = true,
+                    TransitEventType::NavigationHazard { .. } => found_hazard = true,
+                }
+                assert!(!event.description.is_empty());
+            }
+        }
+        assert!(found_distress, "should generate distress signal");
+        assert!(found_fuel_leak, "should generate fuel leak");
+        assert!(found_salvage, "should generate salvage");
+        assert!(found_hazard, "should generate navigation hazard");
+    }
+
+    #[test]
+    fn test_check_transit_event_few_inhabited() {
+        let mut system = SolarSystem::generate_tutorial();
+        for body in &mut system.bodies {
+            body.inhabited = false;
+        }
+        let mut rng = Rng::new(0);
+        // Should return None when < 2 inhabited
+        for seed in 0..50 {
+            let mut rng2 = Rng::new(seed);
+            assert!(check_transit_event(&system, 0, 1, 0.0, &mut rng2).is_none());
+        }
+        let _ = &mut rng;
+    }
+
+    #[test]
+    fn test_apply_transit_event_fuel_leak() {
+        let mut ship = crate::ship::Ship::new_starter();
+        ship.fuel = 1000.0;
+        let event = TransitEvent {
+            description: "Fuel leak!".to_string(),
+            event_type: TransitEventType::FuelLeak { amount: 150.0 },
+        };
+        apply_transit_event(&event, &mut ship);
+        assert!((ship.fuel - 850.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_apply_transit_event_fuel_leak_clamp() {
+        let mut ship = crate::ship::Ship::new_starter();
+        ship.fuel = 50.0;
+        let event = TransitEvent {
+            description: "Big leak!".to_string(),
+            event_type: TransitEventType::FuelLeak { amount: 200.0 },
+        };
+        apply_transit_event(&event, &mut ship);
+        assert!((ship.fuel).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_apply_transit_event_salvage() {
+        let mut ship = crate::ship::Ship::new_starter();
+        let event = TransitEvent {
+            description: "Found salvage!".to_string(),
+            event_type: TransitEventType::Salvage { resource: Resource::Water, amount_kg: 50.0 },
+        };
+        apply_transit_event(&event, &mut ship);
+        let water = ship.cargo.iter().find(|c| c.resource == Resource::Water);
+        assert!(water.is_some());
+        assert!((water.unwrap().amount_kg - 50.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_apply_transit_event_distress_no_effect() {
+        let mut ship = crate::ship::Ship::new_starter();
+        let initial_fuel = ship.fuel;
+        let event = TransitEvent {
+            description: "Distress!".to_string(),
+            event_type: TransitEventType::DistressSignal { body_idx: 1, reward: 5000.0 },
+        };
+        apply_transit_event(&event, &mut ship);
+        assert!((ship.fuel - initial_fuel).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_apply_transit_event_nav_hazard_no_ship_effect() {
+        let mut ship = crate::ship::Ship::new_starter();
+        let initial_fuel = ship.fuel;
+        let event = TransitEvent {
+            description: "Hazard!".to_string(),
+            event_type: TransitEventType::NavigationHazard { delay_seconds: 86_400.0 },
+        };
+        apply_transit_event(&event, &mut ship);
+        assert!((ship.fuel - initial_fuel).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_pick_different_body_fallback() {
+        let mut rng = Rng::new(42);
+        // With only one option that matches exclude, should return inhabited[0] as fallback
+        let result = pick_different_body(&mut rng, &[5], 5);
+        assert_eq!(result, 5);
+    }
+
+    #[test]
+    fn test_pick_different_body_success() {
+        let mut rng = Rng::new(42);
+        let options = vec![1, 2, 3, 4, 5];
+        for _ in 0..50 {
+            let result = pick_different_body(&mut rng, &options, 3);
+            assert_ne!(result, 3);
+            assert!(options.contains(&result));
+        }
     }
 }

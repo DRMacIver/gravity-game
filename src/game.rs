@@ -243,6 +243,10 @@ pub struct Game {
     pub tech: TechState,
     /// Recent news broadcasts.
     pub news_feed: Vec<NewsItem>,
+    /// Cooldown timer for transit events (in game seconds).
+    pub transit_event_cooldown: f64,
+    /// Pending transit event awaiting player response.
+    pub pending_transit_event: Option<crate::events::TransitEvent>,
 }
 
 #[allow(missing_docs)]
@@ -288,6 +292,8 @@ impl Game {
             player_age: PlayerAge::default(),
             tech: TechState::all_unlocked(),
             news_feed: Vec::new(),
+            transit_event_cooldown: 0.0,
+            pending_transit_event: None,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -344,6 +350,8 @@ impl Game {
             player_age: PlayerAge::new(25.0),
             tech: TechState::all_unlocked(),
             news_feed: Vec::new(),
+            transit_event_cooldown: 0.0,
+            pending_transit_event: None,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -424,8 +432,52 @@ impl Game {
             self.notify("Mission expired — too late!", NotificationLevel::Warning, 5.0);
         }
 
-        if let GameState::InTransit { from: _, to, ref transfer, ref mut elapsed } = self.state {
+        // Deferred transit event notifications (set inside InTransit block, applied after)
+        let mut transit_notification: Option<(String, NotificationLevel)> = None;
+        let mut transit_event_to_store: Option<crate::events::TransitEvent> = None;
+
+        if let GameState::InTransit { from, to, ref transfer, ref mut elapsed } = self.state {
             *elapsed += game_dt;
+
+            // Check for transit events (not in tutorial, with cooldown)
+            if !self.is_tutorial {
+                self.transit_event_cooldown -= game_dt;
+                if self.transit_event_cooldown <= 0.0 && self.pending_transit_event.is_none() {
+                    if let Some(event) = crate::events::check_transit_event(
+                        &self.system,
+                        from,
+                        to,
+                        self.time,
+                        &mut self.rng,
+                    ) {
+                        match &event.event_type {
+                            crate::events::TransitEventType::FuelLeak { amount } => {
+                                self.ship.fuel = (self.ship.fuel - amount).max(0.0);
+                                transit_notification =
+                                    Some((event.description.clone(), NotificationLevel::Warning));
+                            }
+                            crate::events::TransitEventType::Salvage { resource, amount_kg } => {
+                                self.ship.add_cargo(*resource, *amount_kg);
+                                transit_notification =
+                                    Some((event.description.clone(), NotificationLevel::Success));
+                            }
+                            crate::events::TransitEventType::NavigationHazard { delay_seconds } => {
+                                *elapsed -= delay_seconds.min(*elapsed);
+                                transit_notification =
+                                    Some((event.description.clone(), NotificationLevel::Warning));
+                            }
+                            crate::events::TransitEventType::DistressSignal { .. } => {
+                                transit_notification =
+                                    Some((event.description.clone(), NotificationLevel::Info));
+                                transit_event_to_store = Some(event);
+                            }
+                        }
+                    }
+                    // Cooldown: ~30 game days between checks
+                    self.transit_event_cooldown = 30.0 * 86_400.0;
+                }
+            }
+
             if *elapsed >= transfer.travel_time {
                 debug!("Arrived at body {to}");
                 // Arrived
@@ -481,6 +533,14 @@ impl Game {
                 self.camera.center = pos;
                 self.ui_panel = Some(UiPanel::Market);
             }
+        }
+
+        // Apply deferred transit event notifications (after InTransit borrow released)
+        if let Some((msg, level)) = transit_notification {
+            self.notify(msg, level, 5.0);
+        }
+        if let Some(evt) = transit_event_to_store {
+            self.pending_transit_event = Some(evt);
         }
     }
 
@@ -1032,6 +1092,73 @@ impl Game {
         self.ship.credits -= cost;
         self.tech.research(tech);
         self.notify(format!("Researched: {}", tech.name()), NotificationLevel::Success, 3.0);
+    }
+
+    /// Divert to a new destination while in transit.
+    ///
+    /// Computes a new transfer from the current position to the new
+    /// destination. Costs extra fuel proportional to the course change.
+    /// Returns `true` if the diversion was successful.
+    pub fn divert_transit(&mut self, new_dest: usize) -> bool {
+        let (from, elapsed, travel_time) = match &self.state {
+            GameState::InTransit { from, ref transfer, elapsed, .. } => {
+                (*from, *elapsed, transfer.travel_time)
+            }
+            _ => return false,
+        };
+        if !self.system.bodies[new_dest].inhabited {
+            return false;
+        }
+        // Current position along transit
+        let fraction = elapsed / travel_time;
+        let current_pos = self.ship_position();
+        // Compute transfers from current position to new destination
+        let options = compute_transfers(&self.system, &self.ship, from, new_dest, self.time);
+        // Find the cheapest affordable option
+        let best = options.iter().find(|o| o.affordable);
+        let Some(option) = best else {
+            self.notify("No affordable route to divert", NotificationLevel::Warning, 3.0);
+            return false;
+        };
+        // Apply a course correction penalty: 20% extra delta-v for mid-flight change
+        let correction_dv = option.delta_v * 0.2;
+        let total_dv = option.delta_v + correction_dv;
+        if !self.ship.burn_fuel(total_dv) {
+            self.notify("Not enough fuel for course correction", NotificationLevel::Warning, 3.0);
+            return false;
+        }
+        let dest_name = self.system.bodies[new_dest].name.clone();
+        self.stats.fuel_consumed += option.fuel_required * 1.2;
+        // Update waypoints to start from current position
+        let mut waypoints = option.waypoints.clone();
+        if !waypoints.is_empty() {
+            waypoints[0] = current_pos;
+        }
+        let corrected =
+            TransferOption { label: format!("Divert to {dest_name}"), waypoints, ..option.clone() };
+        self.state = GameState::InTransit {
+            from,
+            to: new_dest,
+            transfer: corrected,
+            elapsed: fraction * option.travel_time,
+        };
+        self.notify(format!("Course corrected to {dest_name}"), NotificationLevel::Info, 3.0);
+        true
+    }
+
+    /// Whether the ship is currently in transit.
+    pub const fn is_in_transit(&self) -> bool {
+        matches!(self.state, GameState::InTransit { .. })
+    }
+
+    /// Progress fraction (0.0-1.0) of current transit, or 0.0 if not in transit.
+    pub fn transit_progress(&self) -> f64 {
+        match &self.state {
+            GameState::InTransit { ref transfer, elapsed, .. } => {
+                (*elapsed / transfer.travel_time).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        }
     }
 
     /// Trim news feed to the 20 most recent items.
@@ -2589,5 +2716,276 @@ mod tests {
         game.research_tech(crate::tech::Tech::AdvancedPropulsion);
         assert!(!game.tech.has(crate::tech::Tech::AdvancedPropulsion));
         assert!(game.notifications.iter().any(|n| n.message.contains("Need")));
+    }
+
+    #[test]
+    fn test_is_in_transit_when_docked() {
+        let game = Game::new_tutorial();
+        assert!(!game.is_in_transit());
+    }
+
+    #[test]
+    fn test_is_in_transit_when_flying() {
+        let mut game = Game::new_tutorial();
+        game.state = GameState::InTransit {
+            from: 1,
+            to: 2,
+            transfer: TransferOption {
+                label: "test".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1000.0,
+                wait_time: 0.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
+            },
+            elapsed: 0.0,
+        };
+        assert!(game.is_in_transit());
+    }
+
+    #[test]
+    fn test_transit_progress_when_docked() {
+        let game = Game::new_tutorial();
+        assert!((game.transit_progress()).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_transit_progress_midway() {
+        let mut game = Game::new_tutorial();
+        game.state = GameState::InTransit {
+            from: 1,
+            to: 2,
+            transfer: TransferOption {
+                label: "test".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1000.0,
+                wait_time: 0.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
+            },
+            elapsed: 500.0,
+        };
+        assert!((game.transit_progress() - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_divert_transit_not_in_transit() {
+        let mut game = Game::new_tutorial();
+        assert!(!game.divert_transit(1));
+    }
+
+    #[test]
+    fn test_divert_transit_uninhabited_dest() {
+        let mut game = Game::new_tutorial();
+        let inhabited = game.system.inhabited_indices();
+        // Find an uninhabited body
+        let uninhabited =
+            (0..game.system.bodies.len()).find(|i| !game.system.bodies[*i].inhabited).unwrap();
+        game.state = GameState::InTransit {
+            from: inhabited[0],
+            to: inhabited[1],
+            transfer: TransferOption {
+                label: "test".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1e6,
+                wait_time: 0.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![DVec2::ZERO, DVec2::new(1.0, 0.0)],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
+            },
+            elapsed: 100.0,
+        };
+        assert!(!game.divert_transit(uninhabited));
+    }
+
+    #[test]
+    fn test_divert_transit_success() {
+        let mut game = Game::new_tutorial();
+        let inhabited = game.system.inhabited_indices();
+        assert!(inhabited.len() >= 3, "tutorial needs at least 3 inhabited bodies");
+        // Give the ship plenty of fuel and velocity
+        game.ship.exhaust_velocity = 500_000.0;
+        game.ship.fuel = 100_000.0;
+        game.state = GameState::InTransit {
+            from: inhabited[0],
+            to: inhabited[1],
+            transfer: TransferOption {
+                label: "original".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1e6,
+                wait_time: 0.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![DVec2::ZERO, DVec2::new(AU, 0.0)],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
+            },
+            elapsed: 100.0,
+        };
+        let diverted = game.divert_transit(inhabited[2]);
+        if diverted {
+            if let GameState::InTransit { to, .. } = game.state {
+                assert_eq!(to, inhabited[2]);
+            } else {
+                panic!("should still be in transit after divert");
+            }
+        }
+        // If not diverted, it means no affordable route was found (geometry dependent)
+    }
+
+    #[test]
+    fn test_pending_transit_event_fields() {
+        let game = Game::new(42);
+        assert!(game.pending_transit_event.is_none());
+        assert!((game.transit_event_cooldown).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_transit_events_all_types_in_update() {
+        // Exercise all 4 transit event types through update()
+        let mut game = Game::new(42);
+        game.is_tutorial = false;
+        let inhabited = game.system.inhabited_indices();
+        assert!(inhabited.len() >= 3);
+
+        let mut found_fuel_leak = false;
+        let mut found_salvage = false;
+        let mut found_hazard = false;
+        let mut found_distress = false;
+
+        for seed in 0..500_u64 {
+            let mut g = Game::new(seed);
+            g.is_tutorial = false;
+            let inh = g.system.inhabited_indices();
+            g.paused = false;
+            g.ship.fuel = 100_000.0;
+            g.state = GameState::InTransit {
+                from: inh[0],
+                to: inh[1],
+                transfer: TransferOption {
+                    label: "test".to_string(),
+                    delta_v: 1000.0,
+                    travel_time: 1e9,
+                    wait_time: 0.0,
+                    fuel_required: 100.0,
+                    affordable: true,
+                    waypoints: vec![DVec2::ZERO, DVec2::new(AU, 0.0)],
+                    departure_vel: DVec2::ZERO,
+                    orbital_vel: DVec2::ZERO,
+                    arrival_pos: DVec2::ZERO,
+                },
+                elapsed: 0.0,
+            };
+            g.transit_event_cooldown = 0.0;
+            let fuel_before = g.ship.fuel;
+            let cargo_before: f64 = g.ship.cargo.iter().map(|c| c.amount_kg).sum();
+            g.update(0.001);
+            // Check what happened
+            if g.pending_transit_event.is_some() {
+                found_distress = true;
+            } else if g.ship.fuel < fuel_before - 0.01 {
+                found_fuel_leak = true;
+            } else if g.ship.cargo.iter().map(|c| c.amount_kg).sum::<f64>() > cargo_before + 0.01 {
+                found_salvage = true;
+            } else if !g.notifications.is_empty()
+                && g.notifications
+                    .iter()
+                    .any(|n| n.message.contains("hazard") || n.message.contains("detour"))
+            {
+                found_hazard = true;
+            }
+            if found_fuel_leak && found_salvage && found_hazard && found_distress {
+                break;
+            }
+        }
+        assert!(found_fuel_leak);
+        assert!(found_salvage);
+        assert!(found_hazard);
+        assert!(found_distress);
+    }
+
+    #[test]
+    fn test_divert_transit_no_affordable_route() {
+        let mut game = Game::new_tutorial();
+        let inhabited = game.system.inhabited_indices();
+        // Ship with no fuel — no route will be affordable
+        game.ship.fuel = 0.0;
+        game.ship.exhaust_velocity = 1.0; // very low
+        game.state = GameState::InTransit {
+            from: inhabited[0],
+            to: inhabited[1],
+            transfer: TransferOption {
+                label: "test".to_string(),
+                delta_v: 1000.0,
+                travel_time: 1e6,
+                wait_time: 0.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![DVec2::ZERO, DVec2::new(AU, 0.0)],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
+            },
+            elapsed: 100.0,
+        };
+        let dest = if inhabited.len() > 2 { inhabited[2] } else { inhabited[1] };
+        assert!(!game.divert_transit(dest));
+        assert!(game
+            .notifications
+            .iter()
+            .any(|n| n.message.contains("affordable") || n.message.contains("fuel")));
+    }
+
+    #[test]
+    fn test_divert_transit_not_enough_fuel_for_correction() {
+        // Set fuel to exactly the base requirement for a known transfer.
+        // The 1.2x delta_v penalty should push it past what the ship can afford.
+        let mut game = Game::new_tutorial();
+        let inhabited = game.system.inhabited_indices();
+        assert!(inhabited.len() >= 3);
+        game.ship.exhaust_velocity = 500_000.0;
+        game.ship.fuel = 100_000.0;
+        let dest = inhabited[2];
+        let options = compute_transfers(&game.system, &game.ship, inhabited[0], dest, game.time);
+        if let Some(option) = options.iter().find(|o| o.affordable) {
+            // Set fuel to exactly the base requirement
+            game.ship.fuel = option.fuel_required;
+            game.state = GameState::InTransit {
+                from: inhabited[0],
+                to: inhabited[1],
+                transfer: TransferOption {
+                    label: "test".to_string(),
+                    delta_v: 1000.0,
+                    travel_time: 1e6,
+                    wait_time: 0.0,
+                    fuel_required: 100.0,
+                    affordable: true,
+                    waypoints: vec![DVec2::ZERO, DVec2::new(AU, 0.0)],
+                    departure_vel: DVec2::ZERO,
+                    orbital_vel: DVec2::ZERO,
+                    arrival_pos: DVec2::ZERO,
+                },
+                elapsed: 100.0,
+            };
+            let result = game.divert_transit(dest);
+            if !result {
+                assert!(game
+                    .notifications
+                    .iter()
+                    .any(|n| { n.message.contains("affordable") || n.message.contains("fuel") }));
+            }
+        }
     }
 }

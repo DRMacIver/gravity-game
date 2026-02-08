@@ -788,6 +788,8 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         player_age: crate::game::PlayerAge::default(),
         tech: tech_state,
         news_feed: Vec::new(),
+        transit_event_cooldown: 0.0,
+        pending_transit_event: None,
     })
 }
 
