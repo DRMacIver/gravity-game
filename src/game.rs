@@ -14,7 +14,9 @@ use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
 use crate::ship::{Ship, UpgradeType};
 use crate::tech::TechState;
-use crate::transfer::{compute_transfers, interpolate_position, TransferOption};
+use crate::transfer::{
+    compute_slingshot_transfers, compute_transfers, interpolate_position, TransferOption,
+};
 use crate::world::SolarSystem;
 
 #[allow(missing_docs)]
@@ -415,7 +417,17 @@ impl Game {
             let threshold = (shortest * 0.01).clamp(86_400.0, 864_000.0);
             if (self.time - *computed_at).abs() > threshold {
                 let from = self.docked_at.unwrap_or(0);
-                *options = compute_transfers(&self.system, &self.ship, from, to, self.time);
+                let mut new_opts = compute_transfers(&self.system, &self.ship, from, to, self.time);
+                if !self.is_tutorial {
+                    new_opts.extend(compute_slingshot_transfers(
+                        &self.system,
+                        &self.ship,
+                        from,
+                        to,
+                        self.time,
+                    ));
+                }
+                *options = new_opts;
                 *computed_at = self.time;
             }
         }
@@ -731,8 +743,19 @@ impl Game {
                 self.clear_highlight();
                 let name = self.system.bodies[body_idx].name.clone();
                 debug!("Selecting destination: {name} (body {body_idx})");
-                let options =
+                let mut options =
                     compute_transfers(&self.system, &self.ship, docked, body_idx, self.time);
+                // Add slingshot options (gravity assists via gas/ice giants)
+                if !self.is_tutorial {
+                    let slingshots = compute_slingshot_transfers(
+                        &self.system,
+                        &self.ship,
+                        docked,
+                        body_idx,
+                        self.time,
+                    );
+                    options.extend(slingshots);
+                }
                 let affordable = options.iter().filter(|o| o.affordable).count();
                 debug!("Transfer options: {} total, {affordable} affordable", options.len());
                 if affordable == 0 {
@@ -2986,6 +3009,32 @@ mod tests {
                     .iter()
                     .any(|n| { n.message.contains("affordable") || n.message.contains("fuel") }));
             }
+        }
+    }
+
+    #[test]
+    fn test_transfer_select_recomputes_with_slingshots() {
+        // Non-tutorial game triggers slingshot computation in recompute path
+        let mut game = Game::new(42);
+        game.is_tutorial = false;
+        let inhabited = game.system.inhabited_indices();
+        let from = game.docked_at.unwrap_or(inhabited[0]);
+        let to = *inhabited.last().unwrap();
+        let options = compute_transfers(&game.system, &game.ship, from, to, game.time);
+        let slingshots = compute_slingshot_transfers(&game.system, &game.ship, from, to, game.time);
+        let mut all_opts = options;
+        all_opts.extend(slingshots);
+        game.state = GameState::TransferSelect {
+            to,
+            options: all_opts,
+            selected: 0,
+            computed_at: game.time,
+        };
+        // Advance time far beyond threshold to trigger recompute
+        game.time += 2_000_000.0;
+        game.update(0.001);
+        if let GameState::TransferSelect { computed_at, .. } = game.state {
+            assert!(computed_at > 0.0);
         }
     }
 }

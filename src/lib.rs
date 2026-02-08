@@ -142,7 +142,7 @@ pub mod test_harness {
     };
     pub use crate::route::{Route, RouteHop};
     pub use crate::ship::{ShipClass, UpgradeType};
-    pub use crate::transfer::{compute_transfers, TransferOption};
+    pub use crate::transfer::{compute_slingshot_transfers, compute_transfers, TransferOption};
     pub use crate::tutorial::{TutorialPhase, TutorialState, TutorialStep};
     pub use crate::world::BodyType;
 }
