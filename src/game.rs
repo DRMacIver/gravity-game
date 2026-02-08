@@ -12,6 +12,7 @@ use crate::orbit::AU;
 use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
 use crate::ship::{Ship, UpgradeType};
+use crate::tech::TechState;
 use crate::transfer::{compute_transfers, interpolate_position, TransferOption};
 use crate::world::SolarSystem;
 
@@ -237,6 +238,8 @@ pub struct Game {
     pub is_tutorial: bool,
     /// Player aging tracker.
     pub player_age: PlayerAge,
+    /// Tech tree progress.
+    pub tech: TechState,
 }
 
 #[allow(missing_docs)]
@@ -280,6 +283,7 @@ impl Game {
             compare_mode: false,
             is_tutorial: false,
             player_age: PlayerAge::default(),
+            tech: TechState::all_unlocked(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -334,6 +338,7 @@ impl Game {
             compare_mode: false,
             is_tutorial: true,
             player_age: PlayerAge::new(25.0),
+            tech: TechState::all_unlocked(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -973,7 +978,46 @@ impl Game {
     pub fn available_ships(&self) -> Vec<crate::ship::ShipClass> {
         let Some(body_idx) = self.docked_at else { return Vec::new() };
         let Some(settlement) = self.system.bodies[body_idx].settlement else { return Vec::new() };
-        settlement.available_ships().to_vec()
+        settlement
+            .available_ships()
+            .iter()
+            .filter(|&&c| self.tech.ship_unlocked(c))
+            .copied()
+            .collect()
+    }
+
+    /// Research a technology at the current station.
+    pub fn research_tech(&mut self, tech: crate::tech::Tech) {
+        let Some(body_idx) = self.docked_at else { return };
+        let Some(settlement) = self.system.bodies[body_idx].settlement else { return };
+        if !TechState::can_research_at(tech, settlement) {
+            self.notify(
+                format!("Can't research {} here", tech.name()),
+                NotificationLevel::Warning,
+                3.0,
+            );
+            return;
+        }
+        if !self.tech.can_research(tech) {
+            self.notify(
+                format!("Prerequisites not met for {}", tech.name()),
+                NotificationLevel::Warning,
+                3.0,
+            );
+            return;
+        }
+        let cost = tech.research_cost();
+        if self.ship.credits < cost {
+            self.notify(
+                format!("Need {cost:.0} cr to research {}", tech.name()),
+                NotificationLevel::Warning,
+                3.0,
+            );
+            return;
+        }
+        self.ship.credits -= cost;
+        self.tech.research(tech);
+        self.notify(format!("Researched: {}", tech.name()), NotificationLevel::Success, 3.0);
     }
 
     pub fn refuel(&mut self) {
@@ -2450,5 +2494,60 @@ mod tests {
         let mut game = Game::new(42);
         game.docked_at = None;
         assert!(game.available_ships().is_empty());
+    }
+
+    #[test]
+    fn test_research_tech_success() {
+        let mut game = Game::new(42);
+        // Start with fresh tech state (only BasicTrading)
+        game.tech = crate::tech::TechState::new();
+        if let Some(idx) = game.docked_at {
+            game.system.bodies[idx].settlement = Some(crate::economy::SettlementType::TechHub);
+        }
+        game.ship.credits = 100_000.0;
+        game.research_tech(crate::tech::Tech::AdvancedPropulsion);
+        assert!(game.tech.has(crate::tech::Tech::AdvancedPropulsion));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Researched")));
+    }
+
+    #[test]
+    fn test_research_tech_wrong_settlement() {
+        let mut game = Game::new(42);
+        game.tech = crate::tech::TechState::new();
+        if let Some(idx) = game.docked_at {
+            // Colony can't research AdvancedPropulsion
+            game.system.bodies[idx].settlement = Some(crate::economy::SettlementType::Colony);
+        }
+        game.ship.credits = 100_000.0;
+        game.research_tech(crate::tech::Tech::AdvancedPropulsion);
+        assert!(!game.tech.has(crate::tech::Tech::AdvancedPropulsion));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Can't research")));
+    }
+
+    #[test]
+    fn test_research_tech_prereqs_not_met() {
+        let mut game = Game::new(42);
+        game.tech = crate::tech::TechState::new();
+        if let Some(idx) = game.docked_at {
+            game.system.bodies[idx].settlement = Some(crate::economy::SettlementType::BioLab);
+        }
+        game.ship.credits = 100_000.0;
+        // Cryogenics needs LifeSupport which needs StructuralEngineering
+        game.research_tech(crate::tech::Tech::Cryogenics);
+        assert!(!game.tech.has(crate::tech::Tech::Cryogenics));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Prerequisites")));
+    }
+
+    #[test]
+    fn test_research_tech_not_enough_credits() {
+        let mut game = Game::new(42);
+        game.tech = crate::tech::TechState::new();
+        if let Some(idx) = game.docked_at {
+            game.system.bodies[idx].settlement = Some(crate::economy::SettlementType::TechHub);
+        }
+        game.ship.credits = 0.0;
+        game.research_tech(crate::tech::Tech::AdvancedPropulsion);
+        assert!(!game.tech.has(crate::tech::Tech::AdvancedPropulsion));
+        assert!(game.notifications.iter().any(|n| n.message.contains("Need")));
     }
 }

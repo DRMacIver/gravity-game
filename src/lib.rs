@@ -21,6 +21,7 @@ mod route;
 mod save;
 mod scenario;
 mod ship;
+mod tech;
 mod transfer;
 mod tutorial;
 mod world;

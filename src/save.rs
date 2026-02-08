@@ -123,6 +123,10 @@ fn create_schema(conn: &Connection) -> Result<(), SaveError> {
              play_time REAL NOT NULL,
              ships_bought INTEGER NOT NULL DEFAULT 0,
              upgrades_purchased INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS researched_techs (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             tech_name TEXT NOT NULL
          );",
     )
     .sql()
@@ -147,7 +151,8 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
     let conn = Connection::open(path)?;
     create_schema(&conn)?;
 
-    // Delete previous save data
+    // Delete previous save data (child tables before parent for FK constraints)
+    conn.execute("DELETE FROM researched_techs", []).ok();
     conn.execute("DELETE FROM stats", []).ok();
     conn.execute("DELETE FROM market_supply", []).ok();
     conn.execute("DELETE FROM missions", [])?;
@@ -338,6 +343,15 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
             game.stats.upgrades_purchased,
         ],
     ).sql()?;
+
+    // Save researched techs
+    for tech in game.tech.researched() {
+        conn.execute(
+            "INSERT INTO researched_techs (save_id, tech_name) VALUES (1, ?1)",
+            params![tech.save_name()],
+        )
+        .sql()?;
+    }
 
     Ok(())
 }
@@ -713,6 +727,29 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         }
     }
 
+    // Load researched techs (graceful if table missing in old saves)
+    let mut tech_state = crate::tech::TechState::all_unlocked();
+    if conn.prepare("SELECT 1 FROM researched_techs LIMIT 1").is_ok() {
+        if let Ok(mut stmt) =
+            conn.prepare("SELECT tech_name FROM researched_techs WHERE save_id = 1")
+        {
+            if let Ok(techs) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+                let saved_techs: Vec<String> = techs.filter_map(Result::ok).collect();
+                if !saved_techs.is_empty() {
+                    let mut loaded = crate::tech::TechState::new();
+                    for name in &saved_techs {
+                        if let Some(tech) = crate::tech::Tech::from_save_name(name) {
+                            if !loaded.has(tech) {
+                                loaded.research(tech);
+                            }
+                        }
+                    }
+                    tech_state = loaded;
+                }
+            }
+        }
+    }
+
     // Generate events at current location
     let available_events = docked_at
         .map_or_else(Vec::new, |idx| crate::events::generate_events(&system, idx, time, &mut rng));
@@ -749,6 +786,7 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         compare_mode: false,
         is_tutorial: false,
         player_age: crate::game::PlayerAge::default(),
+        tech: tech_state,
     })
 }
 
