@@ -733,6 +733,7 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         stats: game_stats,
         compare_mode: false,
         is_tutorial: false,
+        player_age: crate::game::PlayerAge::default(),
     })
 }
 

@@ -111,6 +111,58 @@ impl Notification {
     }
 }
 
+/// Tracks the player's biological and chronological age.
+#[derive(Clone, Debug)]
+pub struct PlayerAge {
+    /// Starting age in years when the game began.
+    pub start_age: f64,
+    /// Biological age accumulated (in seconds of game time, adjusted for cryo).
+    pub bio_seconds: f64,
+    /// Chronological age accumulated (in seconds of game time, unadjusted).
+    pub chrono_seconds: f64,
+}
+
+impl PlayerAge {
+    pub const fn new(start_age_years: f64) -> Self {
+        Self { start_age: start_age_years, bio_seconds: 0.0, chrono_seconds: 0.0 }
+    }
+
+    /// Current biological age in years.
+    pub fn bio_age_years(&self) -> f64 {
+        self.start_age + self.bio_seconds / SECONDS_PER_YEAR
+    }
+
+    /// Current chronological age in years.
+    pub fn chrono_age_years(&self) -> f64 {
+        self.start_age + self.chrono_seconds / SECONDS_PER_YEAR
+    }
+
+    /// Advance age by dt seconds. A `cryo_factor` below 1.0 slows biological aging.
+    pub fn advance(&mut self, dt: f64, cryo_factor: f64) {
+        self.chrono_seconds += dt;
+        self.bio_seconds += dt * cryo_factor;
+    }
+
+    /// Whether the player has reached retirement age (65).
+    pub fn is_retired(&self) -> bool {
+        self.bio_age_years() >= 65.0
+    }
+
+    /// Whether the player has died of old age (85).
+    pub fn is_dead(&self) -> bool {
+        self.bio_age_years() >= 85.0
+    }
+}
+
+impl Default for PlayerAge {
+    fn default() -> Self {
+        Self::new(25.0)
+    }
+}
+
+/// Seconds in a year (365.25 days).
+pub const SECONDS_PER_YEAR: f64 = 365.25 * 86_400.0;
+
 #[allow(missing_docs)]
 /// Tracks cumulative player statistics.
 pub struct GameStats {
@@ -179,6 +231,8 @@ pub struct Game {
     pub compare_mode: bool,
     /// Whether this is a tutorial game (guarantees mission events on arrival).
     pub is_tutorial: bool,
+    /// Player aging tracker.
+    pub player_age: PlayerAge,
 }
 
 #[allow(missing_docs)]
@@ -221,6 +275,7 @@ impl Game {
             stats: GameStats::default(),
             compare_mode: false,
             is_tutorial: false,
+            player_age: PlayerAge::default(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -274,6 +329,7 @@ impl Game {
             stats: GameStats::default(),
             compare_mode: false,
             is_tutorial: true,
+            player_age: PlayerAge::new(25.0),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -313,6 +369,14 @@ impl Game {
         let game_dt = dt * self.time_warp;
         self.time += game_dt;
         self.stats.play_time += dt;
+
+        // Age the player (cryo reduces biological aging during transit)
+        let cryo = if matches!(self.state, GameState::InTransit { .. }) {
+            self.ship.cryo_factor()
+        } else {
+            1.0
+        };
+        self.player_age.advance(game_dt, cryo);
 
         // Tick markets on all inhabited bodies
         for body in &mut self.system.bodies {
@@ -2105,5 +2169,62 @@ mod tests {
         // Tutorial should always have at least one mission-type event
         let has_mission = game.available_events.iter().any(|e| e.event_type.is_mission());
         assert!(has_mission);
+    }
+
+    // --- Player age tests ---
+
+    #[test]
+    fn test_player_age_default() {
+        let age = PlayerAge::default();
+        assert!((age.bio_age_years() - 25.0).abs() < 0.01);
+        assert!((age.chrono_age_years() - 25.0).abs() < 0.01);
+        assert!(!age.is_retired());
+        assert!(!age.is_dead());
+    }
+
+    #[test]
+    fn test_player_age_advance() {
+        let mut age = PlayerAge::new(25.0);
+        age.advance(SECONDS_PER_YEAR, 1.0); // 1 year, no cryo
+        assert!((age.bio_age_years() - 26.0).abs() < 0.01);
+        assert!((age.chrono_age_years() - 26.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_player_age_cryo() {
+        let mut age = PlayerAge::new(25.0);
+        age.advance(SECONDS_PER_YEAR * 10.0, 0.2); // 10 years at 20% aging
+        assert!((age.bio_age_years() - 27.0).abs() < 0.01); // 25 + 2
+        assert!((age.chrono_age_years() - 35.0).abs() < 0.01); // 25 + 10
+    }
+
+    #[test]
+    fn test_player_age_retirement_and_death() {
+        let mut age = PlayerAge::new(60.0);
+        assert!(!age.is_retired());
+        age.advance(SECONDS_PER_YEAR * 6.0, 1.0);
+        assert!(age.is_retired());
+        assert!(!age.is_dead());
+        age.advance(SECONDS_PER_YEAR * 20.0, 1.0);
+        assert!(age.is_dead());
+    }
+
+    #[test]
+    fn test_game_ages_player_during_transit() {
+        let mut game = Game::new_tutorial();
+        let initial = game.player_age.bio_age_years();
+        game.select_destination(2);
+        game.launch_transfer();
+        // Advance some time during transit
+        game.update(10.0); // 10 real seconds at some time_warp
+        assert!(game.player_age.bio_age_years() > initial);
+    }
+
+    #[test]
+    fn test_game_ages_player_while_docked() {
+        let mut game = Game::new_tutorial();
+        let initial = game.player_age.bio_age_years();
+        game.update(10.0);
+        assert!(game.player_age.bio_age_years() > initial);
     }
 }
