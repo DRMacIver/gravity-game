@@ -97,6 +97,10 @@ pub enum UiPanel {
     Crew,
     Contracts,
     Reputation,
+    Tech,
+    Ships,
+    Modules,
+    News,
 }
 
 #[allow(missing_docs)]
@@ -129,6 +133,7 @@ impl Notification {
 }
 
 /// Tracks the player's biological and chronological age.
+#[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub struct PlayerAge {
     /// Starting age in years when the game began.
@@ -139,6 +144,7 @@ pub struct PlayerAge {
     pub chrono_seconds: f64,
 }
 
+#[allow(missing_docs)]
 impl PlayerAge {
     pub const fn new(start_age_years: f64) -> Self {
         Self { start_age: start_age_years, bio_seconds: 0.0, chrono_seconds: 0.0 }

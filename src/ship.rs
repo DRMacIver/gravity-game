@@ -7,6 +7,7 @@ pub struct CargoItem {
 }
 
 /// Optional module that can be installed in a ship's module slot.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModuleType {
     PassengerBerth,
@@ -28,6 +29,7 @@ pub const ALL_MODULE_TYPES: &[ModuleType] = &[
     ModuleType::SmugglerHold,
 ];
 
+#[allow(missing_docs)]
 impl ModuleType {
     pub const fn name(self) -> &'static str {
         match self {

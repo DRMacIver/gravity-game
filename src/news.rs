@@ -3,6 +3,7 @@ use crate::rng::Rng;
 use crate::world::SolarSystem;
 
 /// A news broadcast the player receives when docking.
+#[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub struct NewsItem {
     /// Headline text displayed to the player.
@@ -16,6 +17,7 @@ pub struct NewsItem {
 }
 
 /// Gameplay effects that news can trigger.
+#[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub enum NewsEffect {
     /// A resource price surge at a specific body.

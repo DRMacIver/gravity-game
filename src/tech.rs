@@ -177,6 +177,7 @@ impl Tech {
 }
 
 /// Player's tech tree state.
+#[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub struct TechState {
     /// Set of researched technologies.

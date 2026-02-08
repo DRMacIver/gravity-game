@@ -5,7 +5,8 @@ use crate::game::{Game, GameState, UiPanel};
 use crate::input_state::InputState;
 use crate::orbit::AU;
 use crate::scenario::{get_scenarios, victory_description, CampaignState, Scenario, TIERS};
-use crate::ship::{UpgradeType, ALL_UPGRADES};
+use crate::ship::{ModuleType, UpgradeType, ALL_MODULE_TYPES, ALL_UPGRADES};
+use crate::tech::{Tech, ALL_TECHS};
 use crate::tutorial::{intro_page_text, TutorialPhase, TutorialState, INTRO_PAGES};
 use crate::world::BodyType;
 
@@ -618,7 +619,11 @@ fn handle_input(game: &mut Game, input: &InputState) {
             Some(UiPanel::Missions) => Some(UiPanel::Contracts),
             Some(UiPanel::Contracts) => Some(UiPanel::Crew),
             Some(UiPanel::Crew) => Some(UiPanel::Reputation),
-            Some(UiPanel::Reputation) => Some(UiPanel::Stats),
+            Some(UiPanel::Reputation) => Some(UiPanel::Tech),
+            Some(UiPanel::Tech) => Some(UiPanel::Ships),
+            Some(UiPanel::Ships) => Some(UiPanel::Modules),
+            Some(UiPanel::Modules) => Some(UiPanel::News),
+            Some(UiPanel::News) => Some(UiPanel::Stats),
             Some(UiPanel::Stats) | None => Some(UiPanel::Market),
         };
     }
@@ -1065,16 +1070,20 @@ fn draw_docked_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
     }
     y = header_h + 10.0;
 
-    // Tab buttons — two rows
+    // Tab buttons — three rows
     let tabs_row1 = ["Market", "Events", "Upgrades", "Missions"];
     let tabs_row2 = ["Contracts", "Crew", "Rep", "Stats"];
+    let tabs_row3 = ["Tech", "Ships", "Modules", "News"];
 
     let panel_map_row1 = [UiPanel::Market, UiPanel::Events, UiPanel::Upgrades, UiPanel::Missions];
     let panel_map_row2 = [UiPanel::Contracts, UiPanel::Crew, UiPanel::Reputation, UiPanel::Stats];
+    let panel_map_row3 = [UiPanel::Tech, UiPanel::Ships, UiPanel::Modules, UiPanel::News];
 
-    for (row_tabs, row_panels, row_y) in
-        [(&tabs_row1[..], &panel_map_row1[..], y), (&tabs_row2[..], &panel_map_row2[..], y + 30.0)]
-    {
+    for (row_tabs, row_panels, row_y) in [
+        (&tabs_row1[..], &panel_map_row1[..], y),
+        (&tabs_row2[..], &panel_map_row2[..], y + 26.0),
+        (&tabs_row3[..], &panel_map_row3[..], y + 52.0),
+    ] {
         let tw = PANEL_W / row_tabs.len() as f32;
         for (i, &tab) in row_tabs.iter().enumerate() {
             let tx = tw.mul_add(i as f32, px);
@@ -1086,20 +1095,20 @@ fn draw_docked_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
             } else {
                 Color::new(0.0, 0.05, 0.03, 0.9)
             };
-            draw_rectangle(tx, row_y, tw, 28.0, bg);
-            draw_rectangle_lines(tx, row_y, tw, 28.0, 1.0, BORDER);
+            draw_rectangle(tx, row_y, tw, 24.0, bg);
+            draw_rectangle_lines(tx, row_y, tw, 24.0, 1.0, BORDER);
             let tc = if active { BRIGHT } else { DIM_TEXT };
-            draw_text(tab, tx + 4.0, row_y + 20.0, 16.0, tc);
+            draw_text(tab, tx + 4.0, row_y + 17.0, 14.0, tc);
             if input.is_mouse_button_pressed(MouseButton::Left) {
                 let (mx, my) = input.mouse_position();
-                if mx >= tx && mx <= tx + tw && my >= row_y && my <= row_y + 28.0 {
+                if mx >= tx && mx <= tx + tw && my >= row_y && my <= row_y + 24.0 {
                     game.compare_mode = false;
                     game.ui_panel = Some(row_panels[i].clone());
                 }
             }
         }
     }
-    y += 65.0;
+    y += 82.0;
 
     match &game.ui_panel {
         Some(UiPanel::Market) => draw_market_panel(game, px, y, sh, input),
@@ -1110,6 +1119,10 @@ fn draw_docked_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
         Some(UiPanel::Crew) => draw_crew_panel(game, px, y, sh, input),
         Some(UiPanel::Contracts) => draw_contracts_panel(game, px, y, sh, input),
         Some(UiPanel::Reputation) => draw_reputation_panel(game, px, y, input),
+        Some(UiPanel::Tech) => draw_tech_panel(game, px, y, sh, input),
+        Some(UiPanel::Ships) => draw_ships_panel(game, px, y, sh, input),
+        Some(UiPanel::Modules) => draw_modules_panel(game, px, y, sh, input),
+        Some(UiPanel::News) => draw_news_panel(game, px, y, sh),
         None => {}
     }
 }
@@ -1568,6 +1581,24 @@ fn draw_stats_panel(game: &Game, px: f32, mut y: f32) {
 
     let stats = &game.stats;
 
+    // Player age section
+    let bio = game.player_age.bio_age_years();
+    let chrono = game.player_age.chrono_age_years();
+    let age_color = if game.player_age.is_retired() { WARNING } else { TEXT };
+    draw_text(
+        &format!("Age: {bio:.1} yrs (chrono: {chrono:.1})"),
+        px + 8.0,
+        y + LINE_H,
+        16.0,
+        age_color,
+    );
+    y += LINE_H;
+    if game.player_age.is_retired() {
+        draw_text("RETIRED — consider ending your career", px + 8.0, y + LINE_H, 14.0, WARNING);
+        y += LINE_H;
+    }
+    y += 4.0;
+
     // Stats section
     let lines = [
         format!("Play time: {}", Game::format_time(stats.play_time)),
@@ -1806,24 +1837,21 @@ fn draw_reputation_panel(game: &mut Game, px: f32, mut y: f32, input: &InputStat
             WARNING
         };
 
+        let price_suffix = if price_pct > 0.01 {
+            format!(" | {price_pct:+.1}%")
+        } else if price_pct < -0.01 {
+            format!(" | {:.1}%", -price_pct)
+        } else {
+            String::new()
+        };
         draw_text(
-            &format!("{}: {rep:+.0} ({tier})", faction.name()),
+            &format!("{}: {rep:+.0} ({tier}){price_suffix}", faction.name()),
             px + 8.0,
             y + LINE_H,
-            17.0,
+            15.0,
             color,
         );
-        y += LINE_H;
-
-        let price_text = if price_pct > 0.01 {
-            format!("  Prices: {price_pct:+.1}% discount")
-        } else if price_pct < -0.01 {
-            format!("  Prices: {:.1}% surcharge", -price_pct)
-        } else {
-            "  Prices: normal".to_string()
-        };
-        draw_text(&price_text, px + 8.0, y + LINE_H, 14.0, DIM_TEXT);
-        y += LINE_H + 4.0;
+        y += LINE_H + 2.0;
     }
 
     // Anomaly section
@@ -1943,6 +1971,264 @@ fn draw_reputation_panel(game: &mut Game, px: f32, mut y: f32, input: &InputStat
             );
             y += LINE_H;
         }
+    }
+}
+
+fn draw_tech_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &InputState) {
+    let panel_h = sh - y - 5.0;
+    draw_panel_bg(px, y, PANEL_W, panel_h, "TECH TREE");
+    y += 25.0;
+
+    let settlement = game.docked_at.and_then(|idx| game.system.bodies[idx].settlement);
+    let mut research_action: Option<Tech> = None;
+
+    for &tech in ALL_TECHS {
+        if y > sh - 40.0 {
+            break;
+        }
+        let researched = game.tech.has(tech);
+        let can_research = !researched && game.tech.can_research(tech);
+        let at_lab = settlement.is_some_and(|s| crate::tech::TechState::can_research_at(tech, s));
+
+        let name_color = if researched { DIM_TEXT } else { TEXT };
+        let mark = if researched { "[x]" } else { "[ ]" };
+        draw_text(&format!("{mark} {}", tech.name()), px + 8.0, y + 16.0, 16.0, name_color);
+        y += 20.0;
+        draw_text(&format!("  {}", tech.description()), px + 8.0, y + 14.0, 14.0, DIM_TEXT);
+        y += 18.0;
+
+        if !researched {
+            let cost = tech.research_cost();
+            let can_afford = game.ship.credits >= cost;
+            if can_research && at_lab && can_afford {
+                if simple_button(
+                    px + PANEL_W - 100.0,
+                    y - 2.0,
+                    90.0,
+                    22.0,
+                    &format!("{cost:.0} cr"),
+                    input,
+                ) {
+                    research_action = Some(tech);
+                }
+            } else if can_research && !at_lab {
+                draw_text(
+                    &format!("  {cost:.0} cr (wrong station)"),
+                    px + 8.0,
+                    y + 14.0,
+                    14.0,
+                    WARNING,
+                );
+            } else if can_research {
+                draw_text(&format!("  {cost:.0} cr"), px + 8.0, y + 14.0, 14.0, DANGER);
+            } else {
+                draw_text("  Prerequisites needed", px + 8.0, y + 14.0, 14.0, DIM_TEXT);
+            }
+            y += 20.0;
+        }
+        y += 4.0;
+    }
+
+    if let Some(tech) = research_action {
+        game.research_tech(tech);
+    }
+}
+
+fn draw_ships_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &InputState) {
+    let panel_h = sh - y - 5.0;
+    draw_panel_bg(px, y, PANEL_W, panel_h, "SHIP MARKET");
+    y += 25.0;
+
+    // Current ship info
+    draw_text(
+        &format!("Current: {} ({})", game.ship.name, game.ship.ship_class.name()),
+        px + 8.0,
+        y + LINE_H,
+        16.0,
+        TEXT,
+    );
+    y += LINE_H;
+    draw_text(
+        &format!("Trade-in value: {:.0} cr", game.ship.resale_value()),
+        px + 8.0,
+        y + LINE_H,
+        15.0,
+        DIM_TEXT,
+    );
+    y += LINE_H + 8.0;
+
+    let available = game.available_ships();
+    if available.is_empty() {
+        draw_text("No ships for sale here", px + 8.0, y + LINE_H, 16.0, DIM_TEXT);
+        return;
+    }
+
+    let mut buy_action: Option<crate::ship::ShipClass> = None;
+    let resale = game.ship.resale_value();
+
+    for &class in &available {
+        if y > sh - 50.0 {
+            break;
+        }
+        let price = class.base_price();
+        let net = price - resale;
+        let can_afford = game.ship.credits >= net;
+        let is_current = class == game.ship.ship_class;
+
+        let name_color = if is_current { DIM_TEXT } else { TEXT };
+        draw_text(
+            &format!("{} — {}", class.name(), class.description()),
+            px + 8.0,
+            y + LINE_H,
+            15.0,
+            name_color,
+        );
+        y += LINE_H;
+
+        if is_current {
+            draw_text("  (current ship)", px + 8.0, y + 14.0, 14.0, DIM_TEXT);
+        } else {
+            let cost_color = if can_afford { TEXT } else { DANGER };
+            draw_text(&format!("  Net cost: {net:.0} cr"), px + 8.0, y + 14.0, 14.0, cost_color);
+            if can_afford && simple_button(px + PANEL_W - 70.0, y - 2.0, 60.0, 22.0, "Buy", input) {
+                buy_action = Some(class);
+            }
+        }
+        y += LINE_H + 4.0;
+    }
+
+    if let Some(class) = buy_action {
+        game.buy_ship(class);
+    }
+}
+
+fn draw_modules_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &InputState) {
+    let panel_h = sh - y - 5.0;
+    draw_panel_bg(px, y, PANEL_W, panel_h, "SHIP MODULES");
+    y += 25.0;
+
+    let free = game.ship.free_module_slots();
+    let total = game.ship.ship_class.module_slots();
+    draw_text(
+        &format!("Module slots: {}/{total} used", total - free),
+        px + 8.0,
+        y + LINE_H,
+        16.0,
+        TEXT,
+    );
+    y += LINE_H + 8.0;
+
+    let mut install_action: Option<(ModuleType, u32)> = None;
+
+    for &mt in ALL_MODULE_TYPES {
+        if y > sh - 50.0 {
+            break;
+        }
+        let current_level = game.ship.module_level(mt);
+        let tech_unlocked = game.tech.module_unlocked(mt);
+
+        let name_color = if tech_unlocked { TEXT } else { DIM_TEXT };
+        draw_text(
+            &format!("{} (Lv {})", mt.name(), current_level),
+            px + 8.0,
+            y + LINE_H,
+            16.0,
+            name_color,
+        );
+        y += LINE_H;
+
+        if current_level > 0 {
+            draw_text(
+                &format!("  {}", mt.description(current_level)),
+                px + 8.0,
+                y + 14.0,
+                14.0,
+                DIM_TEXT,
+            );
+            y += 18.0;
+        }
+
+        if tech_unlocked {
+            let next_level = current_level + 1;
+            if next_level <= mt.max_level() {
+                let cost = mt.cost(next_level);
+                let can_afford = game.ship.credits >= cost;
+                let has_slot = current_level > 0 || free > 0;
+                let label = if current_level == 0 { "Install" } else { "Upgrade" };
+
+                if can_afford && has_slot {
+                    if simple_button(
+                        px + PANEL_W - 100.0,
+                        y - 2.0,
+                        90.0,
+                        22.0,
+                        &format!("{label} {cost:.0}"),
+                        input,
+                    ) {
+                        install_action = Some((mt, next_level));
+                    }
+                } else if !has_slot {
+                    draw_text(
+                        &format!("  {cost:.0} cr (no slots)"),
+                        px + 8.0,
+                        y + 14.0,
+                        14.0,
+                        WARNING,
+                    );
+                } else {
+                    draw_text(&format!("  {cost:.0} cr"), px + 8.0, y + 14.0, 14.0, DANGER);
+                }
+                y += 22.0;
+            } else {
+                draw_text("  MAX LEVEL", px + 8.0, y + 14.0, 14.0, WARNING);
+                y += 18.0;
+            }
+        } else {
+            draw_text("  Tech not researched", px + 8.0, y + 14.0, 14.0, DIM_TEXT);
+            y += 20.0;
+        }
+        y += 4.0;
+    }
+
+    if let Some((mt, level)) = install_action {
+        let cost = mt.cost(level);
+        if game.ship.credits >= cost && game.ship.install_module(mt, level) {
+            game.ship.credits -= cost;
+            game.notify(
+                format!("Installed {} Lv {level}", mt.name()),
+                crate::game::NotificationLevel::Success,
+                3.0,
+            );
+            game.stats.upgrades_purchased = game.stats.upgrades_purchased.saturating_add(1);
+        }
+    }
+}
+
+fn draw_news_panel(game: &Game, px: f32, mut y: f32, sh: f32) {
+    let panel_h = sh - y - 5.0;
+    draw_panel_bg(px, y, PANEL_W, panel_h, "NEWS");
+    y += 25.0;
+
+    if game.news_feed.is_empty() {
+        draw_text("No news broadcasts received", px + 8.0, y + LINE_H, 16.0, DIM_TEXT);
+        return;
+    }
+
+    for item in game.news_feed.iter().rev().take(10) {
+        if y > sh - 50.0 {
+            break;
+        }
+        draw_text(&item.headline, px + 8.0, y + LINE_H, 16.0, BRIGHT);
+        y += LINE_H;
+        let lines = wrap_text(&item.body, PANEL_W - 20.0, 14.0);
+        for line in &lines {
+            if y > sh - 30.0 {
+                break;
+            }
+            draw_text(line, px + 8.0, y + 14.0, 14.0, DIM_TEXT);
+            y += 16.0;
+        }
+        y += 8.0;
     }
 }
 

@@ -8,9 +8,9 @@ use gravity_game::test_harness::{
     draw_main_menu, draw_scenario_browser, menu_button, run_game_frame, run_tutorial_frame,
     Anomaly, AnomalyType, BlackMarket, BlackMarketEntry, BodyType, CampaignState, Contraband,
     Contract, ContractType, CrewMember, CrewRole, Event, EventType, Faction, FrameResult, Game,
-    GameState, InputState, InsurancePolicy, InsuranceType, MenuChoice, Mission, Resource, Route,
-    RouteHop, ScenarioBrowserResult, SettlementType, TransferOption, TutorialState, TutorialStep,
-    UiPanel,
+    GameState, InputState, InsurancePolicy, InsuranceType, MenuChoice, Mission, ModuleType,
+    NewsItem, PlayerAge, Resource, Route, RouteHop, ScenarioBrowserResult, SettlementType,
+    TechState, TransferOption, TutorialState, TutorialStep, UiPanel,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -548,9 +548,9 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     capture_screenshot(screenshots, "game_black_market");
     next_frame().await;
     // Click Buy button on first BM entry (with 3 market entries)
-    // y = 185(tabs) + 25(header) + 22(compact) + 20(cols) + 3*20(entries)
-    //   + 4(gap) + 20(BM header+cols) = 336
-    let bm_entry_y = 336.0_f32;
+    // y = 202(tabs) + 25(header) + 22(compact) + 20(cols) + 3*20(entries)
+    //   + 4(gap) + 20(BM header+cols) = 353
+    let bm_entry_y = 353.0_f32;
     let bm_buy_click = InputState::empty(0.016)
         .with_mouse_pos(px + 310.0, bm_entry_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -593,9 +593,9 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // Click Process button on first recipe (IronOre > Metals at Refinery)
-    // y = 185(tabs) + 25(header) + 22(compact) + 20(cols) + 3*20(entries)
-    //   + 4(gap) + 20(PROCESSING header+cols) = 336
-    let proc_entry_y = 336.0_f32;
+    // y = 202(tabs) + 25(header) + 22(compact) + 20(cols) + 3*20(entries)
+    //   + 4(gap) + 20(PROCESSING header+cols) = 353
+    let proc_entry_y = 353.0_f32;
     let proc_click = InputState::empty(0.016)
         .with_mouse_pos(px + 355.0, proc_entry_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -637,9 +637,9 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     }
 
     // --- Layout coordinates for inhabited body panels ---
-    // header_h=110 for inhabited bodies, tabs at y=120, 2 rows of tabs (+65) → y=185
-    // draw_market_panel(y=185): +25 panel header → 210
-    let tabs_end_y = 110.0 + 10.0 + 65.0; // 185.0 (2 rows of tabs)
+    // header_h=110 for inhabited bodies, tabs at y=120, 3 rows of tabs (+82) → y=202
+    // draw_market_panel(y=202): +25 panel header → 227
+    let tabs_end_y = 110.0 + 10.0 + 82.0; // 202.0 (3 rows of tabs)
                                           // Compact line (fuel+space+qty+REFUEL): y=210, REFUEL at (px+330, 208, 62, 20)
     let refuel_btn_y = tabs_end_y + 25.0 - 2.0; // 208.0 (REFUEL button at y-2)
                                                 // After compact(+22) + column headers(+20) → first resource at 252
@@ -687,8 +687,8 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     run_game_frame(&mut game, &sell_all_click);
     next_frame().await;
 
-    // --- Tab clicks to switch panels (2 rows of 4 tabs each) ---
-    // Row 1 tabs at y = header_h + 10 = 120, Row 2 tabs at y = 120 + 30 = 150
+    // --- Tab clicks to switch panels (3 rows of 4 tabs each) ---
+    // Row 1 tabs at y = header_h + 10 = 120, Row 2 at y+26=146, Row 3 at y+52=172
     let tab_w: f32 = 400.0 / 4.0;
     // Row 1: Market, Events, Upgrades, Missions
     for tab_idx in 0..4 {
@@ -703,7 +703,16 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     for tab_idx in 0..4 {
         let tab_x = tab_w.mul_add(tab_idx as f32, px);
         let tab_click = InputState::empty(0.016)
-            .with_mouse_pos(tab_x + tab_w / 2.0, 150.0 + 14.0)
+            .with_mouse_pos(tab_x + tab_w / 2.0, 146.0 + 14.0)
+            .with_mouse_btn_pressed(MouseButton::Left);
+        run_game_frame(&mut game, &tab_click);
+        next_frame().await;
+    }
+    // Row 3: Tech, Ships, Modules, News
+    for tab_idx in 0..4 {
+        let tab_x = tab_w.mul_add(tab_idx as f32, px);
+        let tab_click = InputState::empty(0.016)
+            .with_mouse_pos(tab_x + tab_w / 2.0, 172.0 + 14.0)
             .with_mouse_btn_pressed(MouseButton::Left);
         run_game_frame(&mut game, &tab_click);
         next_frame().await;
@@ -871,10 +880,10 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // --- Click Fire button on first crew member (covers render.rs:1574-1575, 1579-1580) ---
-    // Crew panel y: header_h(110) + 10 + 65 = 185, +25 panel header = 210
-    // Crew count line: +LINE_H(26)+4 = 240. First Fire button: (px+330, 244, 60, 22)
+    // Crew panel y: header_h(110) + 10 + 82 = 202, +25 panel header = 227
+    // Crew count line: +LINE_H(26)+4 = 257. First Fire button: (px+330, 261, 60, 22)
     let fire_click = InputState::empty(0.016)
-        .with_mouse_pos(px + 360.0, 255.0)
+        .with_mouse_pos(px + 360.0, 272.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     game.ui_panel = Some(UiPanel::Crew);
     run_game_frame(&mut game, &fire_click);
@@ -891,16 +900,16 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         wage: 500.0,
     }];
     game.ui_panel = Some(UiPanel::Crew);
-    // draw_crew_panel(y=185): +25 header = 210
-    // Crew count(26+4) = 240
+    // draw_crew_panel(y=202): +25 header = 227
+    // Crew count(26+4) = 257
     // 0 members → skip member list
-    // Bonuses: +8 = 248, "BONUSES:" +26 = 274
+    // Bonuses: +8 = 265, "BONUSES:" +26 = 291
     // No crew → fuel=0%, mass=0%, trade=0%, aging=0% → skip all 4
-    // Hire section: +26 = 300, "AVAILABLE RECRUITS" +26+4 = 330
-    // First recruit: Hire btn at (px+330, 330+4=334, 60, 22)
+    // Hire section: +26 = 317, "AVAILABLE RECRUITS" +26+4 = 347
+    // First recruit: Hire btn at (px+330, 347+4=351, 60, 22)
     run_game_frame(&mut game, &input);
     next_frame().await;
-    let hire_btn_y = 334.0_f32;
+    let hire_btn_y = 351.0_f32;
     let hire_click = InputState::empty(0.016)
         .with_mouse_pos(px + 360.0, hire_btn_y + 11.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -967,8 +976,8 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // --- Click Accept button on first contract (covers render.rs:1667-1668, 1672-1673) ---
-    // Contracts panel y: 185, +25 header = 210. First type label: y += LINE_H → 236
-    // Accept button: simple_button(px + PANEL_W - 80, y, 70, 22) = (px+320, 236, 70, 22)
+    // Contracts panel y: 202, +25 header = 227. First type label: y += LINE_H → 253
+    // Accept button: simple_button(px + PANEL_W - 80, y, 70, 22) = (px+320, 253, 70, 22)
     // Re-add contracts since they may have been consumed
     game.contract_board.contracts = vec![Contract {
         contract_type: ContractType::Hauling {
@@ -983,7 +992,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     }];
     game.ui_panel = Some(UiPanel::Contracts);
     let accept_contract_click = InputState::empty(0.016)
-        .with_mouse_pos(px + 355.0, 247.0)
+        .with_mouse_pos(px + 355.0, 264.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     run_game_frame(&mut game, &accept_contract_click);
     next_frame().await;
@@ -1017,11 +1026,9 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // --- Anomaly explore: dock at anomaly body and click Explore button ---
-    // draw_reputation_panel(y=185): +25 header = 210
-    // 4 factions: each has name line(+26) + price line(+26+4) = +56. Total: 210+224 = 434
-    // Anomaly section: +26(gap) = 460, "ANOMALIES" +26+4 = 490
-    // Stats line +26 = 516
-    // First unexplored anomaly: Explore btn at (px+320, 516+4=520, 70, 22)
+    // Compact reputation panel: y=202+25=227, 4 factions*(26+2)=112 → y=339
+    // Anomaly section: +26gap=365, "ANOMALIES"+26+4=395, stats+26=421
+    // First unexplored anomaly: Explore btn at 421+4=425
     let saved_docked_for_anomaly = game.docked_at;
     game.docked_at = Some(2); // anomaly at body_idx: 2
     game.anomalies.anomalies =
@@ -1031,7 +1038,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     game.ui_panel = Some(UiPanel::Reputation);
     run_game_frame(&mut game, &input);
     next_frame().await;
-    let explore_btn_y = 520.0_f32;
+    let explore_btn_y = 425.0_f32;
     let explore_click = InputState::empty(0.016)
         .with_mouse_pos(px + 355.0, explore_btn_y + 11.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -1045,30 +1052,28 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     game.docked_at = saved_docked_for_anomaly;
 
     // --- Insurance buy: click Buy Cargo and Buy Hull buttons ---
-    // After explore, anomaly is explored → no unexplored entries in anomaly list.
-    // y after anomaly stats = 516, no anomaly entries, so still 516
-    // Buy Insurance: +26(gap) = 542, "BUY INSURANCE" +26+4 = 572
-    // Cargo: has_cargo=false → text + Buy btn at (px+330, 572+4=576, 60, 22), y += 28 → 600
-    // Hull: has_hull=false → text + Buy btn at (px+330, 600+4=604, 60, 22)
+    // Compact reputation panel: y=227, 4 factions*(26+2)=112 → y=339
+    // +26gap=365, "ANOMALIES"+26+4=395, stats+26=421
+    // No anomaly entries. +26gap=447, "BUY INSURANCE"+26+4=477
+    // Cargo btn at 477+4=481, Hull btn at 477+28+4=509
     game.anomalies.anomalies.clear();
     game.insurance.policies.clear();
     game.ship.credits = 100_000.0;
     game.ui_panel = Some(UiPanel::Reputation);
     run_game_frame(&mut game, &input);
     next_frame().await;
-    // Click Buy for Cargo insurance
-    let buy_cargo_btn_y = 576.0_f32;
+    let buy_cargo_btn_y = 481.0_f32;
     let buy_cargo_click = InputState::empty(0.016)
-        .with_mouse_pos(px + 360.0, buy_cargo_btn_y + 11.0)
+        .with_mouse_pos(px + 360.0, buy_cargo_btn_y + 5.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     game.insurance.policies.clear();
     game.ui_panel = Some(UiPanel::Reputation);
     run_game_frame(&mut game, &buy_cargo_click);
     next_frame().await;
-    // Click Buy for Hull insurance
-    let buy_hull_btn_y = 604.0_f32;
+    // Hull button — now fits on screen with compact reputation layout
+    let buy_hull_btn_y = 509.0_f32;
     let buy_hull_click = InputState::empty(0.016)
-        .with_mouse_pos(px + 360.0, buy_hull_btn_y + 11.0)
+        .with_mouse_pos(px + 360.0, buy_hull_btn_y + 5.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     game.insurance.policies.clear();
     game.ui_panel = Some(UiPanel::Reputation);
@@ -1479,9 +1484,9 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     assert!(!game.compare_mode);
     next_frame().await;
 
-    // --- Tab cycle through all 8 panels (resets compare_mode) ---
+    // --- Tab cycle through all 12 panels (resets compare_mode) ---
     game.compare_mode = true;
-    for _ in 0..8 {
+    for _ in 0..12 {
         let tab_input = InputState::empty(0.016).with_key_pressed(KeyCode::Tab);
         run_game_frame(&mut game, &tab_input);
         next_frame().await;
@@ -1694,6 +1699,208 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
             next_frame().await;
         }
     }
+
+    // --- Tech panel (covers draw_tech_panel) ---
+    // Tutorial starts with all techs unlocked — reset to fresh state for testing
+    let saved_tech_for_panel = game.tech.clone();
+    game.tech = TechState::new();
+    let saved_settlement_for_tech =
+        game.docked_at.and_then(|idx| game.system.bodies[idx].settlement);
+    if let Some(idx) = game.docked_at {
+        game.system.bodies[idx].settlement = Some(SettlementType::TechHub);
+    }
+    game.ship.credits = 100_000.0;
+    game.ui_panel = Some(UiPanel::Tech);
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_tech");
+    next_frame().await;
+
+    // --- Click Research button for AdvancedPropulsion (2nd tech, researchable at TechHub) ---
+    // Tech panel y: header(+25)=227.
+    // BasicTrading (researched): name(+20)+desc(+18)+gap(+4) = 42 → y=269
+    // AdvancedPropulsion (unresearched): name(+20)+desc(+18) → button at y-2=305
+    let tech_research_y = tabs_end_y + 25.0 + 42.0 + 20.0 + 18.0 - 2.0;
+    let tech_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 355.0, tech_research_y + 11.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.ui_panel = Some(UiPanel::Tech);
+    run_game_frame(&mut game, &tech_click);
+    next_frame().await;
+
+    // Restore settlement for wrong-station test
+    if let Some(idx) = game.docked_at {
+        game.system.bodies[idx].settlement = saved_settlement_for_tech;
+    }
+
+    // --- Tech panel at wrong station (covers "wrong station" text) ---
+    // Reset tech since AdvancedPropulsion was just researched
+    game.tech = TechState::new();
+    game.ui_panel = Some(UiPanel::Tech);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+
+    // --- Tech panel with can't afford (covers cost in DANGER color) ---
+    game.ship.credits = 0.0;
+    if let Some(idx) = game.docked_at {
+        game.system.bodies[idx].settlement = Some(SettlementType::TechHub);
+    }
+    game.ui_panel = Some(UiPanel::Tech);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+
+    // --- Tech panel with prerequisites not met (covers "Prerequisites needed") ---
+    // LifeSupport requires StructuralEngineering which is not researched
+    // It appears after BasicTrading, AdvancedPropulsion, StructuralEngineering, AstrodynamicsComputing
+    // All unresearched techs whose prereqs are NOT met will show "Prerequisites needed"
+    // The panel already shows this for techs like LifeSupport since BasicTrading is the only prereq
+    // Just rendering above already covers it (AdvancedPropulsion can_research but not at_lab)
+
+    // Restore
+    game.ship.credits = 100_000.0;
+    if let Some(idx) = game.docked_at {
+        game.system.bodies[idx].settlement = saved_settlement_for_tech;
+    }
+    game.tech = saved_tech_for_panel;
+
+    // --- Ships panel (covers draw_ships_panel) ---
+    // Set station to TradeStation which sells ships
+    let saved_settlement_for_ships =
+        game.docked_at.and_then(|idx| game.system.bodies[idx].settlement);
+    if let Some(idx) = game.docked_at {
+        game.system.bodies[idx].settlement = Some(SettlementType::TradeStation);
+    }
+    game.ship.credits = 500_000.0;
+    game.ui_panel = Some(UiPanel::Ships);
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_ships");
+    next_frame().await;
+
+    // --- Click Buy button on first available ship ---
+    // Ships panel y: tabs_end_y(202) + 25(header) = 227
+    // "Current: Shuttle" +26=253, "Trade-in" +26+8=287
+    // Shuttle (current): name+26=313, "(current ship)"+26+4=343
+    // Freighter: name+26=369, Buy button at 369-2=367
+    let ship_buy_y = tabs_end_y + 25.0 + 26.0 + 34.0 + 56.0 + 26.0 - 2.0;
+    let ship_buy_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 355.0, ship_buy_y + 11.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.ui_panel = Some(UiPanel::Ships);
+    run_game_frame(&mut game, &ship_buy_click);
+    next_frame().await;
+
+    // Restore
+    if let Some(idx) = game.docked_at {
+        game.system.bodies[idx].settlement = saved_settlement_for_ships;
+    }
+
+    // --- Ships panel at wrong station (covers "no ships" message) ---
+    game.ui_panel = Some(UiPanel::Ships);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+
+    // --- Modules panel (covers draw_modules_panel) ---
+    // Need tech unlocked for modules. AdvancedPropulsion was researched above.
+    game.ui_panel = Some(UiPanel::Modules);
+    game.ship.credits = 100_000.0;
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_modules");
+    next_frame().await;
+
+    // --- Click Install button on first module ---
+    // Modules panel y: tabs_end_y(202) + 25(header) = 227
+    // "Slots" line: y+=26+8=261 (LINE_H + 8.0 gap)
+    // PassengerBerth (Lv 0): name y+=26=287, Install button at y-2=285
+    let module_install_y = tabs_end_y + 25.0 + 34.0 + 26.0 - 2.0;
+    let module_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 355.0, module_install_y + 11.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.ui_panel = Some(UiPanel::Modules);
+    run_game_frame(&mut game, &module_click);
+    next_frame().await;
+
+    // --- Modules panel: no slots (covers "no slots" text) ---
+    // Fill all module slots so next install shows "no slots"
+    let saved_modules = game.ship.modules.clone();
+    game.ship.modules.clear();
+    // Fill all slots on current ship (may be Freighter with 3 after buy test)
+    let num_slots = game.ship.ship_class.module_slots();
+    let fill_types = [
+        ModuleType::PassengerBerth,
+        ModuleType::Cryopod,
+        ModuleType::MiningRig,
+        ModuleType::Radar,
+        ModuleType::Radio,
+    ];
+    for i in 0..num_slots as usize {
+        game.ship.install_module(fill_types[i % fill_types.len()], 1);
+    }
+    game.ship.credits = 100_000.0;
+    game.ui_panel = Some(UiPanel::Modules);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+
+    // --- Modules panel: can't afford (covers cost in DANGER) ---
+    game.ship.modules.clear();
+    game.ship.credits = 0.0;
+    game.ui_panel = Some(UiPanel::Modules);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    game.ship.credits = 100_000.0;
+
+    // --- Modules panel: MAX LEVEL (covers "MAX LEVEL" text) ---
+    // Install PassengerBerth at max level (3)
+    game.ship.modules.clear();
+    game.ship.install_module(ModuleType::PassengerBerth, 3);
+    game.ui_panel = Some(UiPanel::Modules);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    game.ship.modules = saved_modules;
+
+    // --- Modules panel with no tech (covers "Tech not researched" text) ---
+    // Reset all tech except BasicTrading
+    let saved_tech = game.tech.clone();
+    game.tech = TechState::new();
+    game.ui_panel = Some(UiPanel::Modules);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    game.tech = saved_tech;
+
+    // --- News panel (covers draw_news_panel) ---
+    game.news_feed = vec![
+        NewsItem {
+            headline: "Gold Rush on Alpha Colony!".to_string(),
+            body: "Miners report record rare metals yields at Alpha Colony mining operations, sending prices tumbling across the sector.".to_string(),
+            timestamp: game.time,
+            effect: None,
+        },
+        NewsItem {
+            headline: "Trade Route Disrupted".to_string(),
+            body: "An asteroid collision has blocked the Beta-Gamma corridor.".to_string(),
+            timestamp: game.time - 86400.0,
+            effect: None,
+        },
+    ];
+    game.ui_panel = Some(UiPanel::News);
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_news");
+    next_frame().await;
+
+    // --- News panel empty (covers "No news" message) ---
+    game.news_feed.clear();
+    game.ui_panel = Some(UiPanel::News);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+
+    // --- Stats panel with retirement (covers "RETIRED" text) ---
+    game.player_age = PlayerAge {
+        start_age: 25.0,
+        bio_seconds: 40.0 * 365.25 * 86400.0,
+        chrono_seconds: 45.0 * 365.25 * 86400.0,
+    };
+    game.ui_panel = Some(UiPanel::Stats);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    game.player_age = PlayerAge::default();
 
     // --- Stats panel with goals met (covers lines 1282-1288) ---
     game.stats.bodies_visited = (0..60).collect();

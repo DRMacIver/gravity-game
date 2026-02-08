@@ -178,10 +178,12 @@ pub mod test_harness {
     pub use crate::events::{Event, EventType, Mission};
     pub use crate::faction::{Faction, FactionReputation};
     pub use crate::game::{
-        Camera, DragState, Game, GameState, NotificationLevel, SuggestedTransfer, UiPanel,
+        Camera, DragState, Game, GameState, NotificationLevel, PlayerAge, SuggestedTransfer,
+        UiPanel,
     };
     pub use crate::input_state::InputState;
     pub use crate::insurance::{InsurancePolicy, InsurancePortfolio, InsuranceType};
+    pub use crate::news::{NewsEffect, NewsItem};
     pub use crate::render::{
         draw_main_menu, draw_scenario_browser, menu_button, run_game_frame, run_tutorial_frame,
         FrameResult, MenuChoice, ScenarioBrowserResult,
@@ -190,7 +192,8 @@ pub mod test_harness {
     pub use crate::scenario::{
         get_scenarios, CampaignState, SandboxConfig, Scenario, ScenarioProgress,
     };
-    pub use crate::ship::{ShipClass, UpgradeType};
+    pub use crate::ship::{ModuleType, ShipClass, UpgradeType};
+    pub use crate::tech::TechState;
     pub use crate::transfer::{compute_slingshot_transfers, compute_transfers, TransferOption};
     pub use crate::tutorial::{TutorialPhase, TutorialState, TutorialStep};
     pub use crate::world::BodyType;

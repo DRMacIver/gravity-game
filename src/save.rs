@@ -10,11 +10,12 @@ use crate::anomaly::{Anomaly, AnomalyTracker, AnomalyType};
 use crate::black_market::{Contraband, ContrabandInventory};
 use crate::contract::{Contract, ContractBoard, ContractType};
 use crate::crew::{Crew, CrewMember, CrewRole};
-use crate::economy::Resource;
+use crate::economy::{Resource, SettlementType, ALL_SETTLEMENTS};
 use crate::events::{EventType, Mission};
 use crate::faction::{Faction, FactionReputation};
-use crate::game::{Camera, DragState, Game, GameState, GameStats, UiPanel};
+use crate::game::{Camera, DragState, Game, GameState, GameStats, PlayerAge, UiPanel};
 use crate::insurance::{InsurancePolicy, InsurancePortfolio, InsuranceType};
+use crate::news::{NewsEffect, NewsItem};
 use crate::rng::Rng;
 use crate::ship::{CargoItem, Ship};
 use crate::transfer::compute_transfers;
@@ -183,6 +184,23 @@ fn create_schema(conn: &Connection) -> Result<(), SaveError> {
              save_id INTEGER NOT NULL REFERENCES saves(id),
              contraband_type TEXT NOT NULL,
              amount_kg REAL NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS player_age (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             start_age REAL NOT NULL,
+             bio_seconds REAL NOT NULL,
+             chrono_seconds REAL NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS news_items (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             headline TEXT NOT NULL,
+             body TEXT NOT NULL,
+             timestamp REAL NOT NULL,
+             effect_type TEXT,
+             effect_body_idx INTEGER,
+             effect_resource TEXT,
+             effect_multiplier REAL,
+             effect_settlement_type TEXT
          );",
     )
     .sql()
@@ -299,6 +317,25 @@ fn contraband_from_str(s: &str) -> Option<Contraband> {
     }
 }
 
+const fn settlement_type_str(t: SettlementType) -> &'static str {
+    match t {
+        SettlementType::MiningOutpost => "mining_outpost",
+        SettlementType::IceHarvester => "ice_harvester",
+        SettlementType::AgriDome => "agri_dome",
+        SettlementType::Refinery => "refinery",
+        SettlementType::TechHub => "tech_hub",
+        SettlementType::Factory => "factory",
+        SettlementType::BioLab => "bio_lab",
+        SettlementType::TradeStation => "trade_station",
+        SettlementType::Colony => "colony",
+        SettlementType::ResearchStation => "research_station",
+    }
+}
+
+fn settlement_type_from_str(s: &str) -> Option<SettlementType> {
+    ALL_SETTLEMENTS.iter().find(|&&t| settlement_type_str(t) == s).copied()
+}
+
 /// Save the current game state to a `SQLite` database.
 #[allow(clippy::cast_possible_wrap)]
 pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
@@ -318,6 +355,8 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
     conn.execute("DELETE FROM anomalies", []).ok();
     conn.execute("DELETE FROM anomaly_meta", []).ok();
     conn.execute("DELETE FROM contraband_inventory", []).ok();
+    conn.execute("DELETE FROM player_age", []).ok();
+    conn.execute("DELETE FROM news_items", []).ok();
     conn.execute("DELETE FROM missions", [])?;
     conn.execute("DELETE FROM cargo", [])?;
     conn.execute("DELETE FROM saves", [])?;
@@ -589,6 +628,51 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
         conn.execute(
             "INSERT INTO contraband_inventory (save_id, contraband_type, amount_kg) VALUES (1, ?1, ?2)",
             params![contraband_str(contraband), amount],
+        ).sql()?;
+    }
+
+    // Save player age
+    conn.execute(
+        "INSERT INTO player_age (save_id, start_age, bio_seconds, chrono_seconds) VALUES (1, ?1, ?2, ?3)",
+        params![game.player_age.start_age, game.player_age.bio_seconds, game.player_age.chrono_seconds],
+    ).sql()?;
+
+    // Save news feed
+    for item in &game.news_feed {
+        let (etype, ebody, eresource, emult, esettlement) = match &item.effect {
+            None => (None, None, None, None, None),
+            Some(NewsEffect::PriceSurge { body_idx, resource, multiplier }) => (
+                Some("price_surge"),
+                Some(*body_idx as i64),
+                Some(resource.name().to_string()),
+                Some(*multiplier),
+                None,
+            ),
+            Some(NewsEffect::PriceCrash { body_idx, resource, multiplier }) => (
+                Some("price_crash"),
+                Some(*body_idx as i64),
+                Some(resource.name().to_string()),
+                Some(*multiplier),
+                None,
+            ),
+            Some(NewsEffect::DemandSpike { settlement_type, resource }) => (
+                Some("demand_spike"),
+                None,
+                Some(resource.name().to_string()),
+                None,
+                Some(settlement_type_str(*settlement_type).to_string()),
+            ),
+            Some(NewsEffect::SupplyGlut { body_idx, resource }) => (
+                Some("supply_glut"),
+                Some(*body_idx as i64),
+                Some(resource.name().to_string()),
+                None,
+                None,
+            ),
+        };
+        conn.execute(
+            "INSERT INTO news_items (save_id, headline, body, timestamp, effect_type, effect_body_idx, effect_resource, effect_multiplier, effect_settlement_type) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![item.headline, item.body, item.timestamp, etype, ebody, eresource, emult, esettlement],
         ).sql()?;
     }
 
@@ -1151,6 +1235,67 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         }
     }
 
+    // Load player age (graceful if table missing for old saves)
+    let mut player_age = PlayerAge::default();
+    if conn.prepare("SELECT 1 FROM player_age LIMIT 1").is_ok() {
+        if let Ok((start, bio, chrono)) = conn.query_row(
+            "SELECT start_age, bio_seconds, chrono_seconds FROM player_age WHERE save_id = 1",
+            [],
+            |row| Ok((row.get::<_, f64>(0)?, row.get::<_, f64>(1)?, row.get::<_, f64>(2)?)),
+        ) {
+            player_age = PlayerAge { start_age: start, bio_seconds: bio, chrono_seconds: chrono };
+        }
+    }
+
+    // Load news feed (graceful if table missing for old saves)
+    let mut news_feed: Vec<NewsItem> = Vec::new();
+    if conn.prepare("SELECT 1 FROM news_items LIMIT 1").is_ok() {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT headline, body, timestamp, effect_type, effect_body_idx, effect_resource, effect_multiplier, effect_settlement_type FROM news_items WHERE save_id = 1",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, f64>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<f64>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    let (headline, body, timestamp, etype, ebody, eresource, emult, esettlement) = row;
+                    let effect = match etype.as_deref() {
+                        Some("price_surge") => {
+                            if let (Some(bi), Some(res), Some(m)) = (ebody, eresource.as_deref().and_then(Resource::from_name), emult) {
+                                Some(NewsEffect::PriceSurge { body_idx: bi as usize, resource: res, multiplier: m })
+                            } else { None }
+                        }
+                        Some("price_crash") => {
+                            if let (Some(bi), Some(res), Some(m)) = (ebody, eresource.as_deref().and_then(Resource::from_name), emult) {
+                                Some(NewsEffect::PriceCrash { body_idx: bi as usize, resource: res, multiplier: m })
+                            } else { None }
+                        }
+                        Some("demand_spike") => {
+                            if let (Some(st), Some(res)) = (esettlement.as_deref().and_then(settlement_type_from_str), eresource.as_deref().and_then(Resource::from_name)) {
+                                Some(NewsEffect::DemandSpike { settlement_type: st, resource: res })
+                            } else { None }
+                        }
+                        Some("supply_glut") => {
+                            if let (Some(bi), Some(res)) = (ebody, eresource.as_deref().and_then(Resource::from_name)) {
+                                Some(NewsEffect::SupplyGlut { body_idx: bi as usize, resource: res })
+                            } else { None }
+                        }
+                        _ => None,
+                    };
+                    news_feed.push(NewsItem { headline, body, timestamp, effect });
+                }
+            }
+        }
+    }
+
     // Generate events at current location
     let available_events = docked_at
         .map_or_else(Vec::new, |idx| crate::events::generate_events(&system, idx, time, &mut rng));
@@ -1186,9 +1331,9 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         stats: game_stats,
         compare_mode: false,
         is_tutorial: false,
-        player_age: crate::game::PlayerAge::default(),
+        player_age,
         tech: tech_state,
-        news_feed: Vec::new(),
+        news_feed,
         transit_event_cooldown: 0.0,
         pending_transit_event: None,
         scenario_progress: None,
@@ -2156,6 +2301,155 @@ mod tests {
         let loaded = load_game(&path).unwrap();
         assert_eq!(loaded.contract_board.contracts.len(), 1);
         assert_eq!(loaded.contract_board.contracts[0].description, "Valid contract");
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_player_age() {
+        let path = temp_save_path("player_age");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.player_age = crate::game::PlayerAge {
+            start_age: 30.0,
+            bio_seconds: 1_000_000.0,
+            chrono_seconds: 1_200_000.0,
+        };
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert!((loaded.player_age.start_age - 30.0).abs() < 0.01);
+        assert!((loaded.player_age.bio_seconds - 1_000_000.0).abs() < 1.0);
+        assert!((loaded.player_age.chrono_seconds - 1_200_000.0).abs() < 1.0);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_news_feed_empty() {
+        let path = temp_save_path("news_empty");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.news_feed.clear();
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert!(loaded.news_feed.is_empty());
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_news_feed_with_effects() {
+        let path = temp_save_path("news_effects");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.news_feed = vec![
+            NewsItem {
+                headline: "Test headline".to_string(),
+                body: "Test body text".to_string(),
+                timestamp: 100.0,
+                effect: None,
+            },
+            NewsItem {
+                headline: "Price surge".to_string(),
+                body: "Metals prices soar".to_string(),
+                timestamp: 200.0,
+                effect: Some(NewsEffect::PriceSurge {
+                    body_idx: 3,
+                    resource: Resource::Metals,
+                    multiplier: 2.5,
+                }),
+            },
+            NewsItem {
+                headline: "Price crash".to_string(),
+                body: "Water prices drop".to_string(),
+                timestamp: 300.0,
+                effect: Some(NewsEffect::PriceCrash {
+                    body_idx: 5,
+                    resource: Resource::Water,
+                    multiplier: 0.5,
+                }),
+            },
+            NewsItem {
+                headline: "Demand spike".to_string(),
+                body: "Refineries need ore".to_string(),
+                timestamp: 400.0,
+                effect: Some(NewsEffect::DemandSpike {
+                    settlement_type: crate::economy::SettlementType::Refinery,
+                    resource: Resource::IronOre,
+                }),
+            },
+            NewsItem {
+                headline: "Supply glut".to_string(),
+                body: "Too much hydrogen".to_string(),
+                timestamp: 500.0,
+                effect: Some(NewsEffect::SupplyGlut { body_idx: 7, resource: Resource::Hydrogen }),
+            },
+        ];
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert_eq!(loaded.news_feed.len(), 5);
+        assert_eq!(loaded.news_feed[0].headline, "Test headline");
+        assert!(loaded.news_feed[0].effect.is_none());
+        assert!(matches!(
+            loaded.news_feed[1].effect,
+            Some(NewsEffect::PriceSurge { body_idx: 3, .. })
+        ));
+        assert!(matches!(
+            loaded.news_feed[2].effect,
+            Some(NewsEffect::PriceCrash { body_idx: 5, .. })
+        ));
+        assert!(matches!(loaded.news_feed[3].effect, Some(NewsEffect::DemandSpike { .. })));
+        assert!(matches!(
+            loaded.news_feed[4].effect,
+            Some(NewsEffect::SupplyGlut { body_idx: 7, .. })
+        ));
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_settlement_type_roundtrip() {
+        for &st in crate::economy::ALL_SETTLEMENTS {
+            let s = settlement_type_str(st);
+            let back = settlement_type_from_str(s);
+            assert_eq!(back, Some(st));
+        }
+        assert!(settlement_type_from_str("nonexistent").is_none());
+    }
+
+    #[test]
+    fn test_load_news_corrupt_effects() {
+        let path = temp_save_path("news_corrupt");
+        let _ = fs::remove_file(&path);
+
+        // Save a normal game first to create the schema
+        let mut game = Game::new(42);
+        game.news_feed.clear();
+        save_game(&mut game, &path).unwrap();
+
+        // Open the DB and insert corrupt news rows with known effect_type but missing fields
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let save_id: i64 =
+            conn.query_row("SELECT id FROM saves LIMIT 1", [], |r| r.get(0)).unwrap();
+        // price_surge with NULL body_idx → else { None }
+        conn.execute("INSERT INTO news_items (save_id, headline, body, timestamp, effect_type, effect_body_idx, effect_resource, effect_multiplier) VALUES (?1, 'h1', 'b1', 1.0, 'price_surge', NULL, 'metals', 2.0)", [save_id]).unwrap();
+        // price_crash with invalid resource → else { None }
+        conn.execute("INSERT INTO news_items (save_id, headline, body, timestamp, effect_type, effect_body_idx, effect_resource, effect_multiplier) VALUES (?1, 'h2', 'b2', 2.0, 'price_crash', 1, 'INVALID', 1.5)", [save_id]).unwrap();
+        // demand_spike with NULL settlement → else { None }
+        conn.execute("INSERT INTO news_items (save_id, headline, body, timestamp, effect_type, effect_body_idx, effect_resource, effect_multiplier, effect_settlement_type) VALUES (?1, 'h3', 'b3', 3.0, 'demand_spike', NULL, 'water', NULL, NULL)", [save_id]).unwrap();
+        // supply_glut with NULL body_idx → else { None }
+        conn.execute("INSERT INTO news_items (save_id, headline, body, timestamp, effect_type, effect_body_idx, effect_resource, effect_multiplier) VALUES (?1, 'h4', 'b4', 4.0, 'supply_glut', NULL, 'hydrogen', NULL)", [save_id]).unwrap();
+        drop(conn);
+
+        let loaded = load_game(&path).unwrap();
+        assert_eq!(loaded.news_feed.len(), 4);
+        // All effects should be None due to corrupt data
+        for item in &loaded.news_feed {
+            assert!(item.effect.is_none());
+        }
 
         let _ = fs::remove_file(&path);
     }
