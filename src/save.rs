@@ -74,6 +74,7 @@ fn create_schema(conn: &Connection) -> Result<(), SaveError> {
              ship_fuel_tank_level INTEGER NOT NULL,
              ship_cargo_level INTEGER NOT NULL,
              ship_nav_level INTEGER NOT NULL,
+             ship_class TEXT NOT NULL DEFAULT 'shuttle',
              transit_from INTEGER,
              transit_to INTEGER,
              transit_delta_v REAL,
@@ -105,6 +106,11 @@ fn create_schema(conn: &Connection) -> Result<(), SaveError> {
              body_idx INTEGER NOT NULL,
              resource TEXT NOT NULL,
              supply REAL NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS ship_modules (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             module_type TEXT NOT NULL,
+             level INTEGER NOT NULL
          );
          CREATE TABLE IF NOT EXISTS stats (
              save_id INTEGER NOT NULL REFERENCES saves(id),
@@ -173,6 +179,7 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
             ship_name, ship_dry_mass, ship_fuel, ship_fuel_capacity,
             ship_cargo_capacity, ship_exhaust_velocity,
             ship_engine_level, ship_fuel_tank_level, ship_cargo_level, ship_nav_level,
+            ship_class,
             transit_from, transit_to, transit_delta_v, transit_travel_time, transit_elapsed,
             rng_snapshot
         ) VALUES (
@@ -180,8 +187,9 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
             ?9, ?10, ?11, ?12,
             ?13, ?14, ?15, ?16, ?17, ?18,
             ?19, ?20, ?21, ?22,
-            ?23, ?24, ?25, ?26, ?27,
-            ?28
+            ?23,
+            ?24, ?25, ?26, ?27, ?28,
+            ?29
         )",
         params![
             "autosave",
@@ -206,6 +214,7 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
             game.ship.fuel_tank_level,
             game.ship.cargo_level,
             game.ship.nav_level,
+            game.ship.ship_class.save_name(),
             transit_from.map(|v| v as i64),
             transit_to.map(|v| v as i64),
             transit_dv,
@@ -215,6 +224,16 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
         ],
     )
     .sql()?;
+
+    // Save modules
+    conn.execute("DELETE FROM ship_modules WHERE save_id = 1", []).ok();
+    for module in &game.ship.modules {
+        conn.execute(
+            "INSERT INTO ship_modules (save_id, module_type, level) VALUES (1, ?1, ?2)",
+            params![module.module_type.save_name(), module.level],
+        )
+        .sql()?;
+    }
 
     // Save cargo
     for item in &game.ship.cargo {
@@ -546,8 +565,36 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         }
     }
 
+    // Load modules (gracefully handle missing table for old saves)
+    let mut ship_modules = Vec::new();
+    let mut ship_class_name = String::from("shuttle");
+    let has_modules_table = conn.prepare("SELECT 1 FROM ship_modules LIMIT 1").is_ok();
+    if has_modules_table {
+        let mut stmt =
+            conn.prepare("SELECT module_type, level FROM ship_modules WHERE save_id = 1").sql()?;
+        let rows =
+            stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?)))?;
+        for row in rows {
+            let (type_name, level) = row?;
+            if let Some(mt) = crate::ship::ModuleType::from_name(&type_name) {
+                ship_modules.push(crate::ship::InstalledModule { module_type: mt, level });
+            }
+        }
+    }
+    let has_ship_class = conn.prepare("SELECT ship_class FROM saves WHERE id = 1").is_ok();
+    if has_ship_class {
+        if let Ok(name) = conn.query_row("SELECT ship_class FROM saves WHERE id = 1", [], |row| {
+            row.get::<_, String>(0)
+        }) {
+            ship_class_name = name;
+        }
+    }
+    let ship_class = crate::ship::ShipClass::from_name(&ship_class_name)
+        .unwrap_or(crate::ship::ShipClass::Shuttle);
+
     let ship = Ship {
         name: ship_name,
+        ship_class,
         dry_mass,
         fuel,
         fuel_capacity: fuel_cap,
@@ -559,6 +606,7 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         fuel_tank_level: fuel_tank_lv,
         cargo_level: cargo_lv,
         nav_level: nav_lv,
+        modules: ship_modules,
     };
 
     let camera =
@@ -1139,6 +1187,24 @@ mod tests {
         assert!((loaded.stats.credits_earned - 50_000.0).abs() < 0.01);
         assert!((loaded.stats.fuel_consumed - 1234.5).abs() < 0.01);
         assert!((loaded.stats.play_time - 999.0).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_and_load_ship_modules() {
+        let path = temp_save_path("modules");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.ship.install_module(crate::ship::ModuleType::Radar, 2);
+        game.ship.install_module(crate::ship::ModuleType::Radio, 1);
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert_eq!(loaded.ship.module_level(crate::ship::ModuleType::Radar), 2);
+        assert_eq!(loaded.ship.module_level(crate::ship::ModuleType::Radio), 1);
+        assert_eq!(loaded.ship.modules.len(), 2);
 
         let _ = fs::remove_file(&path);
     }
