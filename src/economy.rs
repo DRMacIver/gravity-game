@@ -236,6 +236,70 @@ impl SettlementType {
             Self::ResearchStation => &[Resource::Electronics, Resource::Machinery],
         }
     }
+
+    /// Processing recipes available at this settlement type.
+    pub fn processing_recipes(self) -> &'static [ProcessingRecipe] {
+        match self {
+            Self::Refinery => &REFINERY_RECIPES,
+            Self::Factory => &FACTORY_RECIPES,
+            Self::TechHub => &TECH_HUB_RECIPES,
+            Self::BioLab => &BIO_LAB_RECIPES,
+            Self::ResearchStation => &RESEARCH_RECIPES,
+            _ => &[],
+        }
+    }
+}
+
+static REFINERY_RECIPES: [ProcessingRecipe; 2] = [
+    ProcessingRecipe {
+        input: Resource::IronOre,
+        input_ratio: 2.0,
+        output: Resource::Metals,
+        cost_per_kg: 5.0,
+    },
+    ProcessingRecipe {
+        input: Resource::Carbon,
+        input_ratio: 2.0,
+        output: Resource::Polymers,
+        cost_per_kg: 4.0,
+    },
+];
+static FACTORY_RECIPES: [ProcessingRecipe; 1] = [ProcessingRecipe {
+    input: Resource::Metals,
+    input_ratio: 1.5,
+    output: Resource::Machinery,
+    cost_per_kg: 8.0,
+}];
+static TECH_HUB_RECIPES: [ProcessingRecipe; 1] = [ProcessingRecipe {
+    input: Resource::RareMetals,
+    input_ratio: 1.0,
+    output: Resource::Electronics,
+    cost_per_kg: 12.0,
+}];
+static BIO_LAB_RECIPES: [ProcessingRecipe; 1] = [ProcessingRecipe {
+    input: Resource::Organics,
+    input_ratio: 3.0,
+    output: Resource::Pharmaceuticals,
+    cost_per_kg: 15.0,
+}];
+static RESEARCH_RECIPES: [ProcessingRecipe; 1] = [ProcessingRecipe {
+    input: Resource::Electronics,
+    input_ratio: 2.0,
+    output: Resource::Data,
+    cost_per_kg: 20.0,
+}];
+
+/// A recipe for converting one resource into another at a processing station.
+#[derive(Clone, Copy, Debug)]
+pub struct ProcessingRecipe {
+    /// Input resource consumed.
+    pub input: Resource,
+    /// Kg of input needed per kg of output.
+    pub input_ratio: f64,
+    /// Output resource produced.
+    pub output: Resource,
+    /// Processing fee per kg of output (credits).
+    pub cost_per_kg: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -493,6 +557,41 @@ mod tests {
     #[test]
     fn test_all_settlements_count() {
         assert_eq!(ALL_SETTLEMENTS.len(), 10);
+    }
+
+    #[test]
+    fn test_processing_recipes_exist() {
+        use SettlementType::*;
+        assert_eq!(Refinery.processing_recipes().len(), 2);
+        assert_eq!(Factory.processing_recipes().len(), 1);
+        assert_eq!(TechHub.processing_recipes().len(), 1);
+        assert_eq!(BioLab.processing_recipes().len(), 1);
+        assert_eq!(ResearchStation.processing_recipes().len(), 1);
+        // No processing at these types
+        assert!(MiningOutpost.processing_recipes().is_empty());
+        assert!(IceHarvester.processing_recipes().is_empty());
+        assert!(AgriDome.processing_recipes().is_empty());
+        assert!(TradeStation.processing_recipes().is_empty());
+        assert!(Colony.processing_recipes().is_empty());
+    }
+
+    #[test]
+    fn test_processing_recipe_values() {
+        let refinery = SettlementType::Refinery.processing_recipes();
+        // IronOre → Metals
+        assert_eq!(refinery[0].input, Resource::IronOre);
+        assert_eq!(refinery[0].output, Resource::Metals);
+        assert!(refinery[0].input_ratio > 1.0); // Takes more input than output
+        assert!(refinery[0].cost_per_kg > 0.0);
+    }
+
+    #[test]
+    fn test_smuggle_fine_chance_range() {
+        for &s in ALL_SETTLEMENTS {
+            let chance = s.smuggle_fine_chance();
+            assert!(chance >= 0.0);
+            assert!(chance <= 1.0);
+        }
     }
 
     #[test]

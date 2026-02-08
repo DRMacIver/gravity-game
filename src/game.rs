@@ -1405,6 +1405,52 @@ impl Game {
         }
     }
 
+    /// Get available processing recipes at the current station.
+    pub fn available_recipes(&self) -> &'static [crate::economy::ProcessingRecipe] {
+        let Some(body_idx) = self.docked_at else { return &[] };
+        let Some(settlement) = self.system.bodies[body_idx].settlement else { return &[] };
+        settlement.processing_recipes()
+    }
+
+    /// Process resources using a recipe. Converts input cargo to output cargo.
+    /// Returns true if processing succeeded.
+    pub fn process_resource(&mut self, recipe_idx: usize) -> bool {
+        let recipes = self.available_recipes();
+        let Some(recipe) = recipes.get(recipe_idx) else { return false };
+        let input = recipe.input;
+        let input_ratio = recipe.input_ratio;
+        let output = recipe.output;
+        let cost_per_kg = recipe.cost_per_kg;
+
+        let input_available = self.ship.cargo_amount(input);
+        let max_output_by_input = input_available / input_ratio;
+        let max_output_by_credits = self.ship.credits / cost_per_kg;
+        let max_output_by_space = self.ship.cargo_space_remaining();
+        let output_amount =
+            max_output_by_input.min(max_output_by_credits).min(max_output_by_space).floor();
+
+        if output_amount < 1.0 {
+            self.notify("Not enough resources to process", NotificationLevel::Error, 3.0);
+            return false;
+        }
+
+        let input_consumed = output_amount * input_ratio;
+        let total_cost = output_amount * cost_per_kg;
+        self.ship.remove_cargo(input, input_consumed);
+        self.ship.add_cargo(output, output_amount);
+        self.ship.credits -= total_cost;
+        self.notify(
+            format!(
+                "Processed {input_consumed:.0} kg {} → {output_amount:.0} kg {} ({total_cost:.0} cr)",
+                input.name(),
+                output.name()
+            ),
+            NotificationLevel::Success,
+            4.0,
+        );
+        true
+    }
+
     /// Calculate discovery bonus for visiting a new body.
     /// Bonus scales with distance from the star (further = more rewarding).
     fn discovery_bonus(&self, body_idx: usize) -> f64 {
@@ -2685,6 +2731,68 @@ mod tests {
         if bonuses.len() >= 2 {
             assert!(bonuses.last().unwrap().2 > bonuses.first().unwrap().2);
         }
+    }
+
+    #[test]
+    fn test_available_recipes_at_station() {
+        let game = Game::new(42);
+        // New game starts docked — recipes depend on settlement type
+        let recipes = game.available_recipes();
+        // Just ensure it doesn't crash and returns a valid slice
+        let _ = recipes;
+    }
+
+    #[test]
+    fn test_available_recipes_not_docked() {
+        let mut game = Game::new(42);
+        game.docked_at = None;
+        assert!(game.available_recipes().is_empty());
+    }
+
+    #[test]
+    fn test_process_resource_success() {
+        let mut game = Game::new(42);
+        // Find a body with processing recipes
+        let refinery_body = game
+            .system
+            .bodies
+            .iter()
+            .enumerate()
+            .find(|(_, b)| b.settlement.is_some_and(|s| !s.processing_recipes().is_empty()))
+            .map(|(i, _)| i);
+        if let Some(body_idx) = refinery_body {
+            game.docked_at = Some(body_idx);
+            let recipes = game.available_recipes();
+            if !recipes.is_empty() {
+                let recipe = recipes[0];
+                // Give the player input resources and credits
+                game.ship.add_cargo(recipe.input, 100.0);
+                game.ship.credits = 10_000.0;
+                let input_before = game.ship.cargo_amount(recipe.input);
+                let result = game.process_resource(0);
+                assert!(result);
+                assert!(game.ship.cargo_amount(recipe.input) < input_before);
+                assert!(game.ship.cargo_amount(recipe.output) > 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn test_process_resource_insufficient() {
+        let mut game = Game::new(42);
+        // No cargo — processing should fail
+        game.ship.cargo.clear();
+        game.ship.credits = 10_000.0;
+        let result = game.process_resource(0);
+        assert!(!result);
+    }
+
+    #[test]
+    fn test_process_resource_invalid_index() {
+        let game = Game::new(42);
+        let mut game = game;
+        let result = game.process_resource(999);
+        assert!(!result);
     }
 
     #[test]
