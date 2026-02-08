@@ -4,6 +4,7 @@ use crate::economy::{best_sell_elsewhere, ALL_RESOURCES};
 use crate::game::{Game, GameState, UiPanel};
 use crate::input_state::InputState;
 use crate::orbit::AU;
+use crate::scenario::{get_scenarios, victory_description, CampaignState, Scenario, TIERS};
 use crate::ship::{UpgradeType, ALL_UPGRADES};
 use crate::tutorial::{intro_page_text, TutorialPhase, TutorialState, INTRO_PAGES};
 use crate::world::BodyType;
@@ -35,6 +36,8 @@ pub enum MenuChoice {
     Continue,
     /// Start tutorial.
     Tutorial,
+    /// Open scenario browser.
+    Scenarios,
     /// Quit the game.
     Quit,
     /// No selection this frame.
@@ -84,6 +87,11 @@ pub fn draw_main_menu(has_save: bool, input: &InputState) -> MenuChoice {
     }
     btn_y += MENU_BTN_H + 12.0;
 
+    if menu_button(btn_x, btn_y, MENU_BTN_W, MENU_BTN_H, "SCENARIOS", true, input) {
+        choice = MenuChoice::Scenarios;
+    }
+    btn_y += MENU_BTN_H + 12.0;
+
     if menu_button(btn_x, btn_y, MENU_BTN_W, MENU_BTN_H, "QUIT", true, input) {
         choice = MenuChoice::Quit;
     }
@@ -119,6 +127,137 @@ pub fn menu_button(
     draw_text(label, x + (w - text_w) / 2.0, y + h / 2.0 + 8.0, 24.0, text_color);
 
     hovered && input.is_mouse_button_pressed(MouseButton::Left)
+}
+
+/// Result from the scenario browser screen.
+pub enum ScenarioBrowserResult {
+    /// Player selected a scenario to play.
+    Selected(Scenario),
+    /// Go back to main menu.
+    Back,
+    /// No action this frame.
+    None,
+}
+
+/// Draw the scenario browser screen with tier-based scenario list.
+pub fn draw_scenario_browser(
+    campaign: &CampaignState,
+    scroll_offset: &mut f32,
+    input: &InputState,
+) -> ScenarioBrowserResult {
+    let sw = screen_width();
+    let sh = screen_height();
+
+    clear_background(BG);
+
+    // Title
+    draw_text("SCENARIOS", sw / 2.0 - 80.0, 50.0, 40.0, BRIGHT);
+    draw_text(
+        &format!("{} completed", campaign.total_completed()),
+        sw / 2.0 - 60.0,
+        75.0,
+        18.0,
+        DIM_TEXT,
+    );
+
+    // Back button
+    if menu_button(20.0, 20.0, 100.0, 36.0, "BACK", true, input) {
+        return ScenarioBrowserResult::Back;
+    }
+
+    // Scroll handling
+    let wheel_y = input.mouse_wheel_y();
+    *scroll_offset = wheel_y.mul_add(-40.0, *scroll_offset).max(0.0_f32);
+
+    let scenarios = get_scenarios();
+    let max_tier = campaign.highest_unlocked_tier();
+
+    let content_x = 40.0;
+    let content_w = sw - 80.0;
+    let mut y = 110.0 - *scroll_offset;
+
+    for (tier_idx, &(start, end, tier_name)) in TIERS.iter().enumerate() {
+        let locked = tier_idx > max_tier;
+        let completion = campaign.tier_completion(tier_idx);
+
+        // Tier header
+        if y > -40.0 && y < sh {
+            let tier_color = if locked { DIM_TEXT } else { BRIGHT };
+            draw_text(
+                &format!("Tier {}: {} ({:.0}%)", tier_idx + 1, tier_name, completion * 100.0),
+                content_x,
+                y,
+                24.0,
+                tier_color,
+            );
+            if locked {
+                draw_text(
+                    "  [Complete 60% of previous tier to unlock]",
+                    content_x + 350.0,
+                    y,
+                    16.0,
+                    DIM_TEXT,
+                );
+            }
+        }
+        y += 32.0;
+
+        if locked {
+            y += 20.0;
+            continue;
+        }
+
+        // Scenarios in this tier
+        for scen in scenarios.iter().filter(|s| s.id >= start && s.id <= end) {
+            if y > -60.0 && y < sh {
+                let completed = campaign.is_completed(scen.id);
+                let status_color = if completed { TEXT } else { BRIGHT };
+                let status = if completed { "[DONE] " } else { "" };
+
+                // Scenario card
+                let card_h = 52.0;
+                draw_rectangle(content_x, y - 16.0, content_w, card_h, PANEL_BG);
+                draw_rectangle_lines(content_x, y - 16.0, content_w, card_h, 1.0, BORDER);
+
+                draw_text(
+                    &format!("#{}: {}{}", scen.id, status, scen.title),
+                    content_x + 10.0,
+                    y + 4.0,
+                    20.0,
+                    status_color,
+                );
+                draw_text(
+                    &format!(
+                        "{} | {} | Goal: {}",
+                        scen.play_time.label(),
+                        scen.starting.ship_class.name(),
+                        victory_description(&scen.victory)
+                    ),
+                    content_x + 10.0,
+                    y + 24.0,
+                    16.0,
+                    DIM_TEXT,
+                );
+
+                // Play button
+                if !completed {
+                    let btn_x = content_x + content_w - 90.0;
+                    let btn_y = y - 10.0;
+                    if menu_button(btn_x, btn_y, 80.0, 32.0, "PLAY", true, input) {
+                        return ScenarioBrowserResult::Selected(scen.clone());
+                    }
+                }
+            }
+            y += 58.0;
+        }
+        y += 10.0;
+    }
+
+    // Clamp scroll
+    let max_scroll = (y + *scroll_offset - sh + 50.0).max(0.0);
+    *scroll_offset = scroll_offset.min(max_scroll);
+
+    ScenarioBrowserResult::None
 }
 
 /// Process one tutorial frame.  Returns `true` if the tutorial should exit.
@@ -476,7 +615,10 @@ fn handle_input(game: &mut Game, input: &InputState) {
             Some(UiPanel::Market) => Some(UiPanel::Events),
             Some(UiPanel::Events) => Some(UiPanel::Upgrades),
             Some(UiPanel::Upgrades) => Some(UiPanel::Missions),
-            Some(UiPanel::Missions) => Some(UiPanel::Stats),
+            Some(UiPanel::Missions) => Some(UiPanel::Contracts),
+            Some(UiPanel::Contracts) => Some(UiPanel::Crew),
+            Some(UiPanel::Crew) => Some(UiPanel::Reputation),
+            Some(UiPanel::Reputation) => Some(UiPanel::Stats),
             Some(UiPanel::Stats) | None => Some(UiPanel::Market),
         };
     }
@@ -923,43 +1065,41 @@ fn draw_docked_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
     }
     y = header_h + 10.0;
 
-    // Tab buttons
-    let tabs = ["Market", "Events", "Upgrades", "Missions", "Stats"];
-    let tab_w = PANEL_W / tabs.len() as f32;
-    for (i, &tab) in tabs.iter().enumerate() {
-        let tx = tab_w.mul_add(i as f32, px);
-        let active = matches!(
-            (&game.ui_panel, i),
-            (Some(UiPanel::Market), 0)
-                | (Some(UiPanel::Events), 1)
-                | (Some(UiPanel::Upgrades), 2)
-                | (Some(UiPanel::Missions), 3)
-                | (Some(UiPanel::Stats), 4)
-        );
-        let bg = if active {
-            Color::new(0.0, 0.15, 0.08, 0.9)
-        } else {
-            Color::new(0.0, 0.05, 0.03, 0.9)
-        };
-        draw_rectangle(tx, y, tab_w, 28.0, bg);
-        draw_rectangle_lines(tx, y, tab_w, 28.0, 1.0, BORDER);
-        let tc = if active { BRIGHT } else { DIM_TEXT };
-        draw_text(tab, tx + 4.0, y + 20.0, 18.0, tc);
-        if input.is_mouse_button_pressed(MouseButton::Left) {
-            let (mx, my) = input.mouse_position();
-            if mx >= tx && mx <= tx + tab_w && my >= y && my <= y + 28.0 {
-                game.compare_mode = false;
-                game.ui_panel = Some(match i {
-                    0 => UiPanel::Market,
-                    1 => UiPanel::Events,
-                    2 => UiPanel::Upgrades,
-                    3 => UiPanel::Missions,
-                    _ => UiPanel::Stats,
-                });
+    // Tab buttons — two rows
+    let tabs_row1 = ["Market", "Events", "Upgrades", "Missions"];
+    let tabs_row2 = ["Contracts", "Crew", "Rep", "Stats"];
+
+    let panel_map_row1 = [UiPanel::Market, UiPanel::Events, UiPanel::Upgrades, UiPanel::Missions];
+    let panel_map_row2 = [UiPanel::Contracts, UiPanel::Crew, UiPanel::Reputation, UiPanel::Stats];
+
+    for (row_tabs, row_panels, row_y) in
+        [(&tabs_row1[..], &panel_map_row1[..], y), (&tabs_row2[..], &panel_map_row2[..], y + 30.0)]
+    {
+        let tw = PANEL_W / row_tabs.len() as f32;
+        for (i, &tab) in row_tabs.iter().enumerate() {
+            let tx = tw.mul_add(i as f32, px);
+            let active = game.ui_panel.as_ref().is_some_and(|p| {
+                std::mem::discriminant(p) == std::mem::discriminant(&row_panels[i])
+            });
+            let bg = if active {
+                Color::new(0.0, 0.15, 0.08, 0.9)
+            } else {
+                Color::new(0.0, 0.05, 0.03, 0.9)
+            };
+            draw_rectangle(tx, row_y, tw, 28.0, bg);
+            draw_rectangle_lines(tx, row_y, tw, 28.0, 1.0, BORDER);
+            let tc = if active { BRIGHT } else { DIM_TEXT };
+            draw_text(tab, tx + 4.0, row_y + 20.0, 16.0, tc);
+            if input.is_mouse_button_pressed(MouseButton::Left) {
+                let (mx, my) = input.mouse_position();
+                if mx >= tx && mx <= tx + tw && my >= row_y && my <= row_y + 28.0 {
+                    game.compare_mode = false;
+                    game.ui_panel = Some(row_panels[i].clone());
+                }
             }
         }
     }
-    y += 33.0;
+    y += 65.0;
 
     match &game.ui_panel {
         Some(UiPanel::Market) => draw_market_panel(game, px, y, sh, input),
@@ -967,6 +1107,9 @@ fn draw_docked_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
         Some(UiPanel::Upgrades) => draw_upgrades_panel(game, px, y, sh, input),
         Some(UiPanel::Missions) => draw_missions_panel(game, px, y, sh, input),
         Some(UiPanel::Stats) => draw_stats_panel(game, px, y),
+        Some(UiPanel::Crew) => draw_crew_panel(game, px, y, sh, input),
+        Some(UiPanel::Contracts) => draw_contracts_panel(game, px, y, sh, input),
+        Some(UiPanel::Reputation) => draw_reputation_panel(game, px, y),
         None => {}
     }
 }
@@ -1392,6 +1535,237 @@ fn draw_stats_panel(game: &Game, px: f32, mut y: f32) {
             20.0,
             Color::new(1.0, 0.85, 0.0, 1.0),
         );
+    }
+}
+
+fn draw_crew_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &InputState) {
+    let panel_h = sh - y - 5.0;
+    draw_panel_bg(px, y, PANEL_W, panel_h, "CREW");
+    y += 25.0;
+
+    let max_crew = crate::crew::Crew::max_crew(game.ship.ship_class);
+    let current = game.crew.members.len() as u32;
+    draw_text(
+        &format!("Crew: {current}/{max_crew} | Wages/trip: {:.0} cr", game.crew.total_wages()),
+        px + 8.0,
+        y + LINE_H,
+        16.0,
+        TEXT,
+    );
+    y += LINE_H + 4.0;
+
+    // List current crew
+    let mut dismiss_idx = None;
+    for (i, member) in game.crew.members.iter().enumerate() {
+        let color = TEXT;
+        draw_text(
+            &format!(
+                "{} - {} L{} ({:.0} cr/trip)",
+                member.name,
+                member.role.name(),
+                member.skill,
+                member.wage
+            ),
+            px + 8.0,
+            y + LINE_H,
+            16.0,
+            color,
+        );
+        if simple_button(px + PANEL_W - 70.0, y + 4.0, 60.0, 22.0, "Fire", input) {
+            dismiss_idx = Some(i);
+        }
+        y += LINE_H + 2.0;
+    }
+    if let Some(idx) = dismiss_idx {
+        game.dismiss_crew(idx);
+    }
+
+    // Crew bonuses
+    y += 8.0;
+    draw_text("BONUSES:", px + 8.0, y + LINE_H, 16.0, BRIGHT);
+    y += LINE_H;
+    let fuel = (1.0 - game.crew.fuel_multiplier()) * 100.0;
+    let mass = (1.0 - game.crew.mass_multiplier()) * 100.0;
+    let trade = (1.0 - game.crew.trade_multiplier()) * 100.0;
+    let aging = (1.0 - game.crew.aging_factor()) * 100.0;
+    if fuel > 0.01 {
+        draw_text(&format!("Fuel: -{fuel:.0}%"), px + 8.0, y + LINE_H, 16.0, TEXT);
+        y += LINE_H;
+    }
+    if mass > 0.01 {
+        draw_text(&format!("Mass: -{mass:.0}%"), px + 8.0, y + LINE_H, 16.0, TEXT);
+        y += LINE_H;
+    }
+    if trade > 0.01 {
+        draw_text(&format!("Trade: +{trade:.0}%"), px + 8.0, y + LINE_H, 16.0, TEXT);
+        y += LINE_H;
+    }
+    if aging > 0.01 {
+        draw_text(&format!("Aging: -{aging:.0}%"), px + 8.0, y + LINE_H, 16.0, TEXT);
+    }
+}
+
+fn draw_contracts_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &InputState) {
+    let panel_h = sh - y - 5.0;
+    draw_panel_bg(px, y, PANEL_W, panel_h, "CONTRACTS");
+    y += 25.0;
+
+    if game.contract_board.contracts.is_empty() {
+        draw_text("No contracts available", px + 8.0, y + LINE_H, 16.0, DIM_TEXT);
+        return;
+    }
+
+    let mut accept_idx = None;
+    for (i, contract) in game.contract_board.contracts.iter().enumerate() {
+        let reward = contract.contract_type.reward();
+        let dest = contract.contract_type.destination();
+        let dest_name = &game.system.bodies[dest].name;
+
+        draw_text(
+            &format!(
+                "[{}] {}",
+                contract.contract_type.label(),
+                contract.contract_type.resource().name()
+            ),
+            px + 8.0,
+            y + LINE_H,
+            16.0,
+            BRIGHT,
+        );
+        y += LINE_H;
+        draw_text(
+            &format!(
+                "  {:.0} kg to {} | +{reward:.0} cr",
+                contract.contract_type.amount_kg(),
+                dest_name
+            ),
+            px + 8.0,
+            y + LINE_H,
+            15.0,
+            TEXT,
+        );
+        if let Some(deadline) = contract.contract_type.deadline() {
+            let days_left = (deadline - game.time) / 86_400.0;
+            let color = if days_left < 10.0 { WARNING } else { DIM_TEXT };
+            draw_text(
+                &format!("  Deadline: {days_left:.0} days"),
+                px + 8.0,
+                y + LINE_H + 14.0,
+                14.0,
+                color,
+            );
+        }
+        if contract.min_reputation > 0.0 {
+            draw_text(
+                &format!("  Rep required: {:.0}", contract.min_reputation),
+                px + 200.0,
+                y + LINE_H + 14.0,
+                14.0,
+                DIM_TEXT,
+            );
+        }
+        if simple_button(px + PANEL_W - 80.0, y, 70.0, 22.0, "Accept", input) {
+            accept_idx = Some(i);
+        }
+        y += LINE_H + 8.0;
+    }
+    if let Some(idx) = accept_idx {
+        game.accept_contract(idx);
+    }
+}
+
+fn draw_reputation_panel(game: &Game, px: f32, mut y: f32) {
+    let sh = screen_height();
+    let panel_h = sh - y - 5.0;
+    draw_panel_bg(px, y, PANEL_W, panel_h, "FACTION REPUTATION");
+    y += 25.0;
+
+    for &faction in crate::faction::ALL_FACTIONS {
+        let rep = game.reputation.get(faction);
+        let tier = crate::faction::FactionReputation::tier(rep);
+        let price_mult = game.reputation.price_multiplier(faction);
+        let price_pct = (1.0 - price_mult) * 100.0;
+
+        let color = if rep >= 10.0 {
+            TEXT
+        } else if rep > -10.0 {
+            DIM_TEXT
+        } else {
+            WARNING
+        };
+
+        draw_text(
+            &format!("{}: {rep:+.0} ({tier})", faction.name()),
+            px + 8.0,
+            y + LINE_H,
+            17.0,
+            color,
+        );
+        y += LINE_H;
+
+        let price_text = if price_pct > 0.01 {
+            format!("  Prices: {price_pct:+.1}% discount")
+        } else if price_pct < -0.01 {
+            format!("  Prices: {:.1}% surcharge", -price_pct)
+        } else {
+            "  Prices: normal".to_string()
+        };
+        draw_text(&price_text, px + 8.0, y + LINE_H, 14.0, DIM_TEXT);
+        y += LINE_H + 4.0;
+    }
+
+    // Anomaly section
+    y += LINE_H;
+    draw_text("ANOMALIES", px + 8.0, y + LINE_H, 18.0, BRIGHT);
+    y += LINE_H + 4.0;
+    let total = game.anomalies.anomalies.len();
+    let explored = game.anomalies.total_explored;
+    let unexplored = game.anomalies.unexplored_count();
+    draw_text(
+        &format!("Discovered: {total} | Explored: {explored} | Pending: {unexplored}"),
+        px + 8.0,
+        y + LINE_H,
+        15.0,
+        TEXT,
+    );
+    y += LINE_H;
+    for anomaly in &game.anomalies.anomalies {
+        if anomaly.explored {
+            continue;
+        }
+        let body_name = &game.system.bodies[anomaly.body_idx].name;
+        draw_text(
+            &format!("  {} near {}", anomaly.anomaly_type.name(), body_name),
+            px + 8.0,
+            y + LINE_H,
+            15.0,
+            WARNING,
+        );
+        y += LINE_H;
+    }
+
+    // Insurance section
+    y += LINE_H;
+    draw_text("INSURANCE", px + 8.0, y + LINE_H, 18.0, BRIGHT);
+    y += LINE_H + 4.0;
+    if game.insurance.policies.is_empty() {
+        draw_text("No active policies", px + 8.0, y + LINE_H, 15.0, DIM_TEXT);
+    } else {
+        for policy in &game.insurance.policies {
+            let days_left = (policy.expires_at - game.time) / 86_400.0;
+            draw_text(
+                &format!(
+                    "{}: {days_left:.0}d left ({:.0} cr)",
+                    policy.insurance_type.name(),
+                    policy.premium
+                ),
+                px + 8.0,
+                y + LINE_H,
+                15.0,
+                TEXT,
+            );
+            y += LINE_H;
+        }
     }
 }
 

@@ -3,11 +3,16 @@ use std::collections::{HashMap, HashSet};
 use glam::DVec2;
 use log::debug;
 
+use crate::anomaly::AnomalyTracker;
+use crate::contract::ContractBoard;
+use crate::crew::Crew;
 use crate::economy::Resource;
 use crate::events::{
     check_mission_complete, generate_events, generate_events_scaled, generate_tutorial_events,
     Event, EventType, Mission,
 };
+use crate::faction::{Faction, FactionReputation};
+use crate::insurance::InsurancePortfolio;
 use crate::news::{self, NewsItem};
 use crate::orbit::AU;
 use crate::rng::Rng;
@@ -79,12 +84,16 @@ impl Camera {
 }
 
 #[allow(missing_docs)]
+#[derive(Clone)]
 pub enum UiPanel {
     Market,
     Events,
     Upgrades,
     Missions,
     Stats,
+    Crew,
+    Contracts,
+    Reputation,
 }
 
 #[allow(missing_docs)]
@@ -256,6 +265,16 @@ pub struct Game {
     pub scenario_progress: Option<ScenarioProgress>,
     /// Whether the player has won the current scenario.
     pub scenario_won: bool,
+    /// Faction reputation tracker.
+    pub reputation: FactionReputation,
+    /// Ship crew.
+    pub crew: Crew,
+    /// Contract board at the current station.
+    pub contract_board: ContractBoard,
+    /// Insurance portfolio.
+    pub insurance: InsurancePortfolio,
+    /// Anomaly tracker.
+    pub anomalies: AnomalyTracker,
 }
 
 #[allow(missing_docs)]
@@ -305,6 +324,11 @@ impl Game {
             pending_transit_event: None,
             scenario_progress: None,
             scenario_won: false,
+            reputation: FactionReputation::new(),
+            crew: Crew::new(),
+            contract_board: ContractBoard::new(),
+            insurance: InsurancePortfolio::new(),
+            anomalies: AnomalyTracker::new(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -365,6 +389,11 @@ impl Game {
             pending_transit_event: None,
             scenario_progress: None,
             scenario_won: false,
+            reputation: FactionReputation::new(),
+            crew: Crew::new(),
+            contract_board: ContractBoard::new(),
+            insurance: InsurancePortfolio::new(),
+            anomalies: AnomalyTracker::new(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -435,6 +464,11 @@ impl Game {
             pending_transit_event: None,
             scenario_progress: None,
             scenario_won: false,
+            reputation: FactionReputation::new(),
+            crew: Crew::new(),
+            contract_board: ContractBoard::new(),
+            insurance: InsurancePortfolio::new(),
+            anomalies: AnomalyTracker::new(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -517,6 +551,11 @@ impl Game {
             pending_transit_event: None,
             scenario_progress: None,
             scenario_won: false,
+            reputation: FactionReputation::new(),
+            crew: Crew::new(),
+            contract_board: ContractBoard::new(),
+            insurance: InsurancePortfolio::new(),
+            anomalies: AnomalyTracker::new(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -681,6 +720,7 @@ impl Game {
                 debug!("Arrived at body {to}");
                 // Arrived
                 let dest = to;
+                let transit_days = transfer.travel_time / 86_400.0;
                 self.docked_at = Some(dest);
                 self.state = GameState::Docked;
                 self.paused = true;
@@ -731,6 +771,44 @@ impl Game {
                     self.news_feed.extend(new_news);
                     self.trim_news();
                 }
+
+                // Deduct crew wages on arrival
+                let wages = self.crew.total_wages();
+                if wages > 0.0 {
+                    self.ship.credits -= wages;
+                    self.notify(
+                        format!("Crew wages: -{wages:.0} cr"),
+                        NotificationLevel::Info,
+                        3.0,
+                    );
+                }
+
+                // Refresh contract board if needed
+                if self.contract_board.needs_refresh(self.time) {
+                    self.contract_board.refresh(&self.system, dest, self.time, &mut self.rng);
+                }
+                self.contract_board.remove_expired(self.time);
+
+                // Remove expired insurance
+                self.insurance.remove_expired(self.time);
+
+                // Try to discover anomalies (requires Radar module)
+                let radar_level = self.ship.module_level(crate::ship::ModuleType::Radar);
+                if self.anomalies.try_discover(dest, radar_level, &mut self.rng) {
+                    let anomaly_name = self
+                        .anomalies
+                        .anomalies
+                        .last()
+                        .map_or("Anomaly", |a| a.anomaly_type.name());
+                    self.notify(
+                        format!("Anomaly detected: {anomaly_name}!"),
+                        NotificationLevel::Warning,
+                        5.0,
+                    );
+                }
+
+                // Reputation decay (proportional to transit time)
+                self.reputation.decay(transit_days);
 
                 // Check mission completions
                 self.check_missions(dest);
@@ -786,6 +864,14 @@ impl Game {
                     NotificationLevel::Success,
                     5.0,
                 );
+            }
+        }
+        // Reputation gain for mission completion at this station
+        if !completed.is_empty() {
+            if let Some(settlement) = self.system.bodies[current_body].settlement {
+                let faction = Faction::from_settlement(settlement);
+                let gain = FactionReputation::mission_rep_gain() * completed.len() as f64;
+                self.reputation.modify(faction, gain);
             }
         }
         for &(i, _) in completed.iter().rev() {
@@ -1055,6 +1141,11 @@ impl Game {
                     self.stats.credits_earned += total_value;
                     if let Some(market) = &mut self.system.bodies[body_idx].market {
                         market.player_sold(resource, amount);
+                    }
+                    // Reputation gain for trading
+                    if let Some(settlement) = self.system.bodies[body_idx].settlement {
+                        let faction = Faction::from_settlement(settlement);
+                        self.reputation.modify(faction, FactionReputation::trade_rep_gain());
                     }
                 }
             }
@@ -1451,10 +1542,115 @@ impl Game {
         true
     }
 
+    /// Explore an anomaly by index.
+    pub fn explore_anomaly(&mut self, idx: usize) -> bool {
+        let reward = self.anomalies.explore(idx, &mut self.rng);
+        let Some(reward) = reward else { return false };
+        self.ship.credits += reward.credits;
+        self.stats.credits_earned += reward.credits;
+        let added = self.ship.add_cargo(reward.resource, reward.amount_kg);
+        if added {
+            self.notify(
+                format!(
+                    "Anomaly explored! +{:.0} cr, +{:.0} kg {}",
+                    reward.credits,
+                    reward.amount_kg,
+                    reward.resource.name()
+                ),
+                NotificationLevel::Success,
+                5.0,
+            );
+        } else {
+            self.notify(
+                format!("Anomaly explored! +{:.0} cr (cargo full)", reward.credits),
+                NotificationLevel::Success,
+                5.0,
+            );
+        }
+        true
+    }
+
+    /// Accept a contract from the board.
+    pub fn accept_contract(&mut self, idx: usize) -> bool {
+        if idx >= self.contract_board.contracts.len() {
+            return false;
+        }
+        let contract = self.contract_board.contracts.remove(idx);
+        let ct = &contract.contract_type;
+        let mission = crate::events::Mission {
+            description: contract.description.clone(),
+            event_type: EventType::Delivery {
+                destination: ct.destination(),
+                resource: ct.resource(),
+                amount_kg: ct.amount_kg(),
+                reward: ct.reward(),
+            },
+            accepted_time: self.time,
+        };
+        self.active_missions.push(mission);
+        self.notify(
+            format!("Contract accepted: {}", contract.description),
+            NotificationLevel::Info,
+            4.0,
+        );
+        true
+    }
+
+    /// Buy an insurance policy.
+    pub fn buy_insurance(&mut self, insurance_type: crate::insurance::InsuranceType) -> bool {
+        let asset_value = match insurance_type {
+            crate::insurance::InsuranceType::Cargo => self.ship.cargo_value(),
+            crate::insurance::InsuranceType::Hull => self.ship.ship_value(),
+        };
+        let policy = crate::insurance::InsurancePolicy::new(insurance_type, asset_value, self.time);
+        if self.ship.credits < policy.premium {
+            self.notify("Not enough credits for premium", NotificationLevel::Error, 3.0);
+            return false;
+        }
+        self.ship.credits -= policy.premium;
+        let name = insurance_type.name();
+        self.notify(
+            format!("{name} purchased for {:.0} cr", policy.premium),
+            NotificationLevel::Success,
+            4.0,
+        );
+        self.insurance.add(policy);
+        true
+    }
+
+    /// Hire a crew member from the available list.
+    pub fn hire_crew(&mut self, member: crate::crew::CrewMember) -> bool {
+        let cost = member.hire_cost();
+        if self.ship.credits < cost {
+            self.notify("Not enough credits to hire", NotificationLevel::Error, 3.0);
+            return false;
+        }
+        let name = member.name.clone();
+        if self.crew.hire(member, self.ship.ship_class) {
+            self.ship.credits -= cost;
+            self.notify(format!("Hired {name}"), NotificationLevel::Success, 3.0);
+            true
+        } else {
+            self.notify("Crew at capacity", NotificationLevel::Error, 3.0);
+            false
+        }
+    }
+
+    /// Dismiss a crew member at index.
+    pub fn dismiss_crew(&mut self, idx: usize) -> bool {
+        if let Some(member) = self.crew.dismiss(idx) {
+            self.notify(format!("Dismissed {}", member.name), NotificationLevel::Info, 3.0);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Calculate discovery bonus for visiting a new body.
     /// Bonus scales with distance from the star (further = more rewarding).
     fn discovery_bonus(&self, body_idx: usize) -> f64 {
-        let distance_au = self.system.approx_star_distance(body_idx);
+        let distance_m = self.system.approx_star_distance(body_idx);
+        let distance_au = distance_m / AU;
         50.0_f64.mul_add(distance_au, 200.0)
     }
 
@@ -3540,5 +3736,250 @@ mod tests {
         assert_eq!(game.ship.engine_level, 3);
         assert!(!game.ship.modules.is_empty());
         assert!(game.ship.cargo_amount(Resource::Water) > 0.0);
+    }
+
+    // ---- buy_insurance tests ----
+
+    #[test]
+    fn test_buy_insurance_cargo_success() {
+        let mut game = Game::new_tutorial();
+        // Give the ship some cargo so the premium is non-zero
+        game.ship.add_cargo(Resource::Metals, 100.0);
+        let cargo_val = game.ship.cargo_value();
+        assert!(cargo_val > 0.0);
+        let premium = crate::insurance::InsurancePolicy::calculate_premium(
+            crate::insurance::InsuranceType::Cargo,
+            cargo_val,
+        );
+        game.ship.credits = premium + 1000.0;
+        let credits_before = game.ship.credits;
+        assert!(game.buy_insurance(crate::insurance::InsuranceType::Cargo));
+        assert!((game.ship.credits - (credits_before - premium)).abs() < 0.01);
+        assert_eq!(game.insurance.policies.len(), 1);
+    }
+
+    #[test]
+    fn test_buy_insurance_hull_success() {
+        let mut game = Game::new_tutorial();
+        let hull_val = game.ship.ship_value();
+        let premium = crate::insurance::InsurancePolicy::calculate_premium(
+            crate::insurance::InsuranceType::Hull,
+            hull_val,
+        );
+        game.ship.credits = premium + 1000.0;
+        let credits_before = game.ship.credits;
+        assert!(game.buy_insurance(crate::insurance::InsuranceType::Hull));
+        assert!((game.ship.credits - (credits_before - premium)).abs() < 0.01);
+        assert_eq!(game.insurance.policies.len(), 1);
+    }
+
+    #[test]
+    fn test_buy_insurance_not_enough_credits() {
+        let mut game = Game::new_tutorial();
+        // Ensure ship has some value so premium > 0
+        let hull_val = game.ship.ship_value();
+        let premium = crate::insurance::InsurancePolicy::calculate_premium(
+            crate::insurance::InsuranceType::Hull,
+            hull_val,
+        );
+        assert!(premium > 0.0);
+        game.ship.credits = premium - 1.0;
+        assert!(!game.buy_insurance(crate::insurance::InsuranceType::Hull));
+        assert!(game.insurance.policies.is_empty());
+        assert!(game.notifications.iter().any(|n| n.message.contains("Not enough credits")));
+    }
+
+    // ---- hire_crew tests ----
+
+    #[test]
+    fn test_hire_crew_success() {
+        let mut game = Game::new_tutorial();
+        let member = crate::crew::CrewMember {
+            name: "Test Pilot".to_string(),
+            role: crate::crew::CrewRole::Pilot,
+            skill: 2,
+            wage: 1000.0,
+        };
+        let cost = member.hire_cost();
+        game.ship.credits = cost + 1000.0;
+        let credits_before = game.ship.credits;
+        assert!(game.hire_crew(member));
+        assert_eq!(game.crew.members.len(), 1);
+        assert!((game.ship.credits - (credits_before - cost)).abs() < 0.01);
+        assert!(game.notifications.iter().any(|n| n.message.contains("Hired")));
+    }
+
+    #[test]
+    fn test_hire_crew_not_enough_credits() {
+        let mut game = Game::new_tutorial();
+        let member = crate::crew::CrewMember {
+            name: "Expensive Pilot".to_string(),
+            role: crate::crew::CrewRole::Pilot,
+            skill: 5,
+            wage: 2500.0,
+        };
+        let cost = member.hire_cost();
+        game.ship.credits = cost - 1.0;
+        assert!(!game.hire_crew(member));
+        assert!(game.crew.members.is_empty());
+        assert!(game.notifications.iter().any(|n| n.message.contains("Not enough credits")));
+    }
+
+    #[test]
+    fn test_hire_crew_at_capacity() {
+        let mut game = Game::new_tutorial();
+        // Shuttle has capacity 1
+        game.ship.ship_class = crate::ship::ShipClass::Shuttle;
+        let m1 = crate::crew::CrewMember {
+            name: "First".to_string(),
+            role: crate::crew::CrewRole::Engineer,
+            skill: 1,
+            wage: 400.0,
+        };
+        let m2 = crate::crew::CrewMember {
+            name: "Second".to_string(),
+            role: crate::crew::CrewRole::Trader,
+            skill: 1,
+            wage: 600.0,
+        };
+        game.ship.credits = 100_000.0;
+        assert!(game.hire_crew(m1));
+        assert!(!game.hire_crew(m2));
+        assert_eq!(game.crew.members.len(), 1);
+        assert!(game.notifications.iter().any(|n| n.message.contains("capacity")));
+    }
+
+    // ---- dismiss_crew tests ----
+
+    #[test]
+    fn test_dismiss_crew_success() {
+        let mut game = Game::new_tutorial();
+        game.crew.members.push(crate::crew::CrewMember {
+            name: "Dismissable".to_string(),
+            role: crate::crew::CrewRole::Medic,
+            skill: 3,
+            wage: 1350.0,
+        });
+        assert_eq!(game.crew.members.len(), 1);
+        assert!(game.dismiss_crew(0));
+        assert!(game.crew.members.is_empty());
+        assert!(game.notifications.iter().any(|n| n.message.contains("Dismissed")));
+    }
+
+    #[test]
+    fn test_dismiss_crew_invalid_index() {
+        let mut game = Game::new_tutorial();
+        assert!(!game.dismiss_crew(0));
+        assert!(!game.dismiss_crew(99));
+    }
+
+    // ---- accept_contract tests ----
+
+    #[test]
+    fn test_accept_contract_success() {
+        let mut game = Game::new_tutorial();
+        let contract = crate::contract::Contract {
+            contract_type: crate::contract::ContractType::Hauling {
+                destination: 2,
+                resource: Resource::Water,
+                amount_kg: 100.0,
+                reward: 500.0,
+            },
+            description: "Hauling: deliver 100 kg Water to Beta Colony".to_string(),
+            min_reputation: 0.0,
+            posted_at: 0.0,
+        };
+        game.contract_board.contracts.push(contract);
+        let missions_before = game.active_missions.len();
+        assert!(game.accept_contract(0));
+        assert_eq!(game.active_missions.len(), missions_before + 1);
+        assert!(game.contract_board.contracts.is_empty());
+        assert!(game.notifications.iter().any(|n| n.message.contains("Contract accepted")));
+    }
+
+    #[test]
+    fn test_accept_contract_invalid_index() {
+        let mut game = Game::new_tutorial();
+        assert!(!game.accept_contract(0));
+        assert!(!game.accept_contract(99));
+    }
+
+    // ---- explore_anomaly tests ----
+
+    #[test]
+    fn test_explore_anomaly_success() {
+        let mut game = Game::new_tutorial();
+        game.anomalies.anomalies.push(crate::anomaly::Anomaly {
+            anomaly_type: crate::anomaly::AnomalyType::DerelictShip,
+            body_idx: 1,
+            explored: false,
+        });
+        let credits_before = game.ship.credits;
+        assert!(game.explore_anomaly(0));
+        assert!(game.ship.credits > credits_before);
+        assert!(game.anomalies.anomalies[0].explored);
+        assert!(game.notifications.iter().any(|n| n.message.contains("Anomaly explored")));
+    }
+
+    #[test]
+    fn test_explore_anomaly_already_explored() {
+        let mut game = Game::new_tutorial();
+        game.anomalies.anomalies.push(crate::anomaly::Anomaly {
+            anomaly_type: crate::anomaly::AnomalyType::SignalSource,
+            body_idx: 2,
+            explored: true,
+        });
+        assert!(!game.explore_anomaly(0));
+    }
+
+    #[test]
+    fn test_explore_anomaly_invalid_index() {
+        let mut game = Game::new_tutorial();
+        assert!(!game.explore_anomaly(0));
+        assert!(!game.explore_anomaly(99));
+    }
+
+    #[test]
+    fn test_explore_anomaly_cargo_full() {
+        let mut game = Game::new_tutorial();
+        game.anomalies.anomalies.push(crate::anomaly::Anomaly {
+            anomaly_type: crate::anomaly::AnomalyType::AsteroidCave,
+            body_idx: 1,
+            explored: false,
+        });
+        // Fill cargo to capacity so add_cargo returns false
+        let capacity = game.ship.cargo_capacity;
+        game.ship.add_cargo(Resource::Water, capacity);
+        let credits_before = game.ship.credits;
+        assert!(game.explore_anomaly(0));
+        // Credits should still increase even if cargo is full
+        assert!(game.ship.credits > credits_before);
+        assert!(game.notifications.iter().any(|n| n.message.contains("cargo full")));
+    }
+
+    // ---- anomaly detection on arrival ----
+
+    #[test]
+    fn test_arrival_discovers_anomaly_with_radar() {
+        // Install radar and do many transfers until anomaly is discovered
+        let mut found = false;
+        for seed in 0u64..50 {
+            let mut game = Game::new_tutorial();
+            game.rng = crate::rng::Rng::new(seed);
+            let dest = setup_for_transfer(&mut game);
+            game.ship.install_module(crate::ship::ModuleType::Radar, 3);
+            game.select_destination(dest);
+            game.launch_transfer();
+            game.time_warp = 10_000_000.0;
+            if let GameState::InTransit { ref transfer, .. } = game.state {
+                let travel = transfer.travel_time;
+                game.update(travel / game.time_warp + 1.0);
+            }
+            if game.notifications.iter().any(|n| n.message.contains("Anomaly detected")) {
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "Expected at least one anomaly discovery across 50 seeds");
     }
 }

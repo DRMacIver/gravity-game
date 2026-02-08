@@ -801,6 +801,11 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         pending_transit_event: None,
         scenario_progress: None,
         scenario_won: false,
+        reputation: crate::faction::FactionReputation::new(),
+        crew: crate::crew::Crew::new(),
+        contract_board: crate::contract::ContractBoard::new(),
+        insurance: crate::insurance::InsurancePortfolio::new(),
+        anomalies: crate::anomaly::AnomalyTracker::new(),
     })
 }
 

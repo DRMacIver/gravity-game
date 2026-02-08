@@ -9,11 +9,16 @@
 #![allow(dead_code)]
 
 mod agent;
+mod anomaly;
+mod contract;
+mod crew;
 mod economy;
 mod events;
+mod faction;
 mod game;
 #[cfg(feature = "gui")]
 mod input_state;
+mod insurance;
 mod news;
 mod orbit;
 #[cfg(feature = "gui")]
@@ -41,13 +46,18 @@ pub async fn run() {
 
     use game::Game;
     use input_state::InputState;
-    use render::{draw_main_menu, run_game_frame, run_tutorial_frame, FrameResult, MenuChoice};
+    use render::{
+        draw_main_menu, draw_scenario_browser, run_game_frame, run_tutorial_frame, FrameResult,
+        MenuChoice, ScenarioBrowserResult,
+    };
+    use scenario::CampaignState;
     use tutorial::TutorialState;
 
     enum AppScreen {
         MainMenu,
         Playing(Game),
         Tutorial(Game, TutorialState),
+        ScenarioBrowser { campaign: CampaignState, scroll: f32 },
     }
 
     env_logger::init();
@@ -87,6 +97,12 @@ pub async fn run() {
                         let tut = TutorialState::new(game.camera.center);
                         screen = AppScreen::Tutorial(game, tut);
                     }
+                    MenuChoice::Scenarios => {
+                        screen = AppScreen::ScenarioBrowser {
+                            campaign: CampaignState::new(),
+                            scroll: 0.0,
+                        };
+                    }
                     MenuChoice::Quit => {
                         std::process::exit(0);
                     }
@@ -123,6 +139,21 @@ pub async fn run() {
                 }
                 next_frame().await;
             }
+            AppScreen::ScenarioBrowser { ref campaign, ref mut scroll } => {
+                let input = InputState::capture();
+                match draw_scenario_browser(campaign, scroll, &input) {
+                    ScenarioBrowserResult::Selected(scen) => {
+                        let seed = macroquad::miniquad::date::now() as u64;
+                        let game = Game::new_from_scenario(&scen, seed);
+                        screen = AppScreen::Playing(game);
+                    }
+                    ScenarioBrowserResult::Back => {
+                        screen = AppScreen::MainMenu;
+                    }
+                    ScenarioBrowserResult::None => {}
+                }
+                next_frame().await;
+            }
         }
     }
 }
@@ -138,14 +169,20 @@ pub mod playtest {
 #[doc(hidden)]
 #[allow(missing_docs)]
 pub mod test_harness {
+    pub use crate::anomaly::{Anomaly, AnomalyTracker, AnomalyType};
+    pub use crate::contract::{Contract, ContractBoard, ContractType};
+    pub use crate::crew::{Crew, CrewMember, CrewRole};
     pub use crate::economy::Resource;
     pub use crate::events::{Event, EventType, Mission};
+    pub use crate::faction::{Faction, FactionReputation};
     pub use crate::game::{
         Camera, DragState, Game, GameState, NotificationLevel, SuggestedTransfer, UiPanel,
     };
     pub use crate::input_state::InputState;
+    pub use crate::insurance::{InsurancePolicy, InsurancePortfolio, InsuranceType};
     pub use crate::render::{
-        draw_main_menu, menu_button, run_game_frame, run_tutorial_frame, FrameResult, MenuChoice,
+        draw_main_menu, draw_scenario_browser, menu_button, run_game_frame, run_tutorial_frame,
+        FrameResult, MenuChoice, ScenarioBrowserResult,
     };
     pub use crate::route::{Route, RouteHop};
     pub use crate::scenario::{

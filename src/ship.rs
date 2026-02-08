@@ -543,6 +543,16 @@ impl Ship {
         self.cargo.iter().find(|c| c.resource == resource).map_or(0.0, |c| c.amount_kg)
     }
 
+    /// Total value of all cargo based on base prices.
+    pub fn cargo_value(&self) -> f64 {
+        self.cargo.iter().map(|c| c.amount_kg * c.resource.base_price()).sum()
+    }
+
+    /// Estimated ship value (base dry mass * 10 + upgrade costs).
+    pub fn ship_value(&self) -> f64 {
+        self.ship_class.base_dry_mass() * 10.0
+    }
+
     /// Get the cost of the next upgrade for a given system.
     pub fn upgrade_cost(&self, upgrade: UpgradeType) -> Option<f64> {
         let level = match upgrade {
@@ -1118,6 +1128,49 @@ mod tests {
                 let desc = mt.description(level);
                 assert!(!desc.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn test_cargo_value_empty() {
+        let ship = Ship::new_starter();
+        assert!((ship.cargo_value() - 0.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_cargo_value_single_resource() {
+        let mut ship = Ship::new_starter();
+        ship.add_cargo(Resource::Water, 100.0);
+        // Water base_price = 5.0, so 100.0 * 5.0 = 500.0
+        let expected = 100.0_f64.mul_add(Resource::Water.base_price(), 0.0);
+        assert!((ship.cargo_value() - expected).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_cargo_value_multiple_resources() {
+        let mut ship = Ship::new_starter();
+        ship.add_cargo(Resource::Water, 50.0);
+        ship.add_cargo(Resource::Data, 10.0);
+        // Water: 50.0 * 5.0 = 250.0, Data: 10.0 * 120.0 = 1200.0
+        let expected =
+            50.0_f64.mul_add(Resource::Water.base_price(), 10.0 * Resource::Data.base_price());
+        assert!((ship.cargo_value() - expected).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_ship_value_shuttle() {
+        let ship = Ship::new_starter();
+        // Shuttle base_dry_mass = 5000.0, so ship_value = 50_000.0
+        let expected = ShipClass::Shuttle.base_dry_mass() * 10.0;
+        assert!((ship.ship_value() - expected).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_ship_value_all_classes() {
+        for &sc in ALL_SHIP_CLASSES {
+            let ship = Ship::new_class(sc);
+            let expected = sc.base_dry_mass() * 10.0;
+            assert!((ship.ship_value() - expected).abs() < f64::EPSILON);
         }
     }
 

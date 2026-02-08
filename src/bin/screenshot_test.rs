@@ -5,8 +5,10 @@
 //! and captures screenshots at key checkpoints for snapshot comparison.
 
 use gravity_game::test_harness::{
-    draw_main_menu, menu_button, run_game_frame, run_tutorial_frame, BodyType, Event, EventType,
-    FrameResult, Game, GameState, InputState, MenuChoice, Mission, Resource, Route, RouteHop,
+    draw_main_menu, draw_scenario_browser, menu_button, run_game_frame, run_tutorial_frame,
+    Anomaly, AnomalyType, BodyType, CampaignState, Contract, ContractType, CrewMember, CrewRole,
+    Event, EventType, Faction, FrameResult, Game, GameState, InputState, InsurancePolicy,
+    InsuranceType, MenuChoice, Mission, Resource, Route, RouteHop, ScenarioBrowserResult,
     TransferOption, TutorialState, TutorialStep, UiPanel,
 };
 use macroquad::prelude::*;
@@ -40,6 +42,11 @@ async fn main() {
     // PHASE C: Normal game — all panels, states, input paths
     // =========================================================
     phase_normal_game(&mut screenshots).await;
+
+    // =========================================================
+    // PHASE D: Scenario browser
+    // =========================================================
+    phase_scenario_browser(&mut screenshots).await;
 
     // =========================================================
     // Verify screenshots
@@ -121,8 +128,18 @@ async fn phase_main_menu(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)
     assert!(matches!(choice, MenuChoice::Continue));
     next_frame().await;
 
-    // Click on QUIT button (4th button)
-    let quit_y = 3.0f32.mul_add(44.0 + 12.0, btn_y);
+    // Click on SCENARIOS button (4th button)
+    let scen_y = 3.0f32.mul_add(44.0 + 12.0, btn_y);
+    let click_input = InputState::empty(0.016)
+        .with_mouse_pos(btn_x + 130.0, scen_y + 22.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let choice = draw_main_menu(true, &click_input);
+    assert!(matches!(choice, MenuChoice::Scenarios));
+    next_frame().await;
+
+    // Click on QUIT button (5th button)
+    let quit_y = 4.0f32.mul_add(44.0 + 12.0, btn_y);
     let click_input = InputState::empty(0.016)
         .with_mouse_pos(btn_x + 130.0, quit_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -507,10 +524,10 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     }
 
     // --- Layout coordinates for inhabited body panels ---
-    // header_h=110 for inhabited bodies, tabs at y=120, after tabs y=153
-    // draw_market_panel(y=153): +25 panel header → 178, +31 trade amount → 209
-    let tabs_end_y = 110.0 + 10.0 + 33.0; // 153.0
-    let market_panel_y = tabs_end_y + 25.0 + 26.0 + 5.0; // 209 (after panel header + trade amount)
+    // header_h=110 for inhabited bodies, tabs at y=120, 2 rows of tabs (+65) → y=185
+    // draw_market_panel(y=185): +25 panel header → 210, +31 trade amount → 241
+    let tabs_end_y = 110.0 + 10.0 + 65.0; // 185.0 (2 rows of tabs)
+    let market_panel_y = tabs_end_y + 25.0 + 26.0 + 5.0; // 241 (after panel header + trade amount)
     let refuel_btn_y = market_panel_y;
     // After refuel(+32) + cargo(+31) + column headers(+24) = first resource at +87
     let first_resource_y = refuel_btn_y + 32.0 + 26.0 + 5.0 + 24.0;
@@ -557,14 +574,23 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     run_game_frame(&mut game, &sell_all_click);
     next_frame().await;
 
-    // --- Tab clicks to switch panels (5 tabs now: Market, Events, Upgrades, Missions, Stats) ---
-    // Tabs at y = header_h + 10 = 110 + 10 = 120 (for inhabited bodies), height 28
-    let tab_w: f32 = 400.0 / 5.0;
-    let tab_y = 120.0;
-    for tab_idx in 0..5 {
+    // --- Tab clicks to switch panels (2 rows of 4 tabs each) ---
+    // Row 1 tabs at y = header_h + 10 = 120, Row 2 tabs at y = 120 + 30 = 150
+    let tab_w: f32 = 400.0 / 4.0;
+    // Row 1: Market, Events, Upgrades, Missions
+    for tab_idx in 0..4 {
         let tab_x = tab_w.mul_add(tab_idx as f32, px);
         let tab_click = InputState::empty(0.016)
-            .with_mouse_pos(tab_x + tab_w / 2.0, tab_y + 14.0)
+            .with_mouse_pos(tab_x + tab_w / 2.0, 120.0 + 14.0)
+            .with_mouse_btn_pressed(MouseButton::Left);
+        run_game_frame(&mut game, &tab_click);
+        next_frame().await;
+    }
+    // Row 2: Contracts, Crew, Rep, Stats
+    for tab_idx in 0..4 {
+        let tab_x = tab_w.mul_add(tab_idx as f32, px);
+        let tab_click = InputState::empty(0.016)
+            .with_mouse_pos(tab_x + tab_w / 2.0, 150.0 + 14.0)
             .with_mouse_btn_pressed(MouseButton::Left);
         run_game_frame(&mut game, &tab_click);
         next_frame().await;
@@ -699,6 +725,139 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     run_game_frame(&mut game, &input);
     next_frame().await;
     game.active_missions = saved_missions;
+
+    // --- Crew panel (populated with crew members for branch coverage) ---
+    game.crew.members.push(CrewMember {
+        name: "Kai Voss".to_string(),
+        role: CrewRole::Pilot,
+        skill: 3,
+        wage: 1500.0,
+    });
+    game.crew.members.push(CrewMember {
+        name: "Suri Chen".to_string(),
+        role: CrewRole::Engineer,
+        skill: 2,
+        wage: 800.0,
+    });
+    game.crew.members.push(CrewMember {
+        name: "Mira Patel".to_string(),
+        role: CrewRole::Trader,
+        skill: 4,
+        wage: 2400.0,
+    });
+    // Add a Medic to exercise the aging bonus display (render.rs:1603-1604)
+    game.crew.members.push(CrewMember {
+        name: "Doc Rivera".to_string(),
+        role: CrewRole::Medic,
+        skill: 2,
+        wage: 900.0,
+    });
+    game.ui_panel = Some(UiPanel::Crew);
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_crew");
+    next_frame().await;
+
+    // --- Click Fire button on first crew member (covers render.rs:1574-1575, 1579-1580) ---
+    // Crew panel y: header_h(110) + 10 + 65 = 185, +25 panel header = 210
+    // Crew count line: +LINE_H(26)+4 = 240. First Fire button: (px+330, 244, 60, 22)
+    let fire_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 360.0, 255.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.ui_panel = Some(UiPanel::Crew);
+    run_game_frame(&mut game, &fire_click);
+    next_frame().await;
+
+    // --- Contracts panel (populated with contracts for branch coverage) ---
+    game.contract_board.contracts = vec![
+        Contract {
+            contract_type: ContractType::Hauling {
+                destination: 2,
+                resource: Resource::Water,
+                amount_kg: 150.0,
+                reward: 3000.0,
+            },
+            description: "Hauling: deliver 150 kg Water to Beta Colony".to_string(),
+            min_reputation: 0.0,
+            posted_at: 0.0,
+        },
+        Contract {
+            contract_type: ContractType::Express {
+                destination: 3,
+                resource: Resource::Data,
+                amount_kg: 30.0,
+                reward: 5000.0,
+                deadline: 30.0f64.mul_add(86_400.0, game.time),
+            },
+            description: "Express: rush 30 kg Data to Gamma Hub".to_string(),
+            min_reputation: 10.0,
+            posted_at: 0.0,
+        },
+        Contract {
+            contract_type: ContractType::BulkSupply {
+                destination: 2,
+                resource: Resource::Metals,
+                amount_kg: 500.0,
+                reward: 8000.0,
+            },
+            description: "Bulk Supply: deliver 500 kg Metals to Beta Colony".to_string(),
+            min_reputation: 25.0,
+            posted_at: 0.0,
+        },
+    ];
+    game.ui_panel = Some(UiPanel::Contracts);
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_contracts");
+    next_frame().await;
+
+    // --- Click Accept button on first contract (covers render.rs:1667-1668, 1672-1673) ---
+    // Contracts panel y: 185, +25 header = 210. First type label: y += LINE_H → 236
+    // Accept button: simple_button(px + PANEL_W - 80, y, 70, 22) = (px+320, 236, 70, 22)
+    // Re-add contracts since they may have been consumed
+    game.contract_board.contracts = vec![Contract {
+        contract_type: ContractType::Hauling {
+            destination: 2,
+            resource: Resource::Water,
+            amount_kg: 150.0,
+            reward: 3000.0,
+        },
+        description: "Hauling: deliver 150 kg Water to Beta Colony".to_string(),
+        min_reputation: 0.0,
+        posted_at: 0.0,
+    }];
+    game.ui_panel = Some(UiPanel::Contracts);
+    let accept_contract_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 355.0, 247.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &accept_contract_click);
+    next_frame().await;
+
+    // --- Reputation panel (populated with faction rep, anomalies, insurance) ---
+    game.reputation.modify(Faction::MinersGuild, 45.0);
+    game.reputation.modify(Faction::IndustrialUnion, -25.0);
+    game.reputation.modify(Faction::TechConsortium, 80.0);
+    game.reputation.modify(Faction::MerchantAlliance, 5.0);
+    game.anomalies.anomalies = vec![
+        Anomaly { anomaly_type: AnomalyType::DerelictShip, body_idx: 2, explored: false },
+        Anomaly { anomaly_type: AnomalyType::TechCache, body_idx: 3, explored: true },
+        Anomaly { anomaly_type: AnomalyType::SignalSource, body_idx: 1, explored: false },
+    ];
+    game.anomalies.total_explored = 1;
+    game.insurance.policies = vec![
+        InsurancePolicy {
+            insurance_type: InsuranceType::Cargo,
+            premium: 500.0,
+            expires_at: 60.0f64.mul_add(86_400.0, game.time),
+        },
+        InsurancePolicy {
+            insurance_type: InsuranceType::Hull,
+            premium: 1500.0,
+            expires_at: 30.0f64.mul_add(86_400.0, game.time),
+        },
+    ];
+    game.ui_panel = Some(UiPanel::Reputation);
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_reputation");
+    next_frame().await;
 
     // --- ui_panel = None coverage ---
     game.ui_panel = None;
@@ -1104,9 +1263,9 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     assert!(!game.compare_mode);
     next_frame().await;
 
-    // --- Tab cycle through panels (resets compare_mode) ---
+    // --- Tab cycle through all 8 panels (resets compare_mode) ---
     game.compare_mode = true;
-    for _ in 0..5 {
+    for _ in 0..8 {
         let tab_input = InputState::empty(0.016).with_key_pressed(KeyCode::Tab);
         run_game_frame(&mut game, &tab_input);
         next_frame().await;
@@ -1331,6 +1490,71 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     game.ui_panel = Some(UiPanel::Stats);
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_stats_complete");
+    next_frame().await;
+}
+
+// === Phase D: Scenario browser ===
+
+async fn phase_scenario_browser(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>) {
+    let input = InputState::empty(0.016);
+
+    // --- Empty campaign (no completions) ---
+    let campaign = CampaignState::new();
+    let mut scroll = 0.0_f32;
+    let result = draw_scenario_browser(&campaign, &mut scroll, &input);
+    assert!(matches!(result, ScenarioBrowserResult::None));
+    capture_screenshot(screenshots, "scenario_browser_empty");
+    next_frame().await;
+
+    // --- Scroll empty campaign to make locked tier visible (covers render.rs:193-199) ---
+    // Tier 0 has 10 scenarios at 58px each starting at y=142, so tier 1 (locked) starts
+    // at ~y=732. Scroll down 200px to bring it into the viewport.
+    scroll = 200.0;
+    let result = draw_scenario_browser(&campaign, &mut scroll, &input);
+    assert!(matches!(result, ScenarioBrowserResult::None));
+    next_frame().await;
+
+    // --- Campaign with some completions (unlocks tier 2) ---
+    let mut campaign = CampaignState::new();
+    for id in 1..=7 {
+        campaign.complete_scenario(id);
+    }
+    scroll = 0.0;
+    let result = draw_scenario_browser(&campaign, &mut scroll, &input);
+    assert!(matches!(result, ScenarioBrowserResult::None));
+    capture_screenshot(screenshots, "scenario_browser_progress");
+    next_frame().await;
+
+    // --- Scroll down to see more scenarios ---
+    let scroll_input = InputState::empty(0.016).with_scroll_y(-3.0);
+    let result = draw_scenario_browser(&campaign, &mut scroll, &scroll_input);
+    assert!(matches!(result, ScenarioBrowserResult::None));
+    next_frame().await;
+
+    // --- Click BACK button (covers render.rs:164-165) ---
+    // menu_button(20.0, 20.0, 100.0, 36.0, "BACK", true, input)
+    let back_click = InputState::empty(0.016)
+        .with_mouse_pos(70.0, 38.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    scroll = 0.0;
+    let result = draw_scenario_browser(&campaign, &mut scroll, &back_click);
+    assert!(matches!(result, ScenarioBrowserResult::Back));
+    next_frame().await;
+
+    // --- Click PLAY button on an unlocked, uncompleted scenario (covers render.rs:246-247) ---
+    // Empty campaign: tier 1 unlocked, no scenarios completed.
+    // y starts at 110, tier header +32 → 142. First scenario card: PLAY btn at
+    // (content_x + content_w - 90, y - 10, 80, 32) where content_x=40, content_w=sw-80
+    let empty_campaign = CampaignState::new();
+    scroll = 0.0;
+    let sw = screen_width();
+    let play_btn_x = 40.0 + (sw - 80.0) - 90.0; // content_x + content_w - 90
+    let play_btn_y = 142.0 - 10.0; // y=142, btn_y = y - 10 = 132
+    let play_click = InputState::empty(0.016)
+        .with_mouse_pos(play_btn_x + 40.0, play_btn_y + 16.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    let result = draw_scenario_browser(&empty_campaign, &mut scroll, &play_click);
+    assert!(matches!(result, ScenarioBrowserResult::Selected(_)));
     next_frame().await;
 }
 

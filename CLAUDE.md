@@ -37,6 +37,17 @@ just format          # Format code
 just run             # Run the game (requires gui feature)
 ```
 
+## Feature Completeness
+
+**A feature is NOT done until it is playable in the game.** Backend logic alone is worthless — every feature MUST include:
+
+1. **UI in `render.rs`** — buttons, panels, modals, or overlays so the player can interact with it
+2. **Integration in `game.rs`** — wired into the game state machine so actions have effects
+3. **Accessible from menus** — reachable from the main menu or in-game panels without hidden keypresses
+4. **Save/load support in `save.rs`** — if the feature has persistent state
+
+Code that cannot be played is not relevant code. Do not mark features as complete until they are fully playable.
+
 ## Quality Standards
 
 - All code must have tests
