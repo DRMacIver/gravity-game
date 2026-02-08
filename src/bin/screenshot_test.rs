@@ -9,12 +9,21 @@ use gravity_game::test_harness::{
     Anomaly, AnomalyType, BlackMarket, BlackMarketEntry, BodyType, CampaignState, Contraband,
     Contract, ContractType, CrewMember, CrewRole, Event, EventType, Faction, FrameResult, Game,
     GameState, InputState, InsurancePolicy, InsuranceType, MenuChoice, Mission, Resource, Route,
-    RouteHop, ScenarioBrowserResult, TransferOption, TutorialState, TutorialStep, UiPanel,
+    RouteHop, ScenarioBrowserResult, SettlementType, TransferOption, TutorialState, TutorialStep,
+    UiPanel,
 };
 use macroquad::prelude::*;
 use std::path::Path;
 
 const SNAPSHOT_DIR: &str = "tests/snapshots";
+
+/// A captured screenshot with raw pixel data.
+struct Snapshot {
+    name: &'static str,
+    bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+}
 
 #[macroquad::main("Screenshot Test")]
 async fn main() {
@@ -26,7 +35,7 @@ async fn main() {
     // Cover InputState::capture() — runs under xvfb with real GL context
     let _captured = InputState::capture();
 
-    let mut screenshots: Vec<(&str, Vec<u8>, u32, u32)> = Vec::new();
+    let mut screenshots: Vec<Snapshot> = Vec::new();
 
     // =========================================================
     // PHASE A: Main Menu coverage
@@ -52,11 +61,16 @@ async fn main() {
     // Verify screenshots
     // =========================================================
     verify_screenshots(&screenshots, update_mode);
+
+    // =========================================================
+    // Generate HTML report
+    // =========================================================
+    generate_html_report(&screenshots);
 }
 
 // === Phase A: Main Menu ===
 
-async fn phase_main_menu(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>) {
+async fn phase_main_menu(screenshots: &mut Vec<Snapshot>) {
     // No-save path
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     let input = InputState::empty(0.016);
@@ -151,7 +165,7 @@ async fn phase_main_menu(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)
 
 // === Phase B: Tutorial flow ===
 
-async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>) {
+async fn phase_tutorial(screenshots: &mut Vec<Snapshot>) {
     let mut game = Game::new_tutorial();
     let mut tut = TutorialState::new(game.camera.center);
 
@@ -484,7 +498,7 @@ async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>
 // === Phase C: Normal game — comprehensive render coverage ===
 
 #[allow(clippy::too_many_lines)]
-async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>) {
+async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     let mut game = Game::new_tutorial();
     let input = InputState::empty(0.016);
     let sw = screen_width();
@@ -556,6 +570,45 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     }
     game.current_black_market = None;
     game.contraband = gravity_game::test_harness::ContrabandInventory::new();
+
+    // --- Market panel with processing (dock at Refinery station) ---
+    // Save current state and switch to a Refinery for processing UI
+    let saved_settlement = game.docked_at.and_then(|idx| game.system.bodies[idx].settlement);
+    let saved_market_for_proc =
+        game.docked_at.and_then(|idx| game.system.bodies[idx].market.clone());
+    if let Some(idx) = game.docked_at {
+        game.system.bodies[idx].settlement = Some(SettlementType::Refinery);
+        // Trim market to 3 entries so processing section fits on screen
+        if let Some(ref mut market) = game.system.bodies[idx].market {
+            market.entries.truncate(3);
+        }
+    }
+    // Give player input resources and credits for processing
+    game.ship.add_cargo(Resource::IronOre, 200.0);
+    game.ship.add_cargo(Resource::Carbon, 100.0);
+    game.ship.credits = 50_000.0;
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_processing");
+    next_frame().await;
+
+    // Click Process button on first recipe (IronOre > Metals at Refinery)
+    // y layout: header(25) + trade(31) + refuel(32) + cargo(31) + cols(24) + 3*LINE_H(78)
+    //   + processing gap(8) + "PROCESSING"(24) + cols(24) = 277
+    // First recipe row starts at y=185+277 = 462
+    let proc_entry_y = 462.0_f32;
+    let proc_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 355.0, proc_entry_y + 12.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &proc_click);
+    next_frame().await;
+
+    // Restore settlement and market
+    if let Some(idx) = game.docked_at {
+        game.system.bodies[idx].settlement = saved_settlement;
+        game.system.bodies[idx].market = saved_market_for_proc;
+    }
 
     // --- Price comparison mode (C key toggle) ---
     // Now shows all inhabited stations, not just visited ones
@@ -1659,7 +1712,7 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
 
 // === Phase D: Scenario browser ===
 
-async fn phase_scenario_browser(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>) {
+async fn phase_scenario_browser(screenshots: &mut Vec<Snapshot>) {
     let input = InputState::empty(0.016);
 
     // --- Empty campaign (no completions) ---
@@ -1722,22 +1775,19 @@ async fn phase_scenario_browser(screenshots: &mut Vec<(&'static str, Vec<u8>, u3
     next_frame().await;
 }
 
-fn capture_screenshot(
-    screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>,
-    name: &'static str,
-) {
+fn capture_screenshot(screenshots: &mut Vec<Snapshot>, name: &'static str) {
     let image = get_screen_data();
     let width = image.width() as u32;
     let height = image.height() as u32;
-    screenshots.push((name, image.bytes, width, height));
+    screenshots.push(Snapshot { name, bytes: image.bytes, width, height });
 }
 
-fn verify_screenshots(screenshots: &[(&str, Vec<u8>, u32, u32)], update_mode: bool) {
+fn verify_screenshots(screenshots: &[Snapshot], update_mode: bool) {
     let mut failures = Vec::new();
     let golden_dir = Path::new(SNAPSHOT_DIR).join("golden");
     let actual_dir = Path::new(SNAPSHOT_DIR).join("actual");
 
-    for (name, bytes, width, height) in screenshots {
+    for Snapshot { name, bytes, width, height } in screenshots {
         let actual_path = actual_dir.join(format!("{name}.raw"));
         std::fs::write(&actual_path, bytes).expect("write actual");
 
@@ -1799,4 +1849,306 @@ fn verify_screenshots(screenshots: &[(&str, Vec<u8>, u32, u32)], update_mode: bo
     }
 
     println!("\nAll {} screenshot checks passed!", screenshots.len());
+}
+
+/// Encode raw RGBA pixels as a PNG and return the bytes.
+fn encode_png(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let mut buf = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut buf, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("png header");
+        // macroquad returns rows top-to-bottom already
+        writer.write_image_data(rgba).expect("png data");
+    }
+    buf
+}
+
+/// Base64-encode bytes (no padding needed for data URIs, but we include it).
+fn base64_encode(data: &[u8]) -> String {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = if chunk.len() > 1 { chunk[1] } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] } else { 0 };
+        let n = u32::from(b0) << 16 | u32::from(b1) << 8 | u32::from(b2);
+        out.push(CHARS[(n >> 18 & 0x3F) as usize] as char);
+        out.push(CHARS[(n >> 12 & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(CHARS[(n >> 6 & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(CHARS[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Return a narrative description for each named screenshot.
+fn snapshot_description(name: &str) -> &'static str {
+    match name {
+        // Phase A: Main Menu
+        "menu_no_save" => {
+            "Main menu without a save file. Only New Game, Tutorial, and Quit are available."
+        }
+        "menu_has_save" => {
+            "Main menu with an existing save. Continue and Scenarios buttons appear."
+        }
+        "menu_buttons" => {
+            "Menu button states: disabled (grey), enabled, hovered (highlight), and clicked."
+        }
+
+        // Phase B: Tutorial
+        "intro_page_0" => "Tutorial intro page 1: Welcome to the solar system.",
+        "intro_page_1" => "Tutorial intro page 2: Explains orbital mechanics basics.",
+        "intro_page_2" => "Tutorial intro page 3: Trading and economy overview.",
+        "intro_page_3" => "Tutorial intro page 4: Controls summary before gameplay starts.",
+        "step_welcome" => "Welcome step: The player sees the star system map for the first time.",
+        "step_view_market" => {
+            "View Market step: Market panel is open showing local buy/sell prices."
+        }
+        "step_buy_goods" => {
+            "Buy Goods step: Player has purchased Water to sell at another station."
+        }
+        "step_map_nav" => "Map Navigation step: Player is panning the map with WASD keys.",
+        "step_select_dest" => {
+            "Select Destination step: Suggestion overlay shows profitable routes."
+        }
+        "step_transfer_select" => {
+            "Transfer Select step: Orbital transfer options (Economy/Standard/Fast) displayed."
+        }
+        "step_in_transit" => "In Transit step: Ship is traveling along the Hohmann transfer orbit.",
+        "step_sell_goods" => "Sell Goods step: Player sells Water at destination for profit.",
+        "step_check_events" => {
+            "Check Events step: Events panel shows available missions and opportunities."
+        }
+        "step_accept_mission" => {
+            "Accept Mission step: Player accepts a mission from the events list."
+        }
+        "step_refuel" => "Refuel step: Player tops up fuel before the next journey.",
+        "step_view_upgrades" => {
+            "View Upgrades step: Upgrades panel shows engine, fuel, cargo, and nav options."
+        }
+        "step_use_suggestions" => {
+            "Use Suggestions step: Route suggestions overlay with numbered destinations."
+        }
+        "step_complete_mission" => {
+            "Complete Mission step: Mission has been delivered successfully."
+        }
+        "step_buy_engine_upgrade" => {
+            "Buy Engine Upgrade step: Engine upgraded to level 2 for longer range."
+        }
+        "step_reach_outer_system" => {
+            "Reach Outer System step: Player docks at distant Gamma Hub station."
+        }
+        "step_explore" => {
+            "Explore step: Free exploration begins \u{2014} the tutorial is almost complete."
+        }
+        "step_complete" => {
+            "Tutorial Complete: Congratulations screen with summary of learned mechanics."
+        }
+        "step_esc_pending" => {
+            "Escape pending: First Esc press \u{2014} press again within 3s to exit tutorial."
+        }
+
+        // Phase C: Normal Game
+        "game_market" => {
+            "Market panel: Full trade interface with buy/sell buttons and resource prices."
+        }
+        "game_black_market" => {
+            "Black Market: Contraband trading section below regular market entries."
+        }
+        "game_processing" => {
+            "Resource Processing: Refinery station showing available processing recipes."
+        }
+        "game_compare_mode" => {
+            "Price Comparison: Multi-station price matrix for informed trading decisions."
+        }
+        "game_events" => "Events panel: Available missions with descriptions and accept buttons.",
+        "game_upgrades" => "Upgrades panel: Ship upgrade options with costs and current levels.",
+        "game_missions" => {
+            "Missions panel: Active missions with destinations and time/reward info."
+        }
+        "game_crew" => {
+            "Crew panel: Hired crew members with roles, skills, wages, and fire buttons."
+        }
+        "game_contracts" => {
+            "Contracts panel: Station contracts for hauling, express delivery, and bulk supply."
+        }
+        "game_reputation" => {
+            "Reputation panel: Faction standings, anomaly discoveries, and insurance policies."
+        }
+        "game_paused" => "Paused state: Game paused with PAUSED indicator in the HUD.",
+        "game_suggestions" => {
+            "Suggestions overlay: Profitable route suggestions numbered 1\u{2013}9."
+        }
+        "game_transfer_select" => {
+            "Transfer Select: Choose between Economy, Standard, and Fast transfer orbits."
+        }
+        "game_in_transit_early" => {
+            "In Transit: Ship traveling between stations with progress indicator."
+        }
+        "game_route_panel" => "Route Panel: Planned multi-hop route with fuel costs and timing.",
+        "game_highlight" => {
+            "Event Highlight: Destination body highlighted on the map from events panel."
+        }
+        "game_stats_complete" => {
+            "Stats panel: All goals completed \u{2014} exploration, earnings, missions, upgrades."
+        }
+        "game_transfer_unaffordable" => {
+            "Unaffordable Transfer: Transfer options shown in red when fuel is insufficient."
+        }
+
+        // Phase D: Scenario Browser
+        "scenario_browser_empty" => {
+            "Scenario Browser: Fresh campaign with tier 1 scenarios unlocked."
+        }
+        "scenario_browser_progress" => {
+            "Scenario Browser: Campaign progress with 7 scenarios completed, tier 2 unlocked."
+        }
+
+        _ => "Screenshot captured during integration testing.",
+    }
+}
+
+/// Map screenshots to phases for the report table of contents.
+fn snapshot_phase(name: &str) -> &'static str {
+    if name.starts_with("menu_") {
+        "Main Menu"
+    } else if name.starts_with("intro_") || name.starts_with("step_") {
+        "Tutorial"
+    } else if name.starts_with("game_") {
+        "Normal Game"
+    } else if name.starts_with("scenario_") {
+        "Scenario Browser"
+    } else {
+        "Other"
+    }
+}
+
+fn generate_html_report(screenshots: &[Snapshot]) {
+    use std::fmt::Write;
+
+    let report_dir = Path::new(SNAPSHOT_DIR).join("report");
+    let _ = std::fs::create_dir_all(&report_dir);
+
+    // --- Generate individual HTML pages ---
+    for (i, snap) in screenshots.iter().enumerate() {
+        let png_bytes = encode_png(&snap.bytes, snap.width, snap.height);
+        let b64 = base64_encode(&png_bytes);
+        let desc = snapshot_description(snap.name);
+        let phase = snapshot_phase(snap.name);
+
+        let prev = if i > 0 {
+            format!(
+                "<a href=\"{}.html\">&larr; {}</a>",
+                screenshots[i - 1].name,
+                screenshots[i - 1].name
+            )
+        } else {
+            String::new()
+        };
+        let next = if i + 1 < screenshots.len() {
+            format!(
+                "<a href=\"{}.html\">{} &rarr;</a>",
+                screenshots[i + 1].name,
+                screenshots[i + 1].name
+            )
+        } else {
+            String::new()
+        };
+
+        let mut page = String::with_capacity(b64.len() + 2048);
+        let _ = write!(
+            page,
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
+             <title>{name}</title>\
+             <style>\
+             body{{background:#0a0a0f;color:#d0d0d0;font-family:monospace;margin:0;padding:20px}}\
+             h1{{color:#66ccff;margin-bottom:4px}}\
+             .phase{{color:#888;font-size:0.9em}}\
+             .desc{{color:#aaddaa;font-size:1.1em;margin:12px 0;max-width:800px}}\
+             img{{border:1px solid #333;margin:12px 0;image-rendering:pixelated}}\
+             .nav{{display:flex;justify-content:space-between;max-width:800px;margin-top:16px}}\
+             a{{color:#66aaff;text-decoration:none}} a:hover{{text-decoration:underline}}\
+             .meta{{color:#666;font-size:0.8em}}\
+             </style></head><body>\
+             <p><a href=\"index.html\">Index</a></p>\
+             <p class=\"phase\">{phase}</p>\
+             <h1>{name}</h1>\
+             <p class=\"desc\">{desc}</p>\
+             <img src=\"data:image/png;base64,{b64}\" width=\"{w}\" height=\"{h}\" alt=\"{name}\">\
+             <p class=\"meta\">{w}&times;{h} &middot; {kb:.0} KB</p>\
+             <div class=\"nav\">{prev} {next}</div>\
+             </body></html>",
+            name = snap.name,
+            phase = phase,
+            desc = desc,
+            b64 = b64,
+            w = snap.width,
+            h = snap.height,
+            kb = snap.bytes.len() as f64 / 1024.0,
+            prev = prev,
+            next = next,
+        );
+
+        let page_path = report_dir.join(format!("{}.html", snap.name));
+        let _ = std::fs::write(&page_path, page);
+    }
+
+    // --- Generate index page ---
+    let mut index = String::from(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
+         <title>Screenshot Test Report</title>\
+         <style>\
+         body{background:#0a0a0f;color:#d0d0d0;font-family:monospace;margin:0;padding:20px}\
+         h1{color:#66ccff} h2{color:#aaddaa;margin-top:24px}\
+         table{border-collapse:collapse;margin:8px 0}\
+         td,th{padding:4px 12px;text-align:left;border-bottom:1px solid #222}\
+         th{color:#888} a{color:#66aaff;text-decoration:none}\
+         a:hover{text-decoration:underline}\
+         .count{color:#888;font-size:0.9em}\
+         </style></head><body>\
+         <h1>Screenshot Test Report</h1>\n\
+         <p class=\"count\">",
+    );
+    let _ = writeln!(index, "{} screenshots captured</p>", screenshots.len());
+
+    let mut current_phase = "";
+    for snap in screenshots {
+        let phase = snapshot_phase(snap.name);
+        if phase != current_phase {
+            if !current_phase.is_empty() {
+                index.push_str("</table>\n");
+            }
+            let _ = writeln!(
+                index,
+                "<h2>{phase}</h2>\n<table><tr><th>Name</th><th>Description</th><th>Size</th></tr>"
+            );
+            current_phase = phase;
+        }
+        let desc = snapshot_description(snap.name);
+        let _ = writeln!(
+            index,
+            "<tr><td><a href=\"{name}.html\">{name}</a></td><td>{desc}</td><td>{w}&times;{h}</td></tr>",
+            name = snap.name,
+            desc = desc,
+            w = snap.width,
+            h = snap.height,
+        );
+    }
+    if !current_phase.is_empty() {
+        index.push_str("</table>\n");
+    }
+    index.push_str("</body></html>");
+
+    let index_path = report_dir.join("index.html");
+    let _ = std::fs::write(&index_path, index);
+    println!("HTML report: {} ({} pages)", index_path.display(), screenshots.len() + 1);
 }

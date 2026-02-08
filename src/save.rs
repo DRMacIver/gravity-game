@@ -6,9 +6,15 @@ use rusqlite::{params, Connection};
 
 use glam::DVec2;
 
+use crate::anomaly::{Anomaly, AnomalyTracker, AnomalyType};
+use crate::black_market::{Contraband, ContrabandInventory};
+use crate::contract::{Contract, ContractBoard, ContractType};
+use crate::crew::{Crew, CrewMember, CrewRole};
 use crate::economy::Resource;
 use crate::events::{EventType, Mission};
+use crate::faction::{Faction, FactionReputation};
 use crate::game::{Camera, DragState, Game, GameState, GameStats, UiPanel};
+use crate::insurance::{InsurancePolicy, InsurancePortfolio, InsuranceType};
 use crate::rng::Rng;
 use crate::ship::{CargoItem, Ship};
 use crate::transfer::compute_transfers;
@@ -128,6 +134,55 @@ fn create_schema(conn: &Connection) -> Result<(), SaveError> {
          CREATE TABLE IF NOT EXISTS researched_techs (
              save_id INTEGER NOT NULL REFERENCES saves(id),
              tech_name TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS faction_reputation (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             faction TEXT NOT NULL,
+             score REAL NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS crew_members (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             name TEXT NOT NULL,
+             role TEXT NOT NULL,
+             skill INTEGER NOT NULL,
+             wage REAL NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS contracts (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             contract_kind TEXT NOT NULL,
+             destination INTEGER NOT NULL,
+             resource TEXT NOT NULL,
+             amount_kg REAL NOT NULL,
+             reward REAL NOT NULL,
+             deadline REAL,
+             description TEXT NOT NULL,
+             min_reputation REAL NOT NULL,
+             posted_at REAL NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS contract_board_meta (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             last_refresh REAL NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS insurance_policies (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             insurance_type TEXT NOT NULL,
+             premium REAL NOT NULL,
+             expires_at REAL NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS anomalies (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             anomaly_type TEXT NOT NULL,
+             body_idx INTEGER NOT NULL,
+             explored INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS anomaly_meta (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             total_explored INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS contraband_inventory (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             contraband_type TEXT NOT NULL,
+             amount_kg REAL NOT NULL
          );",
     )
     .sql()
@@ -145,6 +200,105 @@ const fn event_kind_str(et: &EventType) -> &'static str {
     }
 }
 
+const fn faction_str(f: Faction) -> &'static str {
+    match f {
+        Faction::MinersGuild => "miners_guild",
+        Faction::IndustrialUnion => "industrial_union",
+        Faction::TechConsortium => "tech_consortium",
+        Faction::MerchantAlliance => "merchant_alliance",
+    }
+}
+
+fn faction_from_str(s: &str) -> Option<Faction> {
+    match s {
+        "miners_guild" => Some(Faction::MinersGuild),
+        "industrial_union" => Some(Faction::IndustrialUnion),
+        "tech_consortium" => Some(Faction::TechConsortium),
+        "merchant_alliance" => Some(Faction::MerchantAlliance),
+        _ => None,
+    }
+}
+
+const fn crew_role_str(r: CrewRole) -> &'static str {
+    match r {
+        CrewRole::Pilot => "pilot",
+        CrewRole::Engineer => "engineer",
+        CrewRole::Trader => "trader",
+        CrewRole::Medic => "medic",
+    }
+}
+
+fn crew_role_from_str(s: &str) -> Option<CrewRole> {
+    match s {
+        "pilot" => Some(CrewRole::Pilot),
+        "engineer" => Some(CrewRole::Engineer),
+        "trader" => Some(CrewRole::Trader),
+        "medic" => Some(CrewRole::Medic),
+        _ => None,
+    }
+}
+
+const fn contract_kind_str(ct: &ContractType) -> &'static str {
+    match ct {
+        ContractType::Hauling { .. } => "hauling",
+        ContractType::Express { .. } => "express",
+        ContractType::BulkSupply { .. } => "bulk_supply",
+    }
+}
+
+const fn insurance_type_str(t: InsuranceType) -> &'static str {
+    match t {
+        InsuranceType::Cargo => "cargo",
+        InsuranceType::Hull => "hull",
+    }
+}
+
+fn insurance_type_from_str(s: &str) -> Option<InsuranceType> {
+    match s {
+        "cargo" => Some(InsuranceType::Cargo),
+        "hull" => Some(InsuranceType::Hull),
+        _ => None,
+    }
+}
+
+const fn anomaly_type_str(t: &AnomalyType) -> &'static str {
+    match t {
+        AnomalyType::DerelictShip => "derelict_ship",
+        AnomalyType::AsteroidCave => "asteroid_cave",
+        AnomalyType::SignalSource => "signal_source",
+        AnomalyType::TechCache => "tech_cache",
+        AnomalyType::GravityWell => "gravity_well",
+    }
+}
+
+fn anomaly_type_from_str(s: &str) -> Option<AnomalyType> {
+    match s {
+        "derelict_ship" => Some(AnomalyType::DerelictShip),
+        "asteroid_cave" => Some(AnomalyType::AsteroidCave),
+        "signal_source" => Some(AnomalyType::SignalSource),
+        "tech_cache" => Some(AnomalyType::TechCache),
+        "gravity_well" => Some(AnomalyType::GravityWell),
+        _ => None,
+    }
+}
+
+const fn contraband_str(c: Contraband) -> &'static str {
+    match c {
+        Contraband::Weapons => "weapons",
+        Contraband::Stimulants => "stimulants",
+        Contraband::CounterfeitGoods => "counterfeit_goods",
+    }
+}
+
+fn contraband_from_str(s: &str) -> Option<Contraband> {
+    match s {
+        "weapons" => Some(Contraband::Weapons),
+        "stimulants" => Some(Contraband::Stimulants),
+        "counterfeit_goods" => Some(Contraband::CounterfeitGoods),
+        _ => None,
+    }
+}
+
 /// Save the current game state to a `SQLite` database.
 #[allow(clippy::cast_possible_wrap)]
 pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
@@ -156,6 +310,14 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
     conn.execute("DELETE FROM researched_techs", []).ok();
     conn.execute("DELETE FROM stats", []).ok();
     conn.execute("DELETE FROM market_supply", []).ok();
+    conn.execute("DELETE FROM faction_reputation", []).ok();
+    conn.execute("DELETE FROM crew_members", []).ok();
+    conn.execute("DELETE FROM contracts", []).ok();
+    conn.execute("DELETE FROM contract_board_meta", []).ok();
+    conn.execute("DELETE FROM insurance_policies", []).ok();
+    conn.execute("DELETE FROM anomalies", []).ok();
+    conn.execute("DELETE FROM anomaly_meta", []).ok();
+    conn.execute("DELETE FROM contraband_inventory", []).ok();
     conn.execute("DELETE FROM missions", [])?;
     conn.execute("DELETE FROM cargo", [])?;
     conn.execute("DELETE FROM saves", [])?;
@@ -353,6 +515,81 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
             params![tech.save_name()],
         )
         .sql()?;
+    }
+
+    // Save faction reputation
+    let factions = [
+        Faction::MinersGuild,
+        Faction::IndustrialUnion,
+        Faction::TechConsortium,
+        Faction::MerchantAlliance,
+    ];
+    for f in &factions {
+        conn.execute(
+            "INSERT INTO faction_reputation (save_id, faction, score) VALUES (1, ?1, ?2)",
+            params![faction_str(*f), game.reputation.get(*f)],
+        )
+        .sql()?;
+    }
+
+    // Save crew members
+    for member in &game.crew.members {
+        conn.execute(
+            "INSERT INTO crew_members (save_id, name, role, skill, wage) VALUES (1, ?1, ?2, ?3, ?4)",
+            params![member.name, crew_role_str(member.role), member.skill, member.wage],
+        ).sql()?;
+    }
+
+    // Save contract board
+    conn.execute(
+        "INSERT INTO contract_board_meta (save_id, last_refresh) VALUES (1, ?1)",
+        params![game.contract_board.last_refresh],
+    )
+    .sql()?;
+    for contract in &game.contract_board.contracts {
+        conn.execute(
+            "INSERT INTO contracts (save_id, contract_kind, destination, resource, amount_kg, reward, deadline, description, min_reputation, posted_at) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                contract_kind_str(&contract.contract_type),
+                contract.contract_type.destination() as i64,
+                contract.contract_type.resource().name(),
+                contract.contract_type.amount_kg(),
+                contract.contract_type.reward(),
+                contract.contract_type.deadline(),
+                contract.description,
+                contract.min_reputation,
+                contract.posted_at,
+            ],
+        ).sql()?;
+    }
+
+    // Save insurance policies
+    for policy in &game.insurance.policies {
+        conn.execute(
+            "INSERT INTO insurance_policies (save_id, insurance_type, premium, expires_at) VALUES (1, ?1, ?2, ?3)",
+            params![insurance_type_str(policy.insurance_type), policy.premium, policy.expires_at],
+        ).sql()?;
+    }
+
+    // Save anomalies
+    conn.execute(
+        "INSERT INTO anomaly_meta (save_id, total_explored) VALUES (1, ?1)",
+        params![game.anomalies.total_explored],
+    )
+    .sql()?;
+    for anomaly in &game.anomalies.anomalies {
+        conn.execute(
+            "INSERT INTO anomalies (save_id, anomaly_type, body_idx, explored) VALUES (1, ?1, ?2, ?3)",
+            params![anomaly_type_str(&anomaly.anomaly_type), anomaly.body_idx as i64, i64::from(anomaly.explored)],
+        ).sql()?;
+    }
+
+    // Save contraband inventory
+    for &(contraband, amount) in &game.contraband.items {
+        conn.execute(
+            "INSERT INTO contraband_inventory (save_id, contraband_type, amount_kg) VALUES (1, ?1, ?2)",
+            params![contraband_str(contraband), amount],
+        ).sql()?;
     }
 
     Ok(())
@@ -759,6 +996,161 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         }
     }
 
+    // Load faction reputation (graceful if table missing for old saves)
+    let mut reputation = FactionReputation::new();
+    if conn.prepare("SELECT 1 FROM faction_reputation LIMIT 1").is_ok() {
+        if let Ok(mut stmt) =
+            conn.prepare("SELECT faction, score FROM faction_reputation WHERE save_id = 1")
+        {
+            if let Ok(rows) =
+                stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)))
+            {
+                for (name, score) in rows.flatten() {
+                    if let Some(faction) = faction_from_str(&name) {
+                        reputation.set(faction, score);
+                    }
+                }
+            }
+        }
+    }
+
+    // Load crew members (graceful if table missing for old saves)
+    let mut crew = Crew::new();
+    if conn.prepare("SELECT 1 FROM crew_members LIMIT 1").is_ok() {
+        if let Ok(mut stmt) =
+            conn.prepare("SELECT name, role, skill, wage FROM crew_members WHERE save_id = 1")
+        {
+            if let Ok(rows) = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, u32>(2)?,
+                    row.get::<_, f64>(3)?,
+                ))
+            }) {
+                for (name, role_str, skill, wage) in rows.flatten() {
+                    if let Some(role) = crew_role_from_str(&role_str) {
+                        crew.members.push(CrewMember { name, role, skill, wage });
+                    }
+                }
+            }
+        }
+    }
+
+    // Load contract board (graceful if table missing for old saves)
+    let mut contract_board = ContractBoard::new();
+    if conn.prepare("SELECT 1 FROM contract_board_meta LIMIT 1").is_ok() {
+        if let Ok(lr) = conn.query_row(
+            "SELECT last_refresh FROM contract_board_meta WHERE save_id = 1",
+            [],
+            |row| row.get::<_, f64>(0),
+        ) {
+            contract_board.last_refresh = lr;
+        }
+    }
+    if conn.prepare("SELECT 1 FROM contracts LIMIT 1").is_ok() {
+        if let Ok(mut stmt) = conn.prepare("SELECT contract_kind, destination, resource, amount_kg, reward, deadline, description, min_reputation, posted_at FROM contracts WHERE save_id = 1") {
+            if let Ok(rows) = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, f64>(3)?,
+                    row.get::<_, f64>(4)?,
+                    row.get::<_, Option<f64>>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, f64>(7)?,
+                    row.get::<_, f64>(8)?,
+                ))
+            }) {
+                for (kind, dest_i64, res_name, amount, reward, deadline, desc, min_rep, posted) in rows.flatten() {
+                    if let Some(resource) = Resource::from_name(&res_name) {
+                        let destination = dest_i64 as usize;
+                        let contract_type = match kind.as_str() {
+                            "hauling" => ContractType::Hauling { destination, resource, amount_kg: amount, reward },
+                            "express" => ContractType::Express { destination, resource, amount_kg: amount, reward, deadline: deadline.unwrap_or(0.0) },
+                            "bulk_supply" => ContractType::BulkSupply { destination, resource, amount_kg: amount, reward },
+                            _ => continue,
+                        };
+                        contract_board.contracts.push(Contract {
+                            contract_type,
+                            description: desc,
+                            min_reputation: min_rep,
+                            posted_at: posted,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Load insurance policies (graceful if table missing for old saves)
+    let mut insurance = InsurancePortfolio::new();
+    if conn.prepare("SELECT 1 FROM insurance_policies LIMIT 1").is_ok() {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT insurance_type, premium, expires_at FROM insurance_policies WHERE save_id = 1",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?, row.get::<_, f64>(2)?))
+            }) {
+                for (type_str, premium, expires_at) in rows.flatten() {
+                    if let Some(insurance_type) = insurance_type_from_str(&type_str) {
+                        insurance.add(InsurancePolicy { insurance_type, premium, expires_at });
+                    }
+                }
+            }
+        }
+    }
+
+    // Load anomalies (graceful if table missing for old saves)
+    let mut anomalies = AnomalyTracker::new();
+    if conn.prepare("SELECT 1 FROM anomaly_meta LIMIT 1").is_ok() {
+        if let Ok(te) =
+            conn.query_row("SELECT total_explored FROM anomaly_meta WHERE save_id = 1", [], |row| {
+                row.get::<_, u32>(0)
+            })
+        {
+            anomalies.total_explored = te;
+        }
+    }
+    if conn.prepare("SELECT 1 FROM anomalies LIMIT 1").is_ok() {
+        if let Ok(mut stmt) =
+            conn.prepare("SELECT anomaly_type, body_idx, explored FROM anomalies WHERE save_id = 1")
+        {
+            if let Ok(rows) = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+            }) {
+                for (type_str, body_i64, explored_i64) in rows.flatten() {
+                    if let Some(anomaly_type) = anomaly_type_from_str(&type_str) {
+                        anomalies.anomalies.push(Anomaly {
+                            anomaly_type,
+                            body_idx: body_i64 as usize,
+                            explored: explored_i64 != 0,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Load contraband inventory (graceful if table missing for old saves)
+    let mut contraband = ContrabandInventory::new();
+    if conn.prepare("SELECT 1 FROM contraband_inventory LIMIT 1").is_ok() {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT contraband_type, amount_kg FROM contraband_inventory WHERE save_id = 1",
+        ) {
+            if let Ok(rows) =
+                stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)))
+            {
+                for (type_str, amount) in rows.flatten() {
+                    if let Some(c) = contraband_from_str(&type_str) {
+                        contraband.add(c, amount);
+                    }
+                }
+            }
+        }
+    }
+
     // Generate events at current location
     let available_events = docked_at
         .map_or_else(Vec::new, |idx| crate::events::generate_events(&system, idx, time, &mut rng));
@@ -801,12 +1193,12 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         pending_transit_event: None,
         scenario_progress: None,
         scenario_won: false,
-        reputation: crate::faction::FactionReputation::new(),
-        crew: crate::crew::Crew::new(),
-        contract_board: crate::contract::ContractBoard::new(),
-        insurance: crate::insurance::InsurancePortfolio::new(),
-        anomalies: crate::anomaly::AnomalyTracker::new(),
-        contraband: crate::black_market::ContrabandInventory::new(),
+        reputation,
+        crew,
+        contract_board,
+        insurance,
+        anomalies,
+        contraband,
         current_black_market: None,
         available_crew: Vec::new(),
     })
@@ -1283,6 +1675,487 @@ mod tests {
         assert_eq!(loaded.ship.module_level(crate::ship::ModuleType::Radar), 2);
         assert_eq!(loaded.ship.module_level(crate::ship::ModuleType::Radio), 1);
         assert_eq!(loaded.ship.modules.len(), 2);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_and_load_faction_reputation() {
+        let path = temp_save_path("faction_rep");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.reputation.set(Faction::MinersGuild, 50.0);
+        game.reputation.set(Faction::IndustrialUnion, -30.0);
+        game.reputation.set(Faction::TechConsortium, 75.0);
+        game.reputation.set(Faction::MerchantAlliance, -10.0);
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert!((loaded.reputation.get(Faction::MinersGuild) - 50.0).abs() < 0.01);
+        assert!((loaded.reputation.get(Faction::IndustrialUnion) - (-30.0)).abs() < 0.01);
+        assert!((loaded.reputation.get(Faction::TechConsortium) - 75.0).abs() < 0.01);
+        assert!((loaded.reputation.get(Faction::MerchantAlliance) - (-10.0)).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_and_load_crew() {
+        let path = temp_save_path("crew");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.crew.members.push(CrewMember {
+            name: "Alex Voss".to_string(),
+            role: CrewRole::Pilot,
+            skill: 3,
+            wage: 1500.0,
+        });
+        game.crew.members.push(CrewMember {
+            name: "Suri Chen".to_string(),
+            role: CrewRole::Engineer,
+            skill: 5,
+            wage: 2000.0,
+        });
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert_eq!(loaded.crew.members.len(), 2);
+        assert_eq!(loaded.crew.members[0].name, "Alex Voss");
+        assert_eq!(loaded.crew.members[0].role, CrewRole::Pilot);
+        assert_eq!(loaded.crew.members[0].skill, 3);
+        assert!((loaded.crew.members[0].wage - 1500.0).abs() < 0.01);
+        assert_eq!(loaded.crew.members[1].name, "Suri Chen");
+        assert_eq!(loaded.crew.members[1].role, CrewRole::Engineer);
+        assert_eq!(loaded.crew.members[1].skill, 5);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_and_load_contracts() {
+        let path = temp_save_path("contracts");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.contract_board.last_refresh = 12345.0;
+        game.contract_board.contracts.push(Contract {
+            contract_type: ContractType::Hauling {
+                destination: 5,
+                resource: Resource::Water,
+                amount_kg: 100.0,
+                reward: 500.0,
+            },
+            description: "Haul water".to_string(),
+            min_reputation: 0.0,
+            posted_at: 100.0,
+        });
+        game.contract_board.contracts.push(Contract {
+            contract_type: ContractType::Express {
+                destination: 8,
+                resource: Resource::Data,
+                amount_kg: 50.0,
+                reward: 3000.0,
+                deadline: 1e7,
+            },
+            description: "Rush data".to_string(),
+            min_reputation: 10.0,
+            posted_at: 200.0,
+        });
+        game.contract_board.contracts.push(Contract {
+            contract_type: ContractType::BulkSupply {
+                destination: 3,
+                resource: Resource::Metals,
+                amount_kg: 500.0,
+                reward: 2000.0,
+            },
+            description: "Bulk metals".to_string(),
+            min_reputation: 25.0,
+            posted_at: 300.0,
+        });
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert!((loaded.contract_board.last_refresh - 12345.0).abs() < 0.01);
+        assert_eq!(loaded.contract_board.contracts.len(), 3);
+        let c0 = &loaded.contract_board.contracts[0];
+        assert_eq!(c0.contract_type.label(), "Hauling");
+        assert_eq!(c0.contract_type.destination(), 5);
+        assert_eq!(c0.contract_type.resource(), Resource::Water);
+        assert!((c0.contract_type.amount_kg() - 100.0).abs() < 0.01);
+        assert!((c0.contract_type.reward() - 500.0).abs() < 0.01);
+        assert!(c0.contract_type.deadline().is_none());
+        assert_eq!(c0.description, "Haul water");
+        let c1 = &loaded.contract_board.contracts[1];
+        assert_eq!(c1.contract_type.label(), "Express");
+        assert!((c1.contract_type.deadline().unwrap() - 1e7).abs() < 0.01);
+        assert!((c1.min_reputation - 10.0).abs() < 0.01);
+        let c2 = &loaded.contract_board.contracts[2];
+        assert_eq!(c2.contract_type.label(), "Bulk Supply");
+        assert!((c2.posted_at - 300.0).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_and_load_insurance() {
+        let path = temp_save_path("insurance");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.insurance.add(InsurancePolicy {
+            insurance_type: InsuranceType::Cargo,
+            premium: 500.0,
+            expires_at: 1e7,
+        });
+        game.insurance.add(InsurancePolicy {
+            insurance_type: InsuranceType::Hull,
+            premium: 1500.0,
+            expires_at: 2e7,
+        });
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert_eq!(loaded.insurance.policies.len(), 2);
+        assert_eq!(loaded.insurance.policies[0].insurance_type, InsuranceType::Cargo);
+        assert!((loaded.insurance.policies[0].premium - 500.0).abs() < 0.01);
+        assert!((loaded.insurance.policies[0].expires_at - 1e7).abs() < 0.01);
+        assert_eq!(loaded.insurance.policies[1].insurance_type, InsuranceType::Hull);
+        assert!((loaded.insurance.policies[1].premium - 1500.0).abs() < 0.01);
+        assert!((loaded.insurance.policies[1].expires_at - 2e7).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_and_load_anomalies() {
+        let path = temp_save_path("anomalies");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.anomalies.total_explored = 3;
+        game.anomalies.anomalies.push(Anomaly {
+            anomaly_type: AnomalyType::DerelictShip,
+            body_idx: 5,
+            explored: true,
+        });
+        game.anomalies.anomalies.push(Anomaly {
+            anomaly_type: AnomalyType::TechCache,
+            body_idx: 12,
+            explored: false,
+        });
+        game.anomalies.anomalies.push(Anomaly {
+            anomaly_type: AnomalyType::GravityWell,
+            body_idx: 20,
+            explored: true,
+        });
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert_eq!(loaded.anomalies.total_explored, 3);
+        assert_eq!(loaded.anomalies.anomalies.len(), 3);
+        assert_eq!(loaded.anomalies.anomalies[0].anomaly_type, AnomalyType::DerelictShip);
+        assert_eq!(loaded.anomalies.anomalies[0].body_idx, 5);
+        assert!(loaded.anomalies.anomalies[0].explored);
+        assert_eq!(loaded.anomalies.anomalies[1].anomaly_type, AnomalyType::TechCache);
+        assert_eq!(loaded.anomalies.anomalies[1].body_idx, 12);
+        assert!(!loaded.anomalies.anomalies[1].explored);
+        assert_eq!(loaded.anomalies.anomalies[2].anomaly_type, AnomalyType::GravityWell);
+        assert!(loaded.anomalies.anomalies[2].explored);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_and_load_contraband() {
+        let path = temp_save_path("contraband");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.contraband.add(Contraband::Weapons, 10.0);
+        game.contraband.add(Contraband::Stimulants, 25.0);
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert!((loaded.contraband.amount(Contraband::Weapons) - 10.0).abs() < 0.01);
+        assert!((loaded.contraband.amount(Contraband::Stimulants) - 25.0).abs() < 0.01);
+        assert!((loaded.contraband.amount(Contraband::CounterfeitGoods)).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_and_load_all_new_systems_together() {
+        let path = temp_save_path("all_new_systems");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.reputation.set(Faction::MinersGuild, 42.0);
+        game.crew.members.push(CrewMember {
+            name: "Test Crew".to_string(),
+            role: CrewRole::Medic,
+            skill: 4,
+            wage: 1800.0,
+        });
+        game.contract_board.last_refresh = 99999.0;
+        game.insurance.add(InsurancePolicy {
+            insurance_type: InsuranceType::Cargo,
+            premium: 250.0,
+            expires_at: 5e6,
+        });
+        game.anomalies.anomalies.push(Anomaly {
+            anomaly_type: AnomalyType::SignalSource,
+            body_idx: 7,
+            explored: false,
+        });
+        game.anomalies.total_explored = 1;
+        game.contraband.add(Contraband::CounterfeitGoods, 15.0);
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+
+        assert!((loaded.reputation.get(Faction::MinersGuild) - 42.0).abs() < 0.01);
+        assert_eq!(loaded.crew.members.len(), 1);
+        assert_eq!(loaded.crew.members[0].role, CrewRole::Medic);
+        assert!((loaded.contract_board.last_refresh - 99999.0).abs() < 0.01);
+        assert_eq!(loaded.insurance.policies.len(), 1);
+        assert_eq!(loaded.anomalies.anomalies.len(), 1);
+        assert_eq!(loaded.anomalies.anomalies[0].anomaly_type, AnomalyType::SignalSource);
+        assert_eq!(loaded.anomalies.total_explored, 1);
+        assert!((loaded.contraband.amount(Contraband::CounterfeitGoods) - 15.0).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_helper_str_roundtrip_factions() {
+        let factions = [
+            Faction::MinersGuild,
+            Faction::IndustrialUnion,
+            Faction::TechConsortium,
+            Faction::MerchantAlliance,
+        ];
+        for f in factions {
+            let s = faction_str(f);
+            assert_eq!(faction_from_str(s), Some(f));
+        }
+        assert_eq!(faction_from_str("bogus"), None);
+    }
+
+    #[test]
+    fn test_helper_str_roundtrip_crew_roles() {
+        let roles = [CrewRole::Pilot, CrewRole::Engineer, CrewRole::Trader, CrewRole::Medic];
+        for r in roles {
+            let s = crew_role_str(r);
+            assert_eq!(crew_role_from_str(s), Some(r));
+        }
+        assert_eq!(crew_role_from_str("bogus"), None);
+    }
+
+    #[test]
+    fn test_helper_str_roundtrip_insurance() {
+        let types = [InsuranceType::Cargo, InsuranceType::Hull];
+        for t in types {
+            let s = insurance_type_str(t);
+            assert_eq!(insurance_type_from_str(s), Some(t));
+        }
+        assert_eq!(insurance_type_from_str("bogus"), None);
+    }
+
+    #[test]
+    fn test_helper_str_roundtrip_anomaly() {
+        let types = [
+            AnomalyType::DerelictShip,
+            AnomalyType::AsteroidCave,
+            AnomalyType::SignalSource,
+            AnomalyType::TechCache,
+            AnomalyType::GravityWell,
+        ];
+        for t in &types {
+            let s = anomaly_type_str(t);
+            assert_eq!(anomaly_type_from_str(s), Some(t.clone()));
+        }
+        assert_eq!(anomaly_type_from_str("bogus"), None);
+    }
+
+    #[test]
+    fn test_helper_str_roundtrip_contraband() {
+        let types = [Contraband::Weapons, Contraband::Stimulants, Contraband::CounterfeitGoods];
+        for c in types {
+            let s = contraband_str(c);
+            assert_eq!(contraband_from_str(s), Some(c));
+        }
+        assert_eq!(contraband_from_str("bogus"), None);
+    }
+
+    #[test]
+    fn test_contract_kind_str_coverage() {
+        assert_eq!(
+            contract_kind_str(&ContractType::Hauling {
+                destination: 0,
+                resource: Resource::Water,
+                amount_kg: 0.0,
+                reward: 0.0
+            }),
+            "hauling"
+        );
+        assert_eq!(
+            contract_kind_str(&ContractType::Express {
+                destination: 0,
+                resource: Resource::Water,
+                amount_kg: 0.0,
+                reward: 0.0,
+                deadline: 0.0
+            }),
+            "express"
+        );
+        assert_eq!(
+            contract_kind_str(&ContractType::BulkSupply {
+                destination: 0,
+                resource: Resource::Water,
+                amount_kg: 0.0,
+                reward: 0.0
+            }),
+            "bulk_supply"
+        );
+    }
+
+    #[test]
+    fn test_save_and_load_all_anomaly_types() {
+        let path = temp_save_path("all_anomaly_types");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        let types = [
+            AnomalyType::DerelictShip,
+            AnomalyType::AsteroidCave,
+            AnomalyType::SignalSource,
+            AnomalyType::TechCache,
+            AnomalyType::GravityWell,
+        ];
+        for (i, t) in types.iter().enumerate() {
+            game.anomalies.anomalies.push(Anomaly {
+                anomaly_type: t.clone(),
+                body_idx: i,
+                explored: i % 2 == 0,
+            });
+        }
+        game.anomalies.total_explored = 3;
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert_eq!(loaded.anomalies.anomalies.len(), 5);
+        assert_eq!(loaded.anomalies.total_explored, 3);
+        for (i, t) in types.iter().enumerate() {
+            assert_eq!(loaded.anomalies.anomalies[i].anomaly_type, *t);
+            assert_eq!(loaded.anomalies.anomalies[i].body_idx, i);
+            assert_eq!(loaded.anomalies.anomalies[i].explored, i % 2 == 0);
+        }
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_and_load_all_crew_roles() {
+        let path = temp_save_path("all_crew_roles");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        let roles = [CrewRole::Pilot, CrewRole::Engineer, CrewRole::Trader, CrewRole::Medic];
+        for r in &roles {
+            game.crew.members.push(CrewMember {
+                name: format!("Test {}", r.name()),
+                role: *r,
+                skill: 2,
+                wage: 1000.0,
+            });
+        }
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert_eq!(loaded.crew.members.len(), 4);
+        for (i, r) in roles.iter().enumerate() {
+            assert_eq!(loaded.crew.members[i].role, *r);
+        }
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_and_load_all_contraband_types() {
+        let path = temp_save_path("all_contraband_types");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.contraband.add(Contraband::Weapons, 5.0);
+        game.contraband.add(Contraband::Stimulants, 10.0);
+        game.contraband.add(Contraband::CounterfeitGoods, 20.0);
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert!((loaded.contraband.amount(Contraband::Weapons) - 5.0).abs() < 0.01);
+        assert!((loaded.contraband.amount(Contraband::Stimulants) - 10.0).abs() < 0.01);
+        assert!((loaded.contraband.amount(Contraband::CounterfeitGoods) - 20.0).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_and_load_empty_new_systems() {
+        let path = temp_save_path("empty_new_systems");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        // All new systems start empty by default - verify they round-trip as empty
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+
+        assert!((loaded.reputation.get(Faction::MinersGuild)).abs() < 0.01);
+        assert!((loaded.reputation.get(Faction::IndustrialUnion)).abs() < 0.01);
+        assert!((loaded.reputation.get(Faction::TechConsortium)).abs() < 0.01);
+        assert!((loaded.reputation.get(Faction::MerchantAlliance)).abs() < 0.01);
+        assert!(loaded.crew.members.is_empty());
+        assert!(loaded.contract_board.contracts.is_empty());
+        assert!((loaded.contract_board.last_refresh).abs() < 0.01);
+        assert!(loaded.insurance.policies.is_empty());
+        assert!(loaded.anomalies.anomalies.is_empty());
+        assert_eq!(loaded.anomalies.total_explored, 0);
+        assert!(loaded.contraband.is_empty());
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_load_unknown_contract_kind_skipped() {
+        let path = temp_save_path("unknown_contract");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.contract_board.contracts.push(Contract {
+            contract_type: ContractType::Hauling {
+                destination: 2,
+                resource: Resource::Water,
+                amount_kg: 100.0,
+                reward: 500.0,
+            },
+            description: "Valid contract".to_string(),
+            min_reputation: 0.0,
+            posted_at: 0.0,
+        });
+        save_game(&mut game, &path).unwrap();
+
+        // Inject an unknown contract kind directly into the database
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO contracts (save_id, contract_kind, destination, resource, amount_kg, reward, deadline, description, min_reputation, posted_at) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params!["unknown_kind", 3, "Water", 50.0, 300.0, rusqlite::types::Null, "Bad contract", 0.0, 0.0],
+        ).unwrap();
+        drop(conn);
+
+        let loaded = load_game(&path).unwrap();
+        assert_eq!(loaded.contract_board.contracts.len(), 1);
+        assert_eq!(loaded.contract_board.contracts[0].description, "Valid contract");
 
         let _ = fs::remove_file(&path);
     }

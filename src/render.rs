@@ -1277,6 +1277,46 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
         }
     }
 
+    // Processing section (Refinery, Factory, TechHub, BioLab, ResearchStation)
+    let recipes = game.available_recipes();
+    if !recipes.is_empty() && y < sh - 80.0 {
+        y += 8.0;
+        let proc_color = Color::new(0.4, 0.8, 1.0, 1.0);
+        draw_text("PROCESSING", px + 8.0, y + 18.0, 17.0, proc_color);
+        y += 24.0;
+
+        // Column headers
+        draw_text("Recipe", px + 8.0, y + 18.0, 15.0, DIM_TEXT);
+        draw_text("Ratio", px + 170.0, y + 18.0, 15.0, DIM_TEXT);
+        draw_text("Fee/kg", px + 220.0, y + 18.0, 15.0, DIM_TEXT);
+        draw_text("Have", px + 275.0, y + 18.0, 15.0, DIM_TEXT);
+        y += 24.0;
+
+        for (idx, recipe) in recipes.iter().enumerate() {
+            if y > sh - 30.0 {
+                break;
+            }
+            let have = game.ship.cargo_amount(recipe.input);
+            let label = format!("{} > {}", recipe.input.name(), recipe.output.name());
+            let short_label = if label.len() > 18 { &label[..18] } else { &label };
+            draw_text(short_label, px + 8.0, y + 18.0, 17.0, proc_color);
+            draw_text(
+                &format!("{:.0}:{:.0}", recipe.input_ratio, 1.0),
+                px + 170.0,
+                y + 18.0,
+                17.0,
+                TEXT,
+            );
+            draw_text(&format!("{:.0}", recipe.cost_per_kg), px + 220.0, y + 18.0, 17.0, TEXT);
+            draw_text(&format!("{have:.0}"), px + 275.0, y + 18.0, 17.0, TEXT);
+
+            if simple_button(px + 320.0, y, 70.0, 24.0, "Process", input) {
+                game.process_resource(idx);
+            }
+            y += LINE_H;
+        }
+    }
+
     // Black market section (only at TradeStation / Colony)
     if game.current_black_market.is_some() && y < sh - 80.0 {
         y += 8.0;

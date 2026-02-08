@@ -15,6 +15,7 @@ screenshot.png
 transfer_plot.png
 gravity_save.db
 tests/snapshots/actual/
+tests/snapshots/report/
 tests/snapshots/verify/
 .claude-reliability/
 

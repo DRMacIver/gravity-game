@@ -93,6 +93,7 @@ impl Resource {
     }
 }
 
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettlementType {
     MiningOutpost,
@@ -120,6 +121,7 @@ pub const ALL_SETTLEMENTS: &[SettlementType] = &[
     SettlementType::ResearchStation,
 ];
 
+#[allow(missing_docs)]
 impl SettlementType {
     pub const fn name(self) -> &'static str {
         match self {
@@ -333,11 +335,13 @@ impl MarketEntry {
     }
 }
 
+#[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub struct Market {
     pub entries: Vec<MarketEntry>,
 }
 
+#[allow(missing_docs)]
 impl Market {
     pub fn generate(settlement: SettlementType, rng: &mut Rng) -> Self {
         let produces = settlement.produces();

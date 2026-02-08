@@ -174,7 +174,7 @@ pub mod test_harness {
     pub use crate::black_market::{BlackMarket, BlackMarketEntry, Contraband, ContrabandInventory};
     pub use crate::contract::{Contract, ContractBoard, ContractType};
     pub use crate::crew::{Crew, CrewMember, CrewRole};
-    pub use crate::economy::Resource;
+    pub use crate::economy::{Market, ProcessingRecipe, Resource, SettlementType};
     pub use crate::events::{Event, EventType, Mission};
     pub use crate::faction::{Faction, FactionReputation};
     pub use crate::game::{
