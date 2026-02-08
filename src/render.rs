@@ -1109,7 +1109,7 @@ fn draw_docked_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
         Some(UiPanel::Stats) => draw_stats_panel(game, px, y),
         Some(UiPanel::Crew) => draw_crew_panel(game, px, y, sh, input),
         Some(UiPanel::Contracts) => draw_contracts_panel(game, px, y, sh, input),
-        Some(UiPanel::Reputation) => draw_reputation_panel(game, px, y),
+        Some(UiPanel::Reputation) => draw_reputation_panel(game, px, y, input),
         None => {}
     }
 }
@@ -1657,6 +1657,46 @@ fn draw_crew_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &InputS
     }
     if aging > 0.01 {
         draw_text(&format!("Aging: -{aging:.0}%"), px + 8.0, y + LINE_H, 16.0, TEXT);
+        y += LINE_H;
+    }
+
+    // Hire section
+    y += LINE_H;
+    draw_text("AVAILABLE RECRUITS", px + 8.0, y + LINE_H, 16.0, BRIGHT);
+    y += LINE_H + 4.0;
+
+    let max_crew = crate::crew::Crew::max_crew(game.ship.ship_class);
+    let at_capacity = game.crew.members.len() as u32 >= max_crew;
+
+    if at_capacity {
+        draw_text("Crew at maximum", px + 8.0, y + LINE_H, 16.0, DIM_TEXT);
+    } else if game.available_crew.is_empty() {
+        draw_text("No recruits available", px + 8.0, y + LINE_H, 16.0, DIM_TEXT);
+    } else {
+        let mut hire_idx = None;
+        for (i, member) in game.available_crew.iter().enumerate() {
+            draw_text(
+                &format!(
+                    "{} - {} L{} | {:.0} cr",
+                    member.name,
+                    member.role.name(),
+                    member.skill,
+                    member.hire_cost()
+                ),
+                px + 8.0,
+                y + LINE_H,
+                15.0,
+                TEXT,
+            );
+            if simple_button(px + PANEL_W - 70.0, y + 4.0, 60.0, 22.0, "Hire", input) {
+                hire_idx = Some(i);
+            }
+            y += LINE_H + 2.0;
+        }
+        if let Some(idx) = hire_idx {
+            let member = game.available_crew.remove(idx);
+            game.hire_crew(member);
+        }
     }
 }
 
@@ -1729,7 +1769,7 @@ fn draw_contracts_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &I
     }
 }
 
-fn draw_reputation_panel(game: &Game, px: f32, mut y: f32) {
+fn draw_reputation_panel(game: &mut Game, px: f32, mut y: f32, input: &InputState) {
     let sh = screen_height();
     let panel_h = sh - y - 5.0;
     draw_panel_bg(px, y, PANEL_W, panel_h, "FACTION REPUTATION");
@@ -1784,7 +1824,8 @@ fn draw_reputation_panel(game: &Game, px: f32, mut y: f32) {
         TEXT,
     );
     y += LINE_H;
-    for anomaly in &game.anomalies.anomalies {
+    let mut explore_idx = None;
+    for (i, anomaly) in game.anomalies.anomalies.iter().enumerate() {
         if anomaly.explored {
             continue;
         }
@@ -1796,10 +1837,74 @@ fn draw_reputation_panel(game: &Game, px: f32, mut y: f32) {
             15.0,
             WARNING,
         );
+        let can_explore = game.docked_at == Some(anomaly.body_idx);
+        if can_explore {
+            if simple_button(px + PANEL_W - 80.0, y + 4.0, 70.0, 22.0, "Explore", input) {
+                explore_idx = Some(i);
+            }
+        } else {
+            draw_text("(travel there)", px + PANEL_W - 100.0, y + LINE_H, 13.0, DIM_TEXT);
+        }
         y += LINE_H;
     }
+    if let Some(idx) = explore_idx {
+        game.explore_anomaly(idx);
+    }
 
-    // Insurance section
+    // Buy Insurance section
+    y += LINE_H;
+    draw_text("BUY INSURANCE", px + 8.0, y + LINE_H, 18.0, BRIGHT);
+    y += LINE_H + 4.0;
+    let has_cargo = game.insurance.has_cargo_insurance(game.time);
+    let has_hull = game.insurance.has_hull_insurance(game.time);
+    let cargo_premium = crate::insurance::InsurancePolicy::calculate_premium(
+        crate::insurance::InsuranceType::Cargo,
+        game.ship.cargo_value(),
+    );
+    let hull_premium = crate::insurance::InsurancePolicy::calculate_premium(
+        crate::insurance::InsuranceType::Hull,
+        game.ship.ship_value(),
+    );
+    let mut buy_cargo = false;
+    let mut buy_hull = false;
+    if has_cargo {
+        draw_text("Cargo Insurance: Active", px + 8.0, y + LINE_H, 15.0, TEXT);
+    } else {
+        draw_text(
+            &format!("Cargo Insurance: {cargo_premium:.0} cr"),
+            px + 8.0,
+            y + LINE_H,
+            15.0,
+            TEXT,
+        );
+        if simple_button(px + PANEL_W - 70.0, y + 4.0, 60.0, 22.0, "Buy", input) {
+            buy_cargo = true;
+        }
+    }
+    y += LINE_H + 2.0;
+    if has_hull {
+        draw_text("Hull Insurance: Active", px + 8.0, y + LINE_H, 15.0, TEXT);
+    } else {
+        draw_text(
+            &format!("Hull Insurance: {hull_premium:.0} cr"),
+            px + 8.0,
+            y + LINE_H,
+            15.0,
+            TEXT,
+        );
+        if simple_button(px + PANEL_W - 70.0, y + 4.0, 60.0, 22.0, "Buy", input) {
+            buy_hull = true;
+        }
+    }
+    y += LINE_H + 2.0;
+    if buy_cargo {
+        game.buy_insurance(crate::insurance::InsuranceType::Cargo);
+    }
+    if buy_hull {
+        game.buy_insurance(crate::insurance::InsuranceType::Hull);
+    }
+
+    // Active policies section
     y += LINE_H;
     draw_text("INSURANCE", px + 8.0, y + LINE_H, 18.0, BRIGHT);
     y += LINE_H + 4.0;

@@ -8,7 +8,7 @@ use crate::black_market::{
     self, BlackMarket, Contraband, ContrabandInventory, DETECTION_REP_PENALTY,
 };
 use crate::contract::ContractBoard;
-use crate::crew::Crew;
+use crate::crew::{Crew, CrewMember};
 use crate::economy::Resource;
 use crate::events::{
     check_mission_complete, generate_events, generate_events_scaled, generate_tutorial_events,
@@ -282,6 +282,8 @@ pub struct Game {
     pub contraband: ContrabandInventory,
     /// Black market at the current station (generated on arrival).
     pub current_black_market: Option<BlackMarket>,
+    /// Crew members available for hire at the current station.
+    pub available_crew: Vec<CrewMember>,
 }
 
 #[allow(missing_docs)]
@@ -338,10 +340,12 @@ impl Game {
             anomalies: AnomalyTracker::new(),
             contraband: ContrabandInventory::new(),
             current_black_market: None,
+            available_crew: Vec::new(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
         game.generate_black_market_for(start);
+        game.generate_crew_for_hire(start);
         game
     }
 
@@ -406,10 +410,12 @@ impl Game {
             anomalies: AnomalyTracker::new(),
             contraband: ContrabandInventory::new(),
             current_black_market: None,
+            available_crew: Vec::new(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
         game.generate_black_market_for(start);
+        game.generate_crew_for_hire(start);
         game
     }
 
@@ -484,6 +490,7 @@ impl Game {
             anomalies: AnomalyTracker::new(),
             contraband: ContrabandInventory::new(),
             current_black_market: None,
+            available_crew: Vec::new(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -492,6 +499,7 @@ impl Game {
         let progress = ScenarioProgress::new(scen, &game);
         game.scenario_progress = Some(progress);
         game.generate_black_market_for(start);
+        game.generate_crew_for_hire(start);
 
         game
     }
@@ -574,10 +582,12 @@ impl Game {
             anomalies: AnomalyTracker::new(),
             contraband: ContrabandInventory::new(),
             current_black_market: None,
+            available_crew: Vec::new(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
         game.generate_black_market_for(start);
+        game.generate_crew_for_hire(start);
         game
     }
 
@@ -835,6 +845,7 @@ impl Game {
                 // Check contraband detection and generate black market
                 self.check_contraband_on_arrival(dest);
                 self.generate_black_market_for(dest);
+                self.generate_crew_for_hire(dest);
 
                 // Route auto-advance
                 self.advance_route(dest);
@@ -1327,6 +1338,12 @@ impl Game {
             self.system.bodies[body_idx].settlement.is_some_and(black_market::has_black_market);
         self.current_black_market =
             if has_bm { Some(BlackMarket::generate(&mut self.rng)) } else { None };
+    }
+
+    /// Generate crew members available for hire at a station.
+    pub fn generate_crew_for_hire(&mut self, _body_idx: usize) {
+        let count = self.rng.gen_usize(2, 4);
+        self.available_crew = crate::crew::generate_available_crew(&mut self.rng, count);
     }
 
     pub fn accept_event(&mut self, event_idx: usize) {
@@ -3222,6 +3239,30 @@ mod tests {
     }
 
     #[test]
+    fn test_crew_wages_deducted_on_arrival() {
+        let mut game = Game::new_tutorial();
+        game.crew.members.push(crate::crew::CrewMember {
+            name: "Test Pilot".to_string(),
+            role: crate::crew::CrewRole::Pilot,
+            skill: 1,
+            wage: 500.0,
+        });
+        let credits_before = game.ship.credits;
+        game.select_destination(2);
+        game.launch_transfer();
+        // Run until arrival
+        for _ in 0..1000 {
+            game.update(10.0);
+            if matches!(game.state, GameState::Docked) {
+                break;
+            }
+        }
+        assert!(matches!(game.state, GameState::Docked));
+        assert!(game.ship.credits < credits_before);
+        assert!(game.notifications.iter().any(|n| n.message.contains("Crew wages")));
+    }
+
+    #[test]
     fn test_game_ages_player_while_docked() {
         let mut game = Game::new_tutorial();
         let initial = game.player_age.bio_age_years();
@@ -3566,6 +3607,8 @@ mod tests {
         let mut found_salvage = false;
         let mut found_hazard = false;
         let mut found_distress = false;
+        let mut found_pirate = false;
+        let mut found_anomaly = false;
 
         for seed in 0..500_u64 {
             let mut g = Game::new(seed);
@@ -3573,6 +3616,9 @@ mod tests {
             let inh = g.system.inhabited_indices();
             g.paused = false;
             g.ship.fuel = 100_000.0;
+            // Give ship some cargo so pirate ambush has something to take
+            g.ship.add_cargo(crate::economy::Resource::Water, 200.0);
+            g.ship.add_cargo(crate::economy::Resource::Metals, 200.0);
             g.state = GameState::InTransit {
                 from: inh[0],
                 to: inh[1],
@@ -3593,6 +3639,7 @@ mod tests {
             g.transit_event_cooldown = 0.0;
             let fuel_before = g.ship.fuel;
             let cargo_before: f64 = g.ship.cargo.iter().map(|c| c.amount_kg).sum();
+            let credits_before = g.ship.credits;
             g.update(0.001);
             // Check what happened
             if g.pending_transit_event.is_some() {
@@ -3601,14 +3648,28 @@ mod tests {
                 found_fuel_leak = true;
             } else if g.ship.cargo.iter().map(|c| c.amount_kg).sum::<f64>() > cargo_before + 0.01 {
                 found_salvage = true;
-            } else if !g.notifications.is_empty()
-                && g.notifications
-                    .iter()
-                    .any(|n| n.message.contains("hazard") || n.message.contains("detour"))
+            } else if g
+                .notifications
+                .iter()
+                .any(|n| n.message.contains("raider") || n.message.contains("seized"))
+            {
+                found_pirate = true;
+            } else if g.ship.credits > credits_before + 0.01 {
+                found_anomaly = true;
+            } else if g
+                .notifications
+                .iter()
+                .any(|n| n.message.contains("hazard") || n.message.contains("detour"))
             {
                 found_hazard = true;
             }
-            if found_fuel_leak && found_salvage && found_hazard && found_distress {
+            if found_fuel_leak
+                && found_salvage
+                && found_hazard
+                && found_distress
+                && found_pirate
+                && found_anomaly
+            {
                 break;
             }
         }
@@ -3616,6 +3677,8 @@ mod tests {
         assert!(found_salvage);
         assert!(found_hazard);
         assert!(found_distress);
+        assert!(found_pirate);
+        assert!(found_anomaly);
     }
 
     #[test]
@@ -4212,30 +4275,48 @@ mod tests {
     #[test]
     fn test_contraband_detection_on_arrival() {
         // Test that contraband detection fires on arrival at a non-black-market station
-        let mut game = Game::new(42);
-        game.contraband.add(crate::black_market::Contraband::Weapons, 50.0);
-        // Find a non-black-market station
-        let non_bm_idx = game.system.bodies.iter().enumerate().find_map(|(i, b)| {
-            b.settlement.filter(|&s| !crate::black_market::has_black_market(s)).map(|_| i)
-        });
-        if let Some(idx) = non_bm_idx {
-            // Force detection by running the check many times
-            let mut detected = false;
-            for seed in 0..100 {
-                let mut test_game = Game::new(seed);
-                test_game.contraband.add(crate::black_market::Contraband::Weapons, 50.0);
-                test_game.check_contraband_on_arrival(idx);
-                if test_game.contraband.is_empty() {
-                    detected = true;
-                    // Verify reputation penalty was applied
-                    let settlement = test_game.system.bodies[idx].settlement.unwrap();
-                    let faction = Faction::from_settlement(settlement);
-                    assert!(test_game.reputation.get(faction) < 0.0);
-                    break;
-                }
+        let mut detected = false;
+        for seed in 0..100 {
+            let mut test_game = Game::new(seed);
+            // Find a non-black-market station in this game's system
+            let non_bm_idx = test_game.system.bodies.iter().enumerate().find_map(|(i, b)| {
+                b.settlement.filter(|&s| !crate::black_market::has_black_market(s)).map(|_| i)
+            });
+            let Some(idx) = non_bm_idx else { continue };
+            test_game.contraband.add(crate::black_market::Contraband::Weapons, 50.0);
+            test_game.check_contraband_on_arrival(idx);
+            if test_game.contraband.is_empty() {
+                detected = true;
+                // Verify reputation penalty was applied
+                let settlement = test_game.system.bodies[idx].settlement.unwrap();
+                let faction = Faction::from_settlement(settlement);
+                assert!(test_game.reputation.get(faction) < 0.0);
+                break;
             }
-            assert!(detected, "Expected detection in 100 attempts at 30% chance");
         }
+        assert!(detected, "Expected detection in 100 attempts at 30% chance");
+    }
+
+    #[test]
+    fn test_contraband_passed_inspection() {
+        // Test that the "Passed inspection" notification fires when contraband is not detected
+        let mut passed = false;
+        for seed in 0..200 {
+            let mut g = Game::new(seed);
+            let non_bm_idx = g.system.bodies.iter().enumerate().find_map(|(i, b)| {
+                b.settlement.filter(|&s| !crate::black_market::has_black_market(s)).map(|_| i)
+            });
+            let Some(idx) = non_bm_idx else { continue };
+            g.contraband.add(crate::black_market::Contraband::Weapons, 50.0);
+            g.check_contraband_on_arrival(idx);
+            if !g.contraband.is_empty() {
+                // Not detected — should have "Passed inspection" notification
+                assert!(g.notifications.iter().any(|n| n.message.contains("Passed inspection")));
+                passed = true;
+                break;
+            }
+        }
+        assert!(passed, "Expected passed inspection in 200 attempts at 70% chance");
     }
 
     #[test]
@@ -4321,5 +4402,45 @@ mod tests {
         game.current_black_market = Some(crate::black_market::BlackMarket { entries: Vec::new() });
         let success = game.sell_contraband(crate::black_market::Contraband::Weapons);
         assert!(!success);
+    }
+
+    // ---- generate_crew_for_hire tests ----
+
+    #[test]
+    fn test_generate_crew_for_hire() {
+        let game = Game::new_tutorial();
+        // Crew should already be populated from constructor
+        assert!(!game.available_crew.is_empty());
+        assert!(game.available_crew.len() >= 2);
+        assert!(game.available_crew.len() <= 3);
+        for member in &game.available_crew {
+            assert!(!member.name.is_empty());
+            assert!(member.skill >= 1);
+            assert!(member.skill <= 5);
+        }
+    }
+
+    #[test]
+    fn test_generate_crew_for_hire_refreshes() {
+        let mut game = Game::new_tutorial();
+        let old_count = game.available_crew.len();
+        assert!(old_count >= 2);
+        game.generate_crew_for_hire(1);
+        // New generation should replace old list
+        assert!(!game.available_crew.is_empty());
+        assert!(game.available_crew.len() >= 2);
+    }
+
+    #[test]
+    fn test_available_crew_in_new_game() {
+        let game = Game::new(42);
+        assert!(!game.available_crew.is_empty());
+    }
+
+    #[test]
+    fn test_available_crew_in_sandbox() {
+        let config = crate::scenario::SandboxConfig::default();
+        let game = Game::new_sandbox(&config);
+        assert!(!game.available_crew.is_empty());
     }
 }

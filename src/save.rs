@@ -808,6 +808,7 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         anomalies: crate::anomaly::AnomalyTracker::new(),
         contraband: crate::black_market::ContrabandInventory::new(),
         current_black_market: None,
+        available_crew: Vec::new(),
     })
 }
 

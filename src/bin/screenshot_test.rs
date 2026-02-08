@@ -41,7 +41,7 @@ async fn main() {
     // =========================================================
     // PHASE C: Normal game — all panels, states, input paths
     // =========================================================
-    phase_normal_game(&mut screenshots).await;
+    Box::pin(phase_normal_game(&mut screenshots)).await;
 
     // =========================================================
     // PHASE D: Scenario browser
@@ -828,6 +828,50 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     run_game_frame(&mut game, &fire_click);
     next_frame().await;
 
+    // --- Crew hire: use a larger ship class to allow hiring ---
+    // Shuttle max_crew=1, Freighter max_crew=3. Switch to Freighter.
+    game.ship.ship_class = gravity_game::test_harness::ShipClass::Freighter;
+    game.crew.members.clear(); // 0 crew, max 3 → not at capacity
+    game.available_crew = vec![CrewMember {
+        name: "New Pilot".to_string(),
+        role: CrewRole::Pilot,
+        skill: 2,
+        wage: 500.0,
+    }];
+    game.ui_panel = Some(UiPanel::Crew);
+    // draw_crew_panel(y=185): +25 header = 210
+    // Crew count(26+4) = 240
+    // 0 members → skip member list
+    // Bonuses: +8 = 248, "BONUSES:" +26 = 274
+    // No crew → fuel=0%, mass=0%, trade=0%, aging=0% → skip all 4
+    // Hire section: +26 = 300, "AVAILABLE RECRUITS" +26+4 = 330
+    // First recruit: Hire btn at (px+330, 330+4=334, 60, 22)
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    let hire_btn_y = 334.0_f32;
+    let hire_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 360.0, hire_btn_y + 11.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    // Re-set recruits since previous render shouldn't have consumed them
+    game.available_crew = vec![CrewMember {
+        name: "New Pilot".to_string(),
+        role: CrewRole::Pilot,
+        skill: 2,
+        wage: 500.0,
+    }];
+    game.ui_panel = Some(UiPanel::Crew);
+    run_game_frame(&mut game, &hire_click);
+    next_frame().await;
+
+    // --- Crew hire: empty recruits (covers "No recruits available" text) ---
+    game.available_crew.clear();
+    game.crew.members.clear(); // still not at capacity with Freighter
+    game.ui_panel = Some(UiPanel::Crew);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    // Restore ship class
+    game.ship.ship_class = gravity_game::test_harness::ShipClass::Shuttle;
+
     // --- Contracts panel (populated with contracts for branch coverage) ---
     game.contract_board.contracts = vec![
         Contract {
@@ -918,6 +962,65 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     game.ui_panel = Some(UiPanel::Reputation);
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_reputation");
+    next_frame().await;
+
+    // --- Anomaly explore: dock at anomaly body and click Explore button ---
+    // draw_reputation_panel(y=185): +25 header = 210
+    // 4 factions: each has name line(+26) + price line(+26+4) = +56. Total: 210+224 = 434
+    // Anomaly section: +26(gap) = 460, "ANOMALIES" +26+4 = 490
+    // Stats line +26 = 516
+    // First unexplored anomaly: Explore btn at (px+320, 516+4=520, 70, 22)
+    let saved_docked_for_anomaly = game.docked_at;
+    game.docked_at = Some(2); // anomaly at body_idx: 2
+    game.anomalies.anomalies =
+        vec![Anomaly { anomaly_type: AnomalyType::DerelictShip, body_idx: 2, explored: false }];
+    game.anomalies.total_explored = 0;
+    game.insurance.policies.clear();
+    game.ui_panel = Some(UiPanel::Reputation);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    let explore_btn_y = 520.0_f32;
+    let explore_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 355.0, explore_btn_y + 11.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    // Re-set anomaly since render may not have consumed it yet
+    game.anomalies.anomalies =
+        vec![Anomaly { anomaly_type: AnomalyType::DerelictShip, body_idx: 2, explored: false }];
+    game.anomalies.total_explored = 0;
+    game.ui_panel = Some(UiPanel::Reputation);
+    run_game_frame(&mut game, &explore_click);
+    next_frame().await;
+    game.docked_at = saved_docked_for_anomaly;
+
+    // --- Insurance buy: click Buy Cargo and Buy Hull buttons ---
+    // After explore, anomaly is explored → no unexplored entries in anomaly list.
+    // y after anomaly stats = 516, no anomaly entries, so still 516
+    // Buy Insurance: +26(gap) = 542, "BUY INSURANCE" +26+4 = 572
+    // Cargo: has_cargo=false → text + Buy btn at (px+330, 572+4=576, 60, 22), y += 28 → 600
+    // Hull: has_hull=false → text + Buy btn at (px+330, 600+4=604, 60, 22)
+    game.anomalies.anomalies.clear();
+    game.insurance.policies.clear();
+    game.ship.credits = 100_000.0;
+    game.ui_panel = Some(UiPanel::Reputation);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    // Click Buy for Cargo insurance
+    let buy_cargo_btn_y = 576.0_f32;
+    let buy_cargo_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 360.0, buy_cargo_btn_y + 11.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.insurance.policies.clear();
+    game.ui_panel = Some(UiPanel::Reputation);
+    run_game_frame(&mut game, &buy_cargo_click);
+    next_frame().await;
+    // Click Buy for Hull insurance
+    let buy_hull_btn_y = 604.0_f32;
+    let buy_hull_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 360.0, buy_hull_btn_y + 11.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.insurance.policies.clear();
+    game.ui_panel = Some(UiPanel::Reputation);
+    run_game_frame(&mut game, &buy_hull_click);
     next_frame().await;
 
     // --- ui_panel = None coverage ---
