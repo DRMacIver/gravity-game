@@ -977,7 +977,7 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
     };
 
     let panel_h = sh - y - 5.0;
-    let header = if game.compare_mode { "PRICE COMPARISON [C]" } else { "MARKET [C] Compare" };
+    let header = if game.compare_mode { "STATION PRICES [C]" } else { "MARKET [C] Compare" };
     draw_panel_bg(px, y, PANEL_W, panel_h, header);
     y += 25.0;
 
@@ -1136,20 +1136,31 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
 }
 
 fn draw_price_comparison(game: &Game, px: f32, mut y: f32, sh: f32) {
-    // Collect up to 3 visited stations
     let current = game.docked_at.unwrap_or(usize::MAX);
-    let mut stations: Vec<usize> = game
-        .stats
-        .bodies_visited
-        .iter()
-        .copied()
-        .filter(|&idx| idx != current && game.system.bodies[idx].market.is_some())
-        .collect();
-    stations.sort_unstable();
-    stations.truncate(3);
+    let current_market = game.docked_at.and_then(|i| game.system.bodies[i].market.as_ref());
+
+    // Pick the top 3 most profitable destinations (by total sell-buy margin)
+    let mut candidates: Vec<(usize, f64)> = Vec::new();
+    for (idx, body) in game.system.bodies.iter().enumerate() {
+        if idx == current || !body.inhabited {
+            continue;
+        }
+        let Some(market) = &body.market else { continue };
+        let mut total_profit = 0.0_f64;
+        if let Some(here_market) = current_market {
+            for resource in ALL_RESOURCES {
+                let buy_here = here_market.buy_price(*resource).unwrap_or(0.0);
+                let sell_there = market.sell_price(*resource).unwrap_or(0.0);
+                total_profit += (sell_there - buy_here).max(0.0);
+            }
+        }
+        candidates.push((idx, total_profit));
+    }
+    candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let stations: Vec<usize> = candidates.iter().take(3).map(|(idx, _)| *idx).collect();
 
     if stations.is_empty() {
-        draw_text("Visit other stations to compare prices.", px + 8.0, y + LINE_H, 17.0, DIM_TEXT);
+        draw_text("No other stations to compare.", px + 8.0, y + LINE_H, 17.0, DIM_TEXT);
         return;
     }
 
@@ -1164,7 +1175,6 @@ fn draw_price_comparison(game: &Game, px: f32, mut y: f32, sh: f32) {
     }
     y += 24.0;
 
-    let current_market = game.docked_at.and_then(|i| game.system.bodies[i].market.as_ref());
     for resource in ALL_RESOURCES {
         if y > sh - 30.0 {
             break;
@@ -1173,11 +1183,11 @@ fn draw_price_comparison(game: &Game, px: f32, mut y: f32, sh: f32) {
         let short_name = if name.len() > 10 { &name[..10] } else { name };
         draw_text(short_name, px + 8.0, y + 18.0, 15.0, TEXT);
 
-        // Current station sell price
-        let here_sell = current_market.and_then(|m| m.sell_price(*resource)).unwrap_or(0.0);
-        draw_text(&format!("{here_sell:.1}"), px + 110.0, y + 18.0, 15.0, TEXT);
+        // Current station buy price (what you'd pay here)
+        let here_buy = current_market.and_then(|m| m.buy_price(*resource)).unwrap_or(0.0);
+        draw_text(&format!("{here_buy:.1}"), px + 110.0, y + 18.0, 15.0, TEXT);
 
-        // Visited station sell prices
+        // Destination sell prices
         for (i, &idx) in stations.iter().enumerate() {
             let col_x = (i as f32).mul_add(80.0, 170.0);
             let sell = game.system.bodies[idx]
@@ -1185,7 +1195,7 @@ fn draw_price_comparison(game: &Game, px: f32, mut y: f32, sh: f32) {
                 .as_ref()
                 .and_then(|m| m.sell_price(*resource))
                 .unwrap_or(0.0);
-            let color = if sell > here_sell + 0.1 { BRIGHT } else { TEXT };
+            let color = if sell > here_buy + 0.1 { BRIGHT } else { TEXT };
             draw_text(&format!("{sell:.1}"), px + col_x, y + 18.0, 15.0, color);
         }
         y += LINE_H;

@@ -447,8 +447,7 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     next_frame().await;
 
     // --- Price comparison mode (C key toggle) ---
-    game.stats.bodies_visited.insert(2);
-    game.stats.bodies_visited.insert(3);
+    // Now shows all inhabited stations, not just visited ones
     game.compare_mode = true;
     game.ui_panel = Some(UiPanel::Market);
     run_game_frame(&mut game, &input);
@@ -456,16 +455,23 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     next_frame().await;
     game.compare_mode = false;
 
-    // --- Compare mode with no visited stations ---
-    let saved_visited = game.stats.bodies_visited.clone();
-    game.stats.bodies_visited.clear();
-    game.stats.bodies_visited.insert(game.docked_at.unwrap());
+    // --- Compare mode with no other inhabited stations (empty path) ---
+    // Temporarily mark other bodies as uninhabited to trigger empty message
+    let saved_inhabited: Vec<(usize, bool)> =
+        game.system.bodies.iter().enumerate().map(|(i, b)| (i, b.inhabited)).collect();
+    for (i, body) in game.system.bodies.iter_mut().enumerate() {
+        if Some(i) != game.docked_at {
+            body.inhabited = false;
+        }
+    }
     game.compare_mode = true;
     game.ui_panel = Some(UiPanel::Market);
     run_game_frame(&mut game, &input);
     next_frame().await;
     game.compare_mode = false;
-    game.stats.bodies_visited = saved_visited;
+    for (i, inhabited) in &saved_inhabited {
+        game.system.bodies[*i].inhabited = *inhabited;
+    }
 
     // --- Layout coordinates for inhabited body panels ---
     // header_h=110 for inhabited bodies, tabs at y=120, after tabs y=153

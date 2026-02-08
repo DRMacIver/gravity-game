@@ -460,20 +460,19 @@ impl Game {
         Some(current - *last)
     }
 
-    /// Get sell prices at visited stations for a resource (excluding current station).
+    /// Get sell prices at ALL inhabited stations for a resource (excluding current).
     /// Returns `(body_idx, name, buy_price, sell_price)` sorted by sell price descending.
-    pub fn visited_station_prices(&self, resource: Resource) -> Vec<(usize, String, f64, f64)> {
+    pub fn all_station_prices(&self, resource: Resource) -> Vec<(usize, String, f64, f64)> {
         let current = self.docked_at.unwrap_or(usize::MAX);
         let mut results = Vec::new();
-        for &idx in &self.stats.bodies_visited {
-            if idx == current {
+        for (idx, body) in self.system.bodies.iter().enumerate() {
+            if idx == current || !body.inhabited {
                 continue;
             }
-            if let Some(market) = &self.system.bodies[idx].market {
+            if let Some(market) = &body.market {
                 let buy_price = market.buy_price(resource).unwrap_or(0.0);
                 let sell_price = market.sell_price(resource).unwrap_or(0.0);
-                let name = self.system.bodies[idx].name.clone();
-                results.push((idx, name, buy_price, sell_price));
+                results.push((idx, body.name.clone(), buy_price, sell_price));
             }
         }
         results.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
@@ -2008,44 +2007,30 @@ mod tests {
     }
 
     #[test]
-    fn test_visited_station_prices_empty() {
+    fn test_all_station_prices_returns_all_inhabited() {
         let game = Game::new_tutorial();
-        let prices = game.visited_station_prices(Resource::Water);
-        // Only starting body is visited, which is excluded as current
-        assert!(prices.is_empty());
-    }
-
-    #[test]
-    fn test_visited_station_prices_with_visits() {
-        let mut game = Game::new_tutorial();
-        game.stats.bodies_visited.insert(2);
-        let prices = game.visited_station_prices(Resource::Water);
+        let prices = game.all_station_prices(Resource::Water);
+        // Tutorial has 3 inhabited bodies; current is excluded
         assert!(!prices.is_empty());
-        // Should have body_idx, name, buy_price, sell_price
         let (idx, name, buy, sell) = &prices[0];
-        assert_eq!(*idx, 2);
+        assert!(*idx > 0);
         assert!(!name.is_empty());
         assert!(*buy > 0.0);
         assert!(*sell > 0.0);
     }
 
     #[test]
-    fn test_visited_station_prices_excludes_current() {
-        let mut game = Game::new_tutorial();
+    fn test_all_station_prices_excludes_current() {
+        let game = Game::new_tutorial();
         let docked = game.docked_at.unwrap();
-        game.stats.bodies_visited.insert(docked);
-        game.stats.bodies_visited.insert(2);
-        let prices = game.visited_station_prices(Resource::Water);
-        // Current station should NOT be in results
+        let prices = game.all_station_prices(Resource::Water);
         assert!(prices.iter().all(|(idx, _, _, _)| *idx != docked));
     }
 
     #[test]
-    fn test_visited_station_prices_sorted_by_sell() {
-        let mut game = Game::new_tutorial();
-        game.stats.bodies_visited.insert(2);
-        game.stats.bodies_visited.insert(3);
-        let prices = game.visited_station_prices(Resource::Water);
+    fn test_all_station_prices_sorted_by_sell() {
+        let game = Game::new_tutorial();
+        let prices = game.all_station_prices(Resource::Water);
         if prices.len() >= 2 {
             assert!(prices[0].3 >= prices[1].3);
         }

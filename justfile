@@ -266,6 +266,16 @@ screenshot-update:
 		target/release/screenshot-test
 	echo "Golden snapshots updated"
 
+# Run verification scenarios — produces PNG screenshots Claude can view
+verify scenario:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	cargo build --release --features gui --bin verify
+	mkdir -p tests/snapshots/verify
+	xvfb-run -a -s "-screen 0 800x600x24" \
+		target/release/verify {{scenario}}
+	echo "Verification screenshots saved to tests/snapshots/verify/"
+
 # Run the game (requires gui feature and display)
 run *ARGS:
 	cargo run --features gui -- {{ARGS}}

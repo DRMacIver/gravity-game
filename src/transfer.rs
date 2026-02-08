@@ -74,7 +74,8 @@ pub fn compute_transfers(
         &["Economy", "Standard", "Express", "Fast", "Rapid", "Emergency", "Maximum Burn"];
     let offset = (7 - num_options.min(7)) / 2;
 
-    (0..num_options.min(7))
+    let count = num_options.min(7);
+    let mut options: Vec<TransferOption> = (0..count)
         .map(|i| {
             let idx = offset + i;
             let travel_time = base_time * time_multipliers[idx];
@@ -99,7 +100,7 @@ pub fn compute_transfers(
             let waypoints = simulate_transfer(system.star_mass, from_pos, dep_vel, travel_time);
 
             TransferOption {
-                label: labels[idx].to_string(),
+                label: String::new(), // assigned after sorting
                 delta_v,
                 travel_time,
                 fuel_required,
@@ -110,7 +111,20 @@ pub fn compute_transfers(
                 arrival_pos,
             }
         })
-        .collect()
+        .collect();
+
+    // Sort by fuel cost so labels always match actual expense
+    options.sort_by(|a, b| {
+        a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    // Assign labels in order: cheapest → most expensive
+    let sorted_labels = &labels[offset..offset + options.len()];
+    for (opt, &label) in options.iter_mut().zip(sorted_labels) {
+        opt.label = label.to_string();
+    }
+
+    options
 }
 
 /// Search over travel times to find the one with minimum departure delta-v.
@@ -413,13 +427,30 @@ mod tests {
     }
 
     #[test]
-    fn test_transfer_options_ordered() {
+    fn test_transfer_options_sorted_by_fuel() {
         let system = SolarSystem::generate_tutorial();
         let ship = Ship::new_starter();
         let options = compute_transfers(&system, &ship, 1, 2, 0.0);
         for w in options.windows(2) {
-            assert!(w[1].delta_v >= w[0].delta_v);
+            assert!(w[1].fuel_required >= w[0].fuel_required);
         }
+    }
+
+    #[test]
+    fn test_transfer_labels_match_fuel_ordering() {
+        let system = SolarSystem::generate_tutorial();
+        let mut ship = Ship::new_starter();
+        ship.nav_level = 3; // show all options
+        ship.exhaust_velocity = 500_000.0;
+        ship.fuel = 100_000.0;
+        ship.fuel_capacity = 100_000.0;
+        let options = compute_transfers(&system, &ship, 1, 2, 0.0);
+        assert!(options.len() >= 2);
+        // First option should be cheapest (Economy)
+        assert_eq!(options[0].label, "Economy");
+        // Last option should be most expensive
+        let last = &options[options.len() - 1];
+        assert!(last.fuel_required >= options[0].fuel_required);
     }
 
     #[test]

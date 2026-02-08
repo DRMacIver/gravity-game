@@ -47,6 +47,7 @@ const CHECKED_KEYS: &[KeyCode] = &[
     KeyCode::Key7,
     KeyCode::Key8,
     KeyCode::Key9,
+    KeyCode::C,
     KeyCode::LeftControl,
     KeyCode::RightControl,
     KeyCode::F5,

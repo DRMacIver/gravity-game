@@ -25,15 +25,21 @@ name = "screenshot-test"
 path = "src/bin/screenshot_test.rs"
 required-features = ["gui"]
 
+[[bin]]
+name = "verify"
+path = "src/bin/verify.rs"
+required-features = ["gui"]
+
 [features]
 default = []
-gui = ["dep:macroquad", "dep:env_logger"]
+gui = ["dep:macroquad", "dep:env_logger", "dep:png"]
 
 [dependencies]
 env_logger = { version = "0.11", optional = true }
 glam = "0.27"
 log = "0.4"
 macroquad = { version = "0.4", optional = true }
+png = { version = "0.18", optional = true }
 rand = { version = "0.8", features = ["small_rng"] }
 rusqlite = { version = "0.31", features = ["bundled"] }
 thiserror = "2"
