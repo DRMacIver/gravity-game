@@ -122,7 +122,8 @@ fn create_schema(conn: &Connection) -> Result<(), SaveError> {
              distance_traveled REAL NOT NULL,
              play_time REAL NOT NULL,
              ships_bought INTEGER NOT NULL DEFAULT 0,
-             upgrades_purchased INTEGER NOT NULL DEFAULT 0
+             upgrades_purchased INTEGER NOT NULL DEFAULT 0,
+             discovery_bonuses REAL NOT NULL DEFAULT 0.0
          );
          CREATE TABLE IF NOT EXISTS researched_techs (
              save_id INTEGER NOT NULL REFERENCES saves(id),
@@ -330,7 +331,7 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
         .collect::<Vec<_>>()
         .join(",");
     conn.execute(
-        "INSERT INTO stats (save_id, bodies_visited, trades_completed, missions_completed, credits_earned, fuel_consumed, distance_traveled, play_time, ships_bought, upgrades_purchased) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO stats (save_id, bodies_visited, trades_completed, missions_completed, credits_earned, fuel_consumed, distance_traveled, play_time, ships_bought, upgrades_purchased, discovery_bonuses) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             visited_str,
             game.stats.trades_completed,
@@ -341,6 +342,7 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
             game.stats.play_time,
             game.stats.ships_bought,
             game.stats.upgrades_purchased,
+            game.stats.discovery_bonuses,
         ],
     ).sql()?;
 
@@ -723,6 +725,13 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
             {
                 game_stats.ships_bought = sb;
                 game_stats.upgrades_purchased = up;
+            }
+        }
+        // Load discovery_bonuses (graceful if missing in old saves)
+        if let Ok(mut stmt) = conn.prepare("SELECT discovery_bonuses FROM stats WHERE save_id = 1")
+        {
+            if let Ok(Some(db)) = stmt.query_row([], |row| Ok(Some(row.get::<_, f64>(0)?))) {
+                game_stats.discovery_bonuses = db;
             }
         }
     }
@@ -1235,6 +1244,7 @@ mod tests {
         game.stats.credits_earned = 50_000.0;
         game.stats.fuel_consumed = 1234.5;
         game.stats.play_time = 999.0;
+        game.stats.discovery_bonuses = 1500.0;
 
         save_game(&mut game, &path).unwrap();
         let loaded = load_game(&path).unwrap();
@@ -1246,6 +1256,7 @@ mod tests {
         assert!((loaded.stats.credits_earned - 50_000.0).abs() < 0.01);
         assert!((loaded.stats.fuel_consumed - 1234.5).abs() < 0.01);
         assert!((loaded.stats.play_time - 999.0).abs() < 0.01);
+        assert!((loaded.stats.discovery_bonuses - 1500.0).abs() < 0.01);
 
         let _ = fs::remove_file(&path);
     }

@@ -228,6 +228,9 @@ pub fn generate_events_scaled(
             format!("A shady figure whispers: \"Get {amount_kg:.0} kg of {res_name} to {dest_name}. {reward:.0} cr, no questions asked. But the authorities might have questions...\""),
             format!("An encrypted message: \"Deliver {amount_kg:.0} kg {res_name} to {dest_name}. Payment: {reward:.0} cr. 20% interception risk.\""),
         ];
+        let fine_chance = system.bodies[dest]
+            .settlement
+            .map_or(0.2, crate::economy::SettlementType::smuggle_fine_chance);
         events.push(Event {
             description: stories[rng.gen_range(0.0, stories.len() as f64) as usize % stories.len()]
                 .clone(),
@@ -236,7 +239,7 @@ pub fn generate_events_scaled(
                 resource,
                 amount_kg,
                 reward,
-                fine_chance: 0.2,
+                fine_chance,
             },
         });
     }
@@ -320,10 +323,12 @@ fn pick_non_produced_resource(rng: &mut Rng, settlement: Option<SettlementType>)
 }
 
 /// Check if a mission is complete. Returns the reward if so.
+/// `smuggle_reduction` is from `SmugglerHold` module (0.0-0.6), reducing detection chance.
 pub fn check_mission_complete(
     mission: &Mission,
     current_body: usize,
     cargo_has: impl Fn(Resource) -> f64,
+    smuggle_reduction: f64,
     rng: &mut Rng,
 ) -> Option<MissionResult> {
     match &mission.event_type {
@@ -349,7 +354,8 @@ pub fn check_mission_complete(
         }
         EventType::Smuggle { destination, resource, amount_kg, reward, fine_chance } => {
             if current_body == *destination && cargo_has(*resource) >= *amount_kg {
-                let caught = *fine_chance > 0.0 && rng.gen_bool(*fine_chance);
+                let effective_chance = *fine_chance * (1.0 - smuggle_reduction);
+                let caught = effective_chance > 0.0 && rng.gen_bool(effective_chance);
                 let effective_reward = if caught { *reward * 0.5 } else { *reward };
                 Some(MissionResult {
                     reward: effective_reward,
@@ -563,7 +569,7 @@ mod tests {
             event_type: EventType::Passenger { destination: 5, reward: 1000.0 },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |_| 0.0, &mut rng);
+        let result = check_mission_complete(&mission, 5, |_| 0.0, 0.0, &mut rng);
         assert!(result.is_some());
         assert!((result.unwrap().reward - 1000.0).abs() < 0.01);
     }
@@ -576,7 +582,7 @@ mod tests {
             event_type: EventType::Passenger { destination: 5, reward: 1000.0 },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 3, |_| 0.0, &mut rng);
+        let result = check_mission_complete(&mission, 3, |_| 0.0, 0.0, &mut rng);
         assert!(result.is_none());
     }
 
@@ -597,6 +603,7 @@ mod tests {
             &mission,
             5,
             |r| if r == Resource::Water { 150.0 } else { 0.0 },
+            0.0,
             &mut rng,
         );
         assert!(result.is_some());
@@ -618,7 +625,7 @@ mod tests {
             },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |_| 50.0, &mut rng);
+        let result = check_mission_complete(&mission, 5, |_| 50.0, 0.0, &mut rng);
         assert!(result.is_none());
     }
 
@@ -635,7 +642,7 @@ mod tests {
             },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |_| 1000.0, &mut rng);
+        let result = check_mission_complete(&mission, 5, |_| 1000.0, 0.0, &mut rng);
         assert!(result.is_none());
     }
 
@@ -651,7 +658,7 @@ mod tests {
             },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 0, |_| 0.0, &mut rng);
+        let result = check_mission_complete(&mission, 0, |_| 0.0, 0.0, &mut rng);
         assert!(result.is_none());
     }
 
@@ -697,7 +704,7 @@ mod tests {
             event_type: EventType::Distress { destination: 5, reward: 5000.0, deadline: 1e7 },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |_| 0.0, &mut rng);
+        let result = check_mission_complete(&mission, 5, |_| 0.0, 0.0, &mut rng);
         assert!(result.is_some());
         assert!((result.unwrap().reward - 5000.0).abs() < 0.01);
     }
@@ -710,7 +717,7 @@ mod tests {
             event_type: EventType::Distress { destination: 5, reward: 5000.0, deadline: 1e7 },
             accepted_time: 0.0,
         };
-        assert!(check_mission_complete(&mission, 3, |_| 0.0, &mut rng).is_none());
+        assert!(check_mission_complete(&mission, 3, |_| 0.0, 0.0, &mut rng).is_none());
     }
 
     #[test]
@@ -749,7 +756,7 @@ mod tests {
             },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |_| 60.0, &mut rng);
+        let result = check_mission_complete(&mission, 5, |_| 60.0, 0.0, &mut rng);
         assert!(result.is_some());
         let r = result.unwrap();
         assert!(r.smuggle_caught);
@@ -772,12 +779,65 @@ mod tests {
             },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |_| 60.0, &mut rng);
+        let result = check_mission_complete(&mission, 5, |_| 60.0, 0.0, &mut rng);
         assert!(result.is_some());
         let r = result.unwrap();
         assert!(!r.smuggle_caught);
         assert!((r.reward - 10000.0).abs() < 0.01); // Full reward
         assert!(r.remove_cargo.is_some());
+    }
+
+    #[test]
+    fn test_smuggle_reduction_prevents_catch() {
+        // fine_chance=1.0 but smuggle_reduction=1.0 should prevent being caught
+        let mut rng = Rng::new(42);
+        let mission = Mission {
+            description: "test smuggle with hold".to_string(),
+            event_type: EventType::Smuggle {
+                destination: 5,
+                resource: Resource::Electronics,
+                amount_kg: 50.0,
+                reward: 10000.0,
+                fine_chance: 1.0,
+            },
+            accepted_time: 0.0,
+        };
+        // With 100% reduction, effective chance is 0.0 → never caught
+        let result = check_mission_complete(&mission, 5, |_| 60.0, 1.0, &mut rng);
+        assert!(result.is_some());
+        let r = result.unwrap();
+        assert!(!r.smuggle_caught);
+        assert!((r.reward - 10000.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_smuggle_partial_reduction() {
+        // fine_chance=0.5 with smuggle_reduction=0.6 → effective 0.2
+        let mission = Mission {
+            description: "test partial reduction".to_string(),
+            event_type: EventType::Smuggle {
+                destination: 5,
+                resource: Resource::Electronics,
+                amount_kg: 50.0,
+                reward: 10000.0,
+                fine_chance: 0.5,
+            },
+            accepted_time: 0.0,
+        };
+        // Effective chance = 0.5 * (1.0 - 0.6) = 0.2
+        // Run many times to verify statistical behavior
+        let mut caught_count = 0;
+        for seed in 0..100 {
+            let mut r = Rng::new(seed);
+            if let Some(result) = check_mission_complete(&mission, 5, |_| 60.0, 0.6, &mut r) {
+                if result.smuggle_caught {
+                    caught_count += 1;
+                }
+            }
+        }
+        // With effective chance 0.2, expect ~20 caught out of 100
+        assert!(caught_count > 5);
+        assert!(caught_count < 50);
     }
 
     #[test]
@@ -794,7 +854,7 @@ mod tests {
             },
             accepted_time: 0.0,
         };
-        assert!(check_mission_complete(&mission, 5, |_| 10.0, &mut rng).is_none());
+        assert!(check_mission_complete(&mission, 5, |_| 10.0, 0.0, &mut rng).is_none());
     }
 
     #[test]
@@ -805,7 +865,7 @@ mod tests {
             event_type: EventType::Survey { destination: 5, reward: 3000.0 },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |_| 0.0, &mut rng);
+        let result = check_mission_complete(&mission, 5, |_| 0.0, 0.0, &mut rng);
         assert!(result.is_some());
         assert!((result.unwrap().reward - 3000.0).abs() < 0.01);
     }
@@ -818,7 +878,7 @@ mod tests {
             event_type: EventType::Survey { destination: 5, reward: 3000.0 },
             accepted_time: 0.0,
         };
-        assert!(check_mission_complete(&mission, 3, |_| 0.0, &mut rng).is_none());
+        assert!(check_mission_complete(&mission, 3, |_| 0.0, 0.0, &mut rng).is_none());
     }
 
     #[test]
@@ -900,7 +960,7 @@ mod tests {
             },
             accepted_time: 0.0,
         };
-        let result = check_mission_complete(&mission, 5, |_| 60.0, &mut rng);
+        let result = check_mission_complete(&mission, 5, |_| 60.0, 0.0, &mut rng);
         assert!(result.is_some());
         assert!((result.unwrap().reward - 10000.0).abs() < 0.01);
     }

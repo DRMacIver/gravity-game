@@ -180,6 +180,7 @@ pub struct GameStats {
     pub play_time: f64,
     pub ships_bought: u32,
     pub upgrades_purchased: u32,
+    pub discovery_bonuses: f64,
 }
 
 impl Default for GameStats {
@@ -194,6 +195,7 @@ impl Default for GameStats {
             play_time: 0.0,
             ships_bought: 0,
             upgrades_purchased: 0,
+            discovery_bonuses: 0.0,
         }
     }
 }
@@ -672,7 +674,18 @@ impl Game {
                 let name = self.system.bodies[dest].name.clone();
                 self.notify(format!("Arrived at {name}"), NotificationLevel::Success, 5.0);
                 self.arrival_timer = 2.0;
-                self.stats.bodies_visited.insert(dest);
+                let is_new = self.stats.bodies_visited.insert(dest);
+                if is_new {
+                    let bonus = self.discovery_bonus(dest);
+                    self.ship.credits += bonus;
+                    self.stats.credits_earned += bonus;
+                    self.stats.discovery_bonuses += bonus;
+                    self.notify(
+                        format!("Discovered {name}! +{bonus:.0} cr"),
+                        NotificationLevel::Info,
+                        4.0,
+                    );
+                }
 
                 // Auto-zoom to a reasonable level for the destination
                 if let Some(orbit) = &self.system.bodies[dest].orbit {
@@ -734,6 +747,7 @@ impl Game {
                 mission,
                 current_body,
                 |r| self.ship.cargo_amount(r),
+                self.ship.smuggle_reduction(),
                 &mut self.rng,
             ) {
                 completed.push((i, result));
@@ -1375,6 +1389,13 @@ impl Game {
                 }
             }
         }
+    }
+
+    /// Calculate discovery bonus for visiting a new body.
+    /// Bonus scales with distance from the star (further = more rewarding).
+    fn discovery_bonus(&self, body_idx: usize) -> f64 {
+        let distance_au = self.system.approx_star_distance(body_idx);
+        50.0_f64.mul_add(distance_au, 200.0)
     }
 
     pub fn ship_position(&self) -> DVec2 {
@@ -2597,6 +2618,59 @@ mod tests {
             game.update(travel / game.time_warp + 1.0);
         }
         assert!(game.stats.bodies_visited.contains(&2));
+    }
+
+    #[test]
+    fn test_discovery_bonus_on_first_visit() {
+        let mut game = Game::new_tutorial();
+        let credits_before = game.ship.credits;
+        let discovery_before = game.stats.discovery_bonuses;
+        // Travel to a new body
+        game.select_destination(2);
+        game.launch_transfer();
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let travel = transfer.travel_time;
+            game.update(travel / game.time_warp + 1.0);
+        }
+        // First visit should award discovery bonus
+        assert!(game.stats.discovery_bonuses > discovery_before);
+        assert!(game.ship.credits > credits_before);
+    }
+
+    #[test]
+    fn test_no_discovery_bonus_on_revisit() {
+        let mut game = Game::new_tutorial();
+        // Pre-mark body 2 as visited
+        game.stats.bodies_visited.insert(2);
+        // Travel to body 2 (already visited)
+        game.select_destination(2);
+        game.launch_transfer();
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let travel = transfer.travel_time;
+            game.update(travel / game.time_warp + 1.0);
+        }
+        // No bonus — already visited
+        assert!((game.stats.discovery_bonuses - 0.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_discovery_bonus_scales_with_distance() {
+        let game = Game::new(42);
+        // Bodies further from star should give higher bonuses
+        let inhabited = game.system.inhabited_indices();
+        let mut bonuses: Vec<(usize, f64, f64)> = inhabited
+            .iter()
+            .map(|&idx| {
+                let dist = game.system.approx_star_distance(idx);
+                let bonus = game.discovery_bonus(idx);
+                (idx, dist, bonus)
+            })
+            .collect();
+        bonuses.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+        // First should have lower bonus than last
+        if bonuses.len() >= 2 {
+            assert!(bonuses.last().unwrap().2 > bonuses.first().unwrap().2);
+        }
     }
 
     #[test]

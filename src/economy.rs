@@ -205,6 +205,17 @@ impl SettlementType {
         matches!(self, Self::Factory | Self::TechHub | Self::TradeStation | Self::ResearchStation)
     }
 
+    /// Smuggling fine chance at this settlement type (0.0-1.0).
+    /// Frontier/trade settlements are lax; research/military are strict.
+    pub const fn smuggle_fine_chance(self) -> f64 {
+        match self {
+            Self::MiningOutpost | Self::IceHarvester | Self::AgriDome => 0.10,
+            Self::TradeStation | Self::Colony => 0.15,
+            Self::Refinery | Self::Factory => 0.20,
+            Self::TechHub | Self::BioLab | Self::ResearchStation => 0.30,
+        }
+    }
+
     #[allow(clippy::match_same_arms)]
     pub const fn consumes(self) -> &'static [Resource] {
         match self {
