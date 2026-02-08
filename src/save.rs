@@ -787,6 +787,7 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         is_tutorial: false,
         player_age: crate::game::PlayerAge::default(),
         tech: tech_state,
+        news_feed: Vec::new(),
     })
 }
 

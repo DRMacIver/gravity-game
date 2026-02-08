@@ -13,6 +13,7 @@ mod events;
 mod game;
 #[cfg(feature = "gui")]
 mod input_state;
+mod news;
 mod orbit;
 #[cfg(feature = "gui")]
 mod render;

@@ -8,6 +8,7 @@ use crate::events::{
     check_mission_complete, generate_events, generate_events_scaled, generate_tutorial_events,
     Event, EventType, Mission,
 };
+use crate::news::{self, NewsItem};
 use crate::orbit::AU;
 use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
@@ -240,6 +241,8 @@ pub struct Game {
     pub player_age: PlayerAge,
     /// Tech tree progress.
     pub tech: TechState,
+    /// Recent news broadcasts.
+    pub news_feed: Vec<NewsItem>,
 }
 
 #[allow(missing_docs)]
@@ -284,6 +287,7 @@ impl Game {
             is_tutorial: false,
             player_age: PlayerAge::default(),
             tech: TechState::all_unlocked(),
+            news_feed: Vec::new(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -339,6 +343,7 @@ impl Game {
             is_tutorial: true,
             player_age: PlayerAge::new(25.0),
             tech: TechState::all_unlocked(),
+            news_feed: Vec::new(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -455,6 +460,15 @@ impl Game {
                         self.stats.credits_earned,
                     )
                 };
+
+                // Generate news broadcasts and apply effects
+                if !self.is_tutorial {
+                    let new_news =
+                        news::generate_news(&self.system, dest, self.time, &mut self.rng);
+                    news::apply_news_effects(&new_news, &mut self.system);
+                    self.news_feed.extend(new_news);
+                    self.trim_news();
+                }
 
                 // Check mission completions
                 self.check_missions(dest);
@@ -1018,6 +1032,14 @@ impl Game {
         self.ship.credits -= cost;
         self.tech.research(tech);
         self.notify(format!("Researched: {}", tech.name()), NotificationLevel::Success, 3.0);
+    }
+
+    /// Trim news feed to the 20 most recent items.
+    pub fn trim_news(&mut self) {
+        if self.news_feed.len() > 20 {
+            let drain_count = self.news_feed.len() - 20;
+            self.news_feed.drain(..drain_count);
+        }
     }
 
     pub fn refuel(&mut self) {
@@ -2494,6 +2516,24 @@ mod tests {
         let mut game = Game::new(42);
         game.docked_at = None;
         assert!(game.available_ships().is_empty());
+    }
+
+    #[test]
+    fn test_trim_news() {
+        let mut game = Game::new(42);
+        // Fill with 25 dummy news items
+        for i in 0..25 {
+            game.news_feed.push(crate::news::NewsItem {
+                headline: format!("News {i}"),
+                body: "Body".to_string(),
+                timestamp: f64::from(i),
+                effect: None,
+            });
+        }
+        game.trim_news();
+        assert_eq!(game.news_feed.len(), 20);
+        // Most recent items should remain (items 5-24)
+        assert!(game.news_feed[0].headline.contains("News 5"));
     }
 
     #[test]
