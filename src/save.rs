@@ -17,6 +17,7 @@ use crate::game::{Camera, DragState, Game, GameState, GameStats, PlayerAge, UiPa
 use crate::insurance::{InsurancePolicy, InsurancePortfolio, InsuranceType};
 use crate::news::{NewsEffect, NewsItem};
 use crate::rng::Rng;
+use crate::scenario::ScenarioProgress;
 use crate::ship::{CargoItem, Ship};
 use crate::transfer::compute_transfers;
 use crate::world::SolarSystem;
@@ -201,6 +202,17 @@ fn create_schema(conn: &Connection) -> Result<(), SaveError> {
              effect_resource TEXT,
              effect_multiplier REAL,
              effect_settlement_type TEXT
+         );
+         CREATE TABLE IF NOT EXISTS scenario_progress (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             scenario_id INTEGER NOT NULL,
+             starting_credits REAL NOT NULL,
+             trades_at_start INTEGER NOT NULL,
+             missions_at_start INTEGER NOT NULL,
+             smuggle_complete INTEGER NOT NULL,
+             distress_complete INTEGER NOT NULL,
+             passenger_complete INTEGER NOT NULL,
+             scenario_won INTEGER NOT NULL DEFAULT 0
          );",
     )
     .sql()
@@ -357,6 +369,7 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
     conn.execute("DELETE FROM contraband_inventory", []).ok();
     conn.execute("DELETE FROM player_age", []).ok();
     conn.execute("DELETE FROM news_items", []).ok();
+    conn.execute("DELETE FROM scenario_progress", []).ok();
     conn.execute("DELETE FROM missions", [])?;
     conn.execute("DELETE FROM cargo", [])?;
     conn.execute("DELETE FROM saves", [])?;
@@ -673,6 +686,14 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
         conn.execute(
             "INSERT INTO news_items (save_id, headline, body, timestamp, effect_type, effect_body_idx, effect_resource, effect_multiplier, effect_settlement_type) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![item.headline, item.body, item.timestamp, etype, ebody, eresource, emult, esettlement],
+        ).sql()?;
+    }
+
+    // Save scenario progress
+    if let Some(ref progress) = game.scenario_progress {
+        conn.execute(
+            "INSERT INTO scenario_progress (save_id, scenario_id, starting_credits, trades_at_start, missions_at_start, smuggle_complete, distress_complete, passenger_complete, scenario_won) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![progress.scenario_id, progress.starting_credits, progress.trades_at_start, progress.missions_at_start, progress.smuggle_complete, progress.distress_complete, progress.passenger_complete, i32::from(game.scenario_won)],
         ).sql()?;
     }
 
@@ -1296,6 +1317,20 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         }
     }
 
+    // Load scenario progress (graceful if table missing — old saves)
+    let mut scenario_progress: Option<ScenarioProgress> = None;
+    let mut scenario_won = false;
+    if conn.prepare("SELECT 1 FROM scenario_progress LIMIT 1").is_ok() {
+        if let Ok(row) = conn.query_row(
+            "SELECT scenario_id, starting_credits, trades_at_start, missions_at_start, smuggle_complete, distress_complete, passenger_complete, scenario_won FROM scenario_progress WHERE save_id = 1",
+            [],
+            |row| Ok((row.get::<_, u32>(0)?, row.get::<_, f64>(1)?, row.get::<_, u32>(2)?, row.get::<_, u32>(3)?, row.get::<_, u32>(4)?, row.get::<_, u32>(5)?, row.get::<_, u32>(6)?, row.get::<_, i32>(7)?)),
+        ) {
+            scenario_progress = Some(ScenarioProgress { scenario_id: row.0, starting_credits: row.1, trades_at_start: row.2, missions_at_start: row.3, smuggle_complete: row.4, distress_complete: row.5, passenger_complete: row.6 });
+            scenario_won = row.7 != 0;
+        }
+    }
+
     // Generate events at current location
     let available_events = docked_at
         .map_or_else(Vec::new, |idx| crate::events::generate_events(&system, idx, time, &mut rng));
@@ -1336,8 +1371,8 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         news_feed,
         transit_event_cooldown: 0.0,
         pending_transit_event: None,
-        scenario_progress: None,
-        scenario_won: false,
+        scenario_progress,
+        scenario_won,
         reputation,
         crew,
         contract_board,
@@ -2450,6 +2485,53 @@ mod tests {
         for item in &loaded.news_feed {
             assert!(item.effect.is_none());
         }
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_scenario_progress() {
+        let path = temp_save_path("scenario_prog");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.scenario_progress = Some(ScenarioProgress {
+            scenario_id: 5,
+            starting_credits: 10_000.0,
+            trades_at_start: 3,
+            missions_at_start: 1,
+            smuggle_complete: 2,
+            distress_complete: 1,
+            passenger_complete: 4,
+        });
+        game.scenario_won = true;
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        let p = loaded.scenario_progress.unwrap();
+        assert_eq!(p.scenario_id, 5);
+        assert!((p.starting_credits - 10_000.0).abs() < f64::EPSILON);
+        assert_eq!(p.trades_at_start, 3);
+        assert_eq!(p.missions_at_start, 1);
+        assert_eq!(p.smuggle_complete, 2);
+        assert_eq!(p.distress_complete, 1);
+        assert_eq!(p.passenger_complete, 4);
+        assert!(loaded.scenario_won);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_no_scenario() {
+        let path = temp_save_path("no_scenario");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.scenario_progress = None;
+        game.scenario_won = false;
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert!(loaded.scenario_progress.is_none());
+        assert!(!loaded.scenario_won);
 
         let _ = fs::remove_file(&path);
     }
