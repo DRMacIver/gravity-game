@@ -173,6 +173,8 @@ pub struct GameStats {
     pub fuel_consumed: f64,
     pub distance_traveled: f64,
     pub play_time: f64,
+    pub ships_bought: u32,
+    pub upgrades_purchased: u32,
 }
 
 impl Default for GameStats {
@@ -185,6 +187,8 @@ impl Default for GameStats {
             fuel_consumed: 0.0,
             distance_traveled: 0.0,
             play_time: 0.0,
+            ships_bought: 0,
+            upgrades_purchased: 0,
         }
     }
 }
@@ -872,6 +876,22 @@ impl Game {
     }
 
     pub fn apply_upgrade(&mut self, upgrade: UpgradeType) {
+        if let Some(body_idx) = self.docked_at {
+            if let Some(settlement) = self.system.bodies[body_idx].settlement {
+                if !settlement.can_upgrade(upgrade) {
+                    self.notify(
+                        format!(
+                            "This {} can't service {} upgrades",
+                            settlement.name(),
+                            upgrade.name()
+                        ),
+                        NotificationLevel::Warning,
+                        3.0,
+                    );
+                    return;
+                }
+            }
+        }
         if self.ship.apply_upgrade(upgrade) {
             let msg = format!(
                 "{} upgraded to level {}",
@@ -884,7 +904,76 @@ impl Game {
                 }
             );
             self.notify(msg, NotificationLevel::Success, 3.0);
+            self.stats.upgrades_purchased = self.stats.upgrades_purchased.saturating_add(1);
         }
+    }
+
+    /// Check whether a specific upgrade can be performed at the current station.
+    pub fn can_upgrade_here(&self, upgrade: UpgradeType) -> bool {
+        let Some(body_idx) = self.docked_at else { return false };
+        let Some(settlement) = self.system.bodies[body_idx].settlement else { return true };
+        settlement.can_upgrade(upgrade)
+    }
+
+    /// Buy a new ship, selling the old one for its resale value.
+    ///
+    /// Cargo is transferred to the new ship if it fits; excess is lost.
+    /// Modules are NOT transferred (they're built into the old hull).
+    pub fn buy_ship(&mut self, class: crate::ship::ShipClass) {
+        let Some(body_idx) = self.docked_at else { return };
+        let body = &self.system.bodies[body_idx];
+        let Some(settlement) = body.settlement else { return };
+        if !settlement.sells_ships() {
+            self.notify("This station doesn't sell ships", NotificationLevel::Warning, 3.0);
+            return;
+        }
+        if !settlement.available_ships().contains(&class) {
+            self.notify(
+                format!("{}s aren't sold at this {}", class.name(), settlement.name()),
+                NotificationLevel::Warning,
+                3.0,
+            );
+            return;
+        }
+        let price = class.base_price();
+        let resale = self.ship.resale_value();
+        let net_cost = price - resale;
+        if self.ship.credits < net_cost {
+            self.notify(
+                format!("Need {net_cost:.0} cr (ship costs {price:.0}, trade-in {resale:.0})"),
+                NotificationLevel::Warning,
+                3.0,
+            );
+            return;
+        }
+        // Create new ship, transfer credits and cargo
+        let mut new_ship = crate::ship::Ship::new_class(class);
+        new_ship.credits = self.ship.credits - net_cost;
+        // Transfer cargo that fits
+        let mut transferred = 0.0_f64;
+        for item in &self.ship.cargo {
+            let fits = (new_ship.cargo_capacity - transferred).min(item.amount_kg);
+            if fits > 0.0 {
+                new_ship.add_cargo(item.resource, fits);
+                transferred += fits;
+            }
+        }
+        // Refuel new ship fully (included in purchase)
+        new_ship.fuel = new_ship.fuel_capacity;
+        self.ship = new_ship;
+        self.notify(
+            format!("Purchased {} for {net_cost:.0} cr (after trade-in)", class.name()),
+            NotificationLevel::Success,
+            3.0,
+        );
+        self.stats.ships_bought = self.stats.ships_bought.saturating_add(1);
+    }
+
+    /// Ship classes available for purchase at the current station.
+    pub fn available_ships(&self) -> Vec<crate::ship::ShipClass> {
+        let Some(body_idx) = self.docked_at else { return Vec::new() };
+        let Some(settlement) = self.system.bodies[body_idx].settlement else { return Vec::new() };
+        settlement.available_ships().to_vec()
     }
 
     pub fn refuel(&mut self) {
@@ -1186,10 +1275,15 @@ mod tests {
     #[test]
     fn test_apply_upgrade() {
         let mut game = Game::new(42);
+        // Ensure docked at a settlement that supports engine upgrades
+        if let Some(idx) = game.docked_at {
+            game.system.bodies[idx].settlement = Some(crate::economy::SettlementType::Factory);
+        }
         game.ship.credits = 1_000_000.0;
         let old_level = game.ship.engine_level;
         game.apply_upgrade(UpgradeType::Engine);
         assert_eq!(game.ship.engine_level, old_level + 1);
+        assert_eq!(game.stats.upgrades_purchased, 1);
     }
 
     #[test]
@@ -1414,6 +1508,10 @@ mod tests {
     #[test]
     fn test_upgrade_fuel_tank_notification() {
         let mut game = Game::new(42);
+        // Refinery supports fuel tank upgrades
+        if let Some(idx) = game.docked_at {
+            game.system.bodies[idx].settlement = Some(crate::economy::SettlementType::Refinery);
+        }
         game.ship.credits = 1_000_000.0;
         game.apply_upgrade(UpgradeType::FuelTank);
         assert!(game.notifications.iter().any(|n| n.message.contains("Fuel Tanks")));
@@ -1422,6 +1520,10 @@ mod tests {
     #[test]
     fn test_upgrade_cargo_notification() {
         let mut game = Game::new(42);
+        // Factory supports cargo hold upgrades
+        if let Some(idx) = game.docked_at {
+            game.system.bodies[idx].settlement = Some(crate::economy::SettlementType::Factory);
+        }
         game.ship.credits = 1_000_000.0;
         game.apply_upgrade(UpgradeType::CargoHold);
         assert!(game.notifications.iter().any(|n| n.message.contains("Cargo Hold")));
@@ -1430,6 +1532,10 @@ mod tests {
     #[test]
     fn test_upgrade_nav_notification() {
         let mut game = Game::new(42);
+        // TechHub supports navigation upgrades
+        if let Some(idx) = game.docked_at {
+            game.system.bodies[idx].settlement = Some(crate::economy::SettlementType::TechHub);
+        }
         game.ship.credits = 1_000_000.0;
         game.apply_upgrade(UpgradeType::Navigation);
         assert!(game.notifications.iter().any(|n| n.message.contains("Navigation")));
@@ -2226,5 +2332,123 @@ mod tests {
         let initial = game.player_age.bio_age_years();
         game.update(10.0);
         assert!(game.player_age.bio_age_years() > initial);
+    }
+
+    #[test]
+    fn test_can_upgrade_here() {
+        let game = Game::new_tutorial();
+        // Tutorial starts at IceHarvester (Alpha Station)
+        // IceHarvester can't do engine or navigation upgrades
+        assert!(!game.can_upgrade_here(UpgradeType::Engine));
+        assert!(!game.can_upgrade_here(UpgradeType::Navigation));
+        // But can do fuel tank upgrades (MiningOutpost supports it — but IceHarvester doesn't)
+        // IceHarvester: not in any upgrade list, so all should be false
+        assert!(!game.can_upgrade_here(UpgradeType::CargoHold));
+    }
+
+    #[test]
+    fn test_upgrade_blocked_by_colony() {
+        let mut game = Game::new(42);
+        if let Some(idx) = game.docked_at {
+            game.system.bodies[idx].settlement = Some(crate::economy::SettlementType::Colony);
+        }
+        game.ship.credits = 1_000_000.0;
+        let level_before = game.ship.engine_level;
+        game.apply_upgrade(UpgradeType::Engine);
+        // Should be blocked — Colony can't do engine upgrades
+        assert_eq!(game.ship.engine_level, level_before);
+        assert!(game.notifications.iter().any(|n| n.message.contains("can't service")));
+    }
+
+    #[test]
+    fn test_buy_ship_at_trade_station() {
+        let mut game = Game::new(42);
+        if let Some(idx) = game.docked_at {
+            game.system.bodies[idx].settlement = Some(crate::economy::SettlementType::TradeStation);
+        }
+        game.ship.credits = 500_000.0;
+        game.buy_ship(crate::ship::ShipClass::Explorer);
+        assert_eq!(game.ship.ship_class, crate::ship::ShipClass::Explorer);
+        assert_eq!(game.stats.ships_bought, 1);
+    }
+
+    #[test]
+    fn test_buy_ship_not_enough_credits() {
+        let mut game = Game::new(42);
+        if let Some(idx) = game.docked_at {
+            game.system.bodies[idx].settlement = Some(crate::economy::SettlementType::TradeStation);
+        }
+        game.ship.credits = 100.0;
+        game.buy_ship(crate::ship::ShipClass::Liner);
+        // Should fail — not enough credits
+        assert_ne!(game.ship.ship_class, crate::ship::ShipClass::Liner);
+        assert_eq!(game.stats.ships_bought, 0);
+    }
+
+    #[test]
+    fn test_buy_ship_no_shipyard() {
+        let mut game = Game::new(42);
+        if let Some(idx) = game.docked_at {
+            game.system.bodies[idx].settlement = Some(crate::economy::SettlementType::Colony);
+        }
+        game.ship.credits = 500_000.0;
+        game.buy_ship(crate::ship::ShipClass::Explorer);
+        // Should fail — Colony doesn't sell ships
+        assert_ne!(game.ship.ship_class, crate::ship::ShipClass::Explorer);
+    }
+
+    #[test]
+    fn test_buy_ship_class_not_available() {
+        let mut game = Game::new(42);
+        if let Some(idx) = game.docked_at {
+            // Factory only sells Shuttle, Freighter, Hauler
+            game.system.bodies[idx].settlement = Some(crate::economy::SettlementType::Factory);
+        }
+        game.ship.credits = 500_000.0;
+        game.buy_ship(crate::ship::ShipClass::Liner);
+        // Should fail — Liner not available at Factory
+        assert_ne!(game.ship.ship_class, crate::ship::ShipClass::Liner);
+    }
+
+    #[test]
+    fn test_buy_ship_transfers_cargo() {
+        let mut game = Game::new(42);
+        if let Some(idx) = game.docked_at {
+            game.system.bodies[idx].settlement = Some(crate::economy::SettlementType::TradeStation);
+        }
+        game.ship.credits = 500_000.0;
+        game.ship.add_cargo(Resource::Water, 100.0);
+        game.buy_ship(crate::ship::ShipClass::Freighter);
+        assert_eq!(game.ship.ship_class, crate::ship::ShipClass::Freighter);
+        // Cargo should be transferred
+        let water = game.ship.cargo.iter().find(|c| c.resource == Resource::Water);
+        assert!(water.is_some());
+    }
+
+    #[test]
+    fn test_buy_ship_not_docked() {
+        let mut game = Game::new(42);
+        game.docked_at = None;
+        game.ship.credits = 500_000.0;
+        game.buy_ship(crate::ship::ShipClass::Explorer);
+        // Should do nothing — not docked
+        assert_ne!(game.ship.ship_class, crate::ship::ShipClass::Explorer);
+    }
+
+    #[test]
+    fn test_available_ships() {
+        let mut game = Game::new(42);
+        if let Some(idx) = game.docked_at {
+            game.system.bodies[idx].settlement = Some(crate::economy::SettlementType::TradeStation);
+        }
+        let ships = game.available_ships();
+        assert_eq!(ships.len(), 6);
+    }
+
+    #[test]
+    fn test_available_ships_not_docked() {
+        let mut game = Game::new(42);
+        game.docked_at = None;
+        assert!(game.available_ships().is_empty());
     }
 }

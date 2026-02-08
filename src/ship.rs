@@ -214,6 +214,7 @@ pub const fn smuggle_detection_reduction(level: u32) -> f64 {
 
 /// Ship class defines base stats and module slot count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
 pub enum ShipClass {
     Shuttle,
     Freighter,
@@ -232,6 +233,7 @@ pub const ALL_SHIP_CLASSES: &[ShipClass] = &[
     ShipClass::Liner,
 ];
 
+#[allow(missing_docs)]
 impl ShipClass {
     pub const fn name(self) -> &'static str {
         match self {

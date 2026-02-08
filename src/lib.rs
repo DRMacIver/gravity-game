@@ -19,6 +19,7 @@ mod render;
 mod rng;
 mod route;
 mod save;
+mod scenario;
 mod ship;
 mod transfer;
 mod tutorial;
@@ -138,7 +139,7 @@ pub mod test_harness {
         draw_main_menu, menu_button, run_game_frame, run_tutorial_frame, FrameResult, MenuChoice,
     };
     pub use crate::route::{Route, RouteHop};
-    pub use crate::ship::UpgradeType;
+    pub use crate::ship::{ShipClass, UpgradeType};
     pub use crate::transfer::{compute_transfers, TransferOption};
     pub use crate::tutorial::{TutorialPhase, TutorialState, TutorialStep};
     pub use crate::world::BodyType;

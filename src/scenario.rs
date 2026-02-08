@@ -187,12 +187,13 @@ pub fn check_victory(
         }
         VictoryCondition::InstallModules(n) => game.ship.modules.len() as u32 >= *n,
         VictoryCondition::PurchaseUpgrade => {
-            game.ship.engine_level > 1
+            game.stats.upgrades_purchased > 0
+                || game.ship.engine_level > 1
                 || game.ship.fuel_tank_level > 1
                 || game.ship.cargo_level > 1
                 || game.ship.nav_level > 1
         }
-        VictoryCondition::BuyShip => game.ship.ship_class != ShipClass::Shuttle,
+        VictoryCondition::BuyShip => game.stats.ships_bought > 0,
         VictoryCondition::CompleteSmugglingRuns(n) => progress.smuggle_complete >= *n,
         VictoryCondition::CompleteDistressMissions(n) => progress.distress_complete >= *n,
         VictoryCondition::HoldResource { amount_kg } => {

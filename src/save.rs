@@ -120,7 +120,9 @@ fn create_schema(conn: &Connection) -> Result<(), SaveError> {
              credits_earned REAL NOT NULL,
              fuel_consumed REAL NOT NULL,
              distance_traveled REAL NOT NULL,
-             play_time REAL NOT NULL
+             play_time REAL NOT NULL,
+             ships_bought INTEGER NOT NULL DEFAULT 0,
+             upgrades_purchased INTEGER NOT NULL DEFAULT 0
          );",
     )
     .sql()
@@ -323,7 +325,7 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
         .collect::<Vec<_>>()
         .join(",");
     conn.execute(
-        "INSERT INTO stats (save_id, bodies_visited, trades_completed, missions_completed, credits_earned, fuel_consumed, distance_traveled, play_time) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO stats (save_id, bodies_visited, trades_completed, missions_completed, credits_earned, fuel_consumed, distance_traveled, play_time, ships_bought, upgrades_purchased) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             visited_str,
             game.stats.trades_completed,
@@ -332,6 +334,8 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
             game.stats.fuel_consumed,
             game.stats.distance_traveled,
             game.stats.play_time,
+            game.stats.ships_bought,
+            game.stats.upgrades_purchased,
         ],
     ).sql()?;
 
@@ -694,6 +698,17 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
                 game_stats.fuel_consumed = fuel;
                 game_stats.distance_traveled = distance;
                 game_stats.play_time = play;
+            }
+        }
+        // Load new stat columns (graceful if missing in old saves)
+        if let Ok(mut stmt) =
+            conn.prepare("SELECT ships_bought, upgrades_purchased FROM stats WHERE save_id = 1")
+        {
+            if let Ok(Some((sb, up))) =
+                stmt.query_row([], |row| Ok(Some((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?))))
+            {
+                game_stats.ships_bought = sb;
+                game_stats.upgrades_purchased = up;
             }
         }
     }

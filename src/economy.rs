@@ -151,6 +151,60 @@ impl SettlementType {
         }
     }
 
+    /// Whether this settlement type sells ships.
+    ///
+    /// Only advanced settlements with shipyard capacity can sell ships.
+    pub const fn sells_ships(self) -> bool {
+        matches!(self, Self::TradeStation | Self::Factory | Self::TechHub)
+    }
+
+    /// Ship classes available for purchase at this settlement type.
+    pub const fn available_ships(self) -> &'static [crate::ship::ShipClass] {
+        use crate::ship::ShipClass;
+        match self {
+            Self::TradeStation => &[
+                ShipClass::Shuttle,
+                ShipClass::Freighter,
+                ShipClass::Courier,
+                ShipClass::Explorer,
+                ShipClass::Hauler,
+                ShipClass::Liner,
+            ],
+            Self::Factory => &[ShipClass::Shuttle, ShipClass::Freighter, ShipClass::Hauler],
+            Self::TechHub => &[ShipClass::Courier, ShipClass::Explorer, ShipClass::Liner],
+            _ => &[],
+        }
+    }
+
+    /// Whether this settlement can service a given upgrade type.
+    ///
+    /// Not all settlements have the facilities for every upgrade.
+    pub const fn can_upgrade(self, upgrade: crate::ship::UpgradeType) -> bool {
+        use crate::ship::UpgradeType;
+        match upgrade {
+            // Engines require a Factory (manufacturing) or TechHub (R&D).
+            UpgradeType::Engine => matches!(self, Self::Factory | Self::TechHub),
+            // Fuel tanks can be expanded at most industrial settlements.
+            UpgradeType::FuelTank => matches!(
+                self,
+                Self::Factory | Self::Refinery | Self::TradeStation | Self::MiningOutpost
+            ),
+            // Cargo holds need structural work — factories, refineries, trade stations.
+            UpgradeType::CargoHold => {
+                matches!(self, Self::Factory | Self::Refinery | Self::TradeStation)
+            }
+            // Navigation upgrades require electronics expertise.
+            UpgradeType::Navigation => {
+                matches!(self, Self::TechHub | Self::ResearchStation | Self::TradeStation)
+            }
+        }
+    }
+
+    /// Whether this settlement can install or upgrade modules.
+    pub const fn can_install_modules(self) -> bool {
+        matches!(self, Self::Factory | Self::TechHub | Self::TradeStation | Self::ResearchStation)
+    }
+
     #[allow(clippy::match_same_arms)]
     pub const fn consumes(self) -> &'static [Resource] {
         match self {
@@ -468,5 +522,67 @@ mod tests {
         if let Some((idx, _)) = result {
             assert_ne!(idx, inhabited[0]);
         }
+    }
+
+    #[test]
+    fn test_sells_ships() {
+        assert!(SettlementType::TradeStation.sells_ships());
+        assert!(SettlementType::Factory.sells_ships());
+        assert!(SettlementType::TechHub.sells_ships());
+        assert!(!SettlementType::MiningOutpost.sells_ships());
+        assert!(!SettlementType::Colony.sells_ships());
+        assert!(!SettlementType::AgriDome.sells_ships());
+        assert!(!SettlementType::IceHarvester.sells_ships());
+        assert!(!SettlementType::Refinery.sells_ships());
+        assert!(!SettlementType::BioLab.sells_ships());
+        assert!(!SettlementType::ResearchStation.sells_ships());
+    }
+
+    #[test]
+    fn test_available_ships() {
+        let ts = SettlementType::TradeStation.available_ships();
+        assert_eq!(ts.len(), 6); // All ship classes
+        let factory = SettlementType::Factory.available_ships();
+        assert_eq!(factory.len(), 3); // Shuttle, Freighter, Hauler
+        let tech = SettlementType::TechHub.available_ships();
+        assert_eq!(tech.len(), 3); // Courier, Explorer, Liner
+        let mine = SettlementType::MiningOutpost.available_ships();
+        assert!(mine.is_empty());
+    }
+
+    #[test]
+    fn test_can_upgrade() {
+        use crate::ship::UpgradeType;
+        // Factory can do engines and fuel tanks and cargo
+        assert!(SettlementType::Factory.can_upgrade(UpgradeType::Engine));
+        assert!(SettlementType::Factory.can_upgrade(UpgradeType::FuelTank));
+        assert!(SettlementType::Factory.can_upgrade(UpgradeType::CargoHold));
+        assert!(!SettlementType::Factory.can_upgrade(UpgradeType::Navigation));
+        // TechHub can do engines and navigation
+        assert!(SettlementType::TechHub.can_upgrade(UpgradeType::Engine));
+        assert!(SettlementType::TechHub.can_upgrade(UpgradeType::Navigation));
+        assert!(!SettlementType::TechHub.can_upgrade(UpgradeType::FuelTank));
+        // ResearchStation: navigation only
+        assert!(SettlementType::ResearchStation.can_upgrade(UpgradeType::Navigation));
+        assert!(!SettlementType::ResearchStation.can_upgrade(UpgradeType::Engine));
+        // Colony can't do any upgrades
+        assert!(!SettlementType::Colony.can_upgrade(UpgradeType::Engine));
+        assert!(!SettlementType::Colony.can_upgrade(UpgradeType::FuelTank));
+        assert!(!SettlementType::Colony.can_upgrade(UpgradeType::CargoHold));
+        assert!(!SettlementType::Colony.can_upgrade(UpgradeType::Navigation));
+    }
+
+    #[test]
+    fn test_can_install_modules() {
+        assert!(SettlementType::Factory.can_install_modules());
+        assert!(SettlementType::TechHub.can_install_modules());
+        assert!(SettlementType::TradeStation.can_install_modules());
+        assert!(SettlementType::ResearchStation.can_install_modules());
+        assert!(!SettlementType::Colony.can_install_modules());
+        assert!(!SettlementType::MiningOutpost.can_install_modules());
+        assert!(!SettlementType::AgriDome.can_install_modules());
+        assert!(!SettlementType::IceHarvester.can_install_modules());
+        assert!(!SettlementType::Refinery.can_install_modules());
+        assert!(!SettlementType::BioLab.can_install_modules());
     }
 }
