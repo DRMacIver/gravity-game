@@ -66,7 +66,7 @@ impl TutorialStep {
     }
 }
 
-const INTRO_PAGES: u8 = 4;
+pub const INTRO_PAGES: u8 = 4;
 
 /// Get the text for a tutorial intro page.
 pub const fn intro_page_text(page: u8) -> &'static str {
@@ -74,7 +74,7 @@ pub const fn intro_page_text(page: u8) -> &'static str {
         0 => "GRAVITY\n\nYou are a space trader in a small solar system.\nBuy resources at stations where they're cheap,\nfly to stations where they're expensive,\nand sell for profit.",
         1 => "CONTROLS\n\nDrag or WASD to pan the map. Scroll to zoom.\nClick bodies to select destinations.\nPress Enter to launch transfers.\n+/- to speed up or slow down time.",
         2 => "THE PANELS\n\nThe right panel shows Market, Events, Upgrades, and Missions.\nUse Tab to switch between them.\nGreen resources are produced here (cheap to buy).\nYellow resources are consumed here (expensive).",
-        _ => "YOUR MISSION\n\nBuy Water at your starting station (it's cheap here).\nFly to another station and sell it for a profit.\nThen explore the system and build your trading empire!\n\nPress Enter to begin.",
+        _ => "YOUR MISSION\n\nAlpha Station is an Ice Harvester — Water is cheap here (green).\nFly to Beta Colony and sell it there (they need Water — yellow).\nThen explore the system and build your trading empire!\n\nPress Enter to begin.",
     }
 }
 
@@ -180,9 +180,11 @@ impl TutorialState {
                 "You're a space trader docked at Alpha Station. Let's make some money."
             }
             TutorialStep::ViewMarket => {
-                "This is the Market panel. You can buy and sell resources here."
+                "The Market. Green = produced here (cheap). Yellow = consumed (expensive)."
             }
-            TutorialStep::BuyGoods => "Water is cheap here. Buy some to sell elsewhere!",
+            TutorialStep::BuyGoods => {
+                "Water is cheap here (green = produced). Buy some to sell at Beta Colony!"
+            }
             TutorialStep::MapNavigation => {
                 "Good. Now find somewhere to sell. Drag or WASD to pan, scroll to zoom."
             }
@@ -194,20 +196,30 @@ impl TutorialState {
                 "You're on your way! Watch your ship follow the transfer orbit."
             }
             TutorialStep::SellGoods => {
-                "You've arrived! Open the Market and sell your goods for a profit."
+                "You've arrived! Water is expensive here (yellow). Sell it for profit!"
             }
-            TutorialStep::CheckEvents => "Check the Events tab for opportunities like missions.",
-            TutorialStep::AcceptMission => "Accept a mission to earn extra credits.",
-            TutorialStep::Refuel => "Your fuel is getting low. Press R to refuel at this station.",
-            TutorialStep::ViewUpgrades => "Open Upgrades to see ship improvements you can buy.",
-            TutorialStep::UseSuggestions => "Press O to see suggested trade destinations.",
+            TutorialStep::CheckEvents => {
+                "Events offer missions with bonus rewards. Check the Events tab."
+            }
+            TutorialStep::AcceptMission => {
+                "Missions pay extra on top of trading. Accept one to boost your income."
+            }
+            TutorialStep::Refuel => "Fuel costs 0.5 cr/kg. Press R to top up for longer trips.",
+            TutorialStep::ViewUpgrades => {
+                "Better engines reach more distant, profitable stations. Check Upgrades."
+            }
+            TutorialStep::UseSuggestions => {
+                "Press O to see affordable destinations sorted by fuel cost."
+            }
             TutorialStep::CompleteMission => {
-                "Fly to the mission destination to complete it and earn your reward."
+                "Deliver to the mission destination to earn your reward. Use O for routes."
             }
             TutorialStep::Explore => {
-                "Well done! You've mastered the basics. Explore the system freely!"
+                "You've got the basics! The Profit column shows where to sell each resource."
             }
-            TutorialStep::Complete => "Tutorial complete! You're ready to trade across the system.",
+            TutorialStep::Complete => {
+                "Tutorial complete! Check Stats for Trade Empire goals. Esc twice to exit."
+            }
         }
     }
 

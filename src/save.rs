@@ -683,6 +683,7 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         prev_mouse_pos: None,
         last_prices: HashMap::new(),
         stats: game_stats,
+        compare_mode: false,
     })
 }
 

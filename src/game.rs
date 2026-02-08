@@ -174,6 +174,8 @@ pub struct Game {
     /// Last-seen buy prices: (`body_idx`, resource) -> price, for trend indicators.
     pub last_prices: HashMap<(usize, Resource), f64>,
     pub stats: GameStats,
+    /// Whether the price comparison overlay is shown on the market panel.
+    pub compare_mode: bool,
 }
 
 #[allow(missing_docs)]
@@ -214,6 +216,7 @@ impl Game {
             prev_mouse_pos: None,
             last_prices: HashMap::new(),
             stats: GameStats::default(),
+            compare_mode: false,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -267,6 +270,7 @@ impl Game {
             prev_mouse_pos: None,
             last_prices: HashMap::new(),
             stats: GameStats::default(),
+            compare_mode: false,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -445,6 +449,26 @@ impl Game {
         let current =
             self.system.bodies[body_idx].market.as_ref().and_then(|m| m.buy_price(resource))?;
         Some(current - *last)
+    }
+
+    /// Get sell prices at visited stations for a resource (excluding current station).
+    /// Returns `(body_idx, name, buy_price, sell_price)` sorted by sell price descending.
+    pub fn visited_station_prices(&self, resource: Resource) -> Vec<(usize, String, f64, f64)> {
+        let current = self.docked_at.unwrap_or(usize::MAX);
+        let mut results = Vec::new();
+        for &idx in &self.stats.bodies_visited {
+            if idx == current {
+                continue;
+            }
+            if let Some(market) = &self.system.bodies[idx].market {
+                let buy_price = market.buy_price(resource).unwrap_or(0.0);
+                let sell_price = market.sell_price(resource).unwrap_or(0.0);
+                let name = self.system.bodies[idx].name.clone();
+                results.push((idx, name, buy_price, sell_price));
+            }
+        }
+        results.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
+        results
     }
 
     /// Clear highlight state (called on destination selection, cancel, tab switch).
@@ -1960,5 +1984,61 @@ mod tests {
             game.update(travel / game.time_warp + 1.0);
         }
         assert!(game.stats.bodies_visited.contains(&2));
+    }
+
+    #[test]
+    fn test_compare_mode_default() {
+        let game = Game::new(42);
+        assert!(!game.compare_mode);
+    }
+
+    #[test]
+    fn test_compare_mode_tutorial_default() {
+        let game = Game::new_tutorial();
+        assert!(!game.compare_mode);
+    }
+
+    #[test]
+    fn test_visited_station_prices_empty() {
+        let game = Game::new_tutorial();
+        let prices = game.visited_station_prices(Resource::Water);
+        // Only starting body is visited, which is excluded as current
+        assert!(prices.is_empty());
+    }
+
+    #[test]
+    fn test_visited_station_prices_with_visits() {
+        let mut game = Game::new_tutorial();
+        game.stats.bodies_visited.insert(2);
+        let prices = game.visited_station_prices(Resource::Water);
+        assert!(!prices.is_empty());
+        // Should have body_idx, name, buy_price, sell_price
+        let (idx, name, buy, sell) = &prices[0];
+        assert_eq!(*idx, 2);
+        assert!(!name.is_empty());
+        assert!(*buy > 0.0);
+        assert!(*sell > 0.0);
+    }
+
+    #[test]
+    fn test_visited_station_prices_excludes_current() {
+        let mut game = Game::new_tutorial();
+        let docked = game.docked_at.unwrap();
+        game.stats.bodies_visited.insert(docked);
+        game.stats.bodies_visited.insert(2);
+        let prices = game.visited_station_prices(Resource::Water);
+        // Current station should NOT be in results
+        assert!(prices.iter().all(|(idx, _, _, _)| *idx != docked));
+    }
+
+    #[test]
+    fn test_visited_station_prices_sorted_by_sell() {
+        let mut game = Game::new_tutorial();
+        game.stats.bodies_visited.insert(2);
+        game.stats.bodies_visited.insert(3);
+        let prices = game.visited_station_prices(Resource::Water);
+        if prices.len() >= 2 {
+            assert!(prices[0].3 >= prices[1].3);
+        }
     }
 }

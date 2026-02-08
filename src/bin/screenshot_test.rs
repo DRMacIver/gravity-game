@@ -150,12 +150,13 @@ async fn phase_tutorial(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u32)>
         }};
     }
 
-    // === Intro pages (3 pages) ===
-    for page in 0..3u8 {
+    // === Intro pages (4 pages) ===
+    for page in 0..4u8 {
         let name = match page {
             0 => "intro_page_0",
             1 => "intro_page_1",
-            _ => "intro_page_2",
+            2 => "intro_page_2",
+            _ => "intro_page_3",
         };
         frame!(InputState::empty(0.016), capture name);
         frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Enter));
@@ -316,6 +317,27 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_market");
     next_frame().await;
+
+    // --- Price comparison mode (C key toggle) ---
+    game.stats.bodies_visited.insert(2);
+    game.stats.bodies_visited.insert(3);
+    game.compare_mode = true;
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_compare_mode");
+    next_frame().await;
+    game.compare_mode = false;
+
+    // --- Compare mode with no visited stations ---
+    let saved_visited = game.stats.bodies_visited.clone();
+    game.stats.bodies_visited.clear();
+    game.stats.bodies_visited.insert(game.docked_at.unwrap());
+    game.compare_mode = true;
+    game.ui_panel = Some(UiPanel::Market);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    game.compare_mode = false;
+    game.stats.bodies_visited = saved_visited;
 
     // --- Layout coordinates for inhabited body panels ---
     // header_h=110 for inhabited bodies, tabs at y=120, after tabs y=153
@@ -903,12 +925,25 @@ async fn phase_normal_game(screenshots: &mut Vec<(&'static str, Vec<u8>, u32, u3
     run_game_frame(&mut game, &space_input);
     next_frame().await;
 
-    // --- Tab cycle through panels ---
+    // --- C key toggle compare mode ---
+    game.ui_panel = Some(UiPanel::Market);
+    let c_on = InputState::empty(0.016).with_key_pressed(KeyCode::C);
+    run_game_frame(&mut game, &c_on);
+    assert!(game.compare_mode);
+    next_frame().await;
+    let c_off = InputState::empty(0.016).with_key_pressed(KeyCode::C);
+    run_game_frame(&mut game, &c_off);
+    assert!(!game.compare_mode);
+    next_frame().await;
+
+    // --- Tab cycle through panels (resets compare_mode) ---
+    game.compare_mode = true;
     for _ in 0..5 {
         let tab_input = InputState::empty(0.016).with_key_pressed(KeyCode::Tab);
         run_game_frame(&mut game, &tab_input);
         next_frame().await;
     }
+    assert!(!game.compare_mode);
 
     // --- R to refuel ---
     let r_input = InputState::empty(0.016).with_key_pressed(KeyCode::R);

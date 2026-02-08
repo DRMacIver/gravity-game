@@ -352,7 +352,7 @@ impl SolarSystem {
                 settlement: None,
                 market: None,
             },
-            // Alpha Station — 0.8 AU, Mining Outpost
+            // Alpha Station — 0.8 AU, Ice Harvester (produces Water, cheap to buy)
             Body {
                 name: "Alpha Station".to_string(),
                 mass: 5.972e24,
@@ -361,10 +361,10 @@ impl SolarSystem {
                 parent: Some(0),
                 orbit: Some(OrbitalElements::new(AU * 0.8, 0.02, 0.0, 0.0, STAR_MASS)),
                 inhabited: true,
-                settlement: Some(SettlementType::MiningOutpost),
-                market: Some(Market::generate(SettlementType::MiningOutpost, &mut rng)),
+                settlement: Some(SettlementType::IceHarvester),
+                market: Some(Market::generate(SettlementType::IceHarvester, &mut rng)),
             },
-            // Beta Colony — 1.5 AU, Trade Station
+            // Beta Colony — 1.5 AU, Colony (consumes Water, expensive to sell)
             // Positioned so that a near-Hohmann transfer from Alpha at t=0 is feasible.
             // Ideal start angle ≈ 59° for a 225-day Hohmann from 0.8→1.5 AU.
             Body {
@@ -375,8 +375,8 @@ impl SolarSystem {
                 parent: Some(0),
                 orbit: Some(OrbitalElements::new(AU * 1.5, 0.02, 0.0, 1.033, STAR_MASS)),
                 inhabited: true,
-                settlement: Some(SettlementType::TradeStation),
-                market: Some(Market::generate(SettlementType::TradeStation, &mut rng)),
+                settlement: Some(SettlementType::Colony),
+                market: Some(Market::generate(SettlementType::Colony, &mut rng)),
             },
             // Gamma Hub — 3.0 AU, Tech Hub
             // Positioned for a near-Hohmann from Alpha at t=0.

@@ -1,11 +1,11 @@
 use macroquad::prelude::*;
 
-use crate::economy::best_sell_elsewhere;
+use crate::economy::{best_sell_elsewhere, ALL_RESOURCES};
 use crate::game::{Game, GameState, UiPanel};
 use crate::input_state::InputState;
 use crate::orbit::AU;
 use crate::ship::{UpgradeType, ALL_UPGRADES};
-use crate::tutorial::{intro_page_text, TutorialPhase, TutorialState};
+use crate::tutorial::{intro_page_text, TutorialPhase, TutorialState, INTRO_PAGES};
 use crate::world::BodyType;
 
 const BG: Color = Color::new(0.02, 0.02, 0.05, 1.0);
@@ -266,7 +266,7 @@ fn draw_tutorial_intro(tut: &TutorialState) {
     }
 
     // Page indicator
-    let indicator = format!("Page {}/{}", page + 1, 3);
+    let indicator = format!("Page {}/{}", page + 1, INTRO_PAGES);
     draw_text(&indicator, sw / 2.0 - 30.0, sh - 60.0, 18.0, DIM_TEXT);
     draw_text("[Enter] Continue  [Esc] Exit", sw / 2.0 - 120.0, sh - 35.0, 18.0, DIM_TEXT);
 }
@@ -464,8 +464,14 @@ fn handle_input(game: &mut Game, input: &InputState) {
         game.cancel_transfer();
     }
 
+    // C key toggles price comparison in market panel
+    if input.is_key_pressed(KeyCode::C) && matches!(game.state, GameState::Docked) {
+        game.compare_mode = !game.compare_mode;
+    }
+
     // Tab cycle panels
     if input.is_key_pressed(KeyCode::Tab) && matches!(game.state, GameState::Docked) {
+        game.compare_mode = false;
         game.ui_panel = match &game.ui_panel {
             Some(UiPanel::Market) => Some(UiPanel::Events),
             Some(UiPanel::Events) => Some(UiPanel::Upgrades),
@@ -942,6 +948,7 @@ fn draw_docked_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
         if input.is_mouse_button_pressed(MouseButton::Left) {
             let (mx, my) = input.mouse_position();
             if mx >= tx && mx <= tx + tab_w && my >= y && my <= y + 28.0 {
+                game.compare_mode = false;
                 game.ui_panel = Some(match i {
                     0 => UiPanel::Market,
                     1 => UiPanel::Events,
@@ -970,8 +977,14 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
     };
 
     let panel_h = sh - y - 5.0;
-    draw_panel_bg(px, y, PANEL_W, panel_h, "MARKET");
+    let header = if game.compare_mode { "PRICE COMPARISON [C]" } else { "MARKET [C] Compare" };
+    draw_panel_bg(px, y, PANEL_W, panel_h, header);
     y += 25.0;
+
+    if game.compare_mode {
+        draw_price_comparison(game, px, y, sh);
+        return;
+    }
 
     // Trade amount selector
     draw_text(
@@ -1081,11 +1094,15 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
             draw_text(&format!("{:.1}", entry.sell_price()), px + 185.0, y + 18.0, 17.0, TEXT);
 
             // Profit column: best sell price elsewhere minus buy price here
-            let profit_text = best_sell_elsewhere(entry.resource, body_idx, &game.system)
-                .map_or_else(String::new, |(_, best_sell)| {
-                    let margin = best_sell - entry.buy_price();
-                    format!("{margin:+.0}")
-                });
+            let (profit_text, profit_dest) =
+                best_sell_elsewhere(entry.resource, body_idx, &game.system)
+                    .map(|(idx, best_sell)| {
+                        let margin = best_sell - entry.buy_price();
+                        let name = &game.system.bodies[idx].name;
+                        let short = if name.len() > 5 { &name[..5] } else { name };
+                        (format!("{margin:+.0}"), short.to_string())
+                    })
+                    .unwrap_or_default();
             let profit_color = if profit_text.starts_with('+') {
                 BRIGHT
             } else if profit_text.starts_with('-') {
@@ -1094,6 +1111,9 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
                 DIM_TEXT
             };
             draw_text(&profit_text, px + 235.0, y + 18.0, 17.0, profit_color);
+            if !profit_dest.is_empty() {
+                draw_text(&profit_dest, px + 258.0, y + 18.0, 13.0, DIM_TEXT);
+            }
             draw_text(&format!("{have:.0}"), px + 285.0, y + 18.0, 17.0, TEXT);
 
             // B = buy trade_amount, + = buy max, S = sell trade_amount, - = sell all
@@ -1112,6 +1132,63 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
             }
             y += LINE_H;
         }
+    }
+}
+
+fn draw_price_comparison(game: &Game, px: f32, mut y: f32, sh: f32) {
+    // Collect up to 3 visited stations
+    let current = game.docked_at.unwrap_or(usize::MAX);
+    let mut stations: Vec<usize> = game
+        .stats
+        .bodies_visited
+        .iter()
+        .copied()
+        .filter(|&idx| idx != current && game.system.bodies[idx].market.is_some())
+        .collect();
+    stations.sort_unstable();
+    stations.truncate(3);
+
+    if stations.is_empty() {
+        draw_text("Visit other stations to compare prices.", px + 8.0, y + LINE_H, 17.0, DIM_TEXT);
+        return;
+    }
+
+    // Column headers: Resource | Here | Station1 | Station2 | Station3
+    draw_text("Resource", px + 8.0, y + 18.0, 15.0, DIM_TEXT);
+    draw_text("Here", px + 110.0, y + 18.0, 15.0, DIM_TEXT);
+    for (i, &idx) in stations.iter().enumerate() {
+        let name = &game.system.bodies[idx].name;
+        let short = if name.len() > 7 { &name[..7] } else { name };
+        let col_x = (i as f32).mul_add(80.0, 170.0);
+        draw_text(short, px + col_x, y + 18.0, 15.0, DIM_TEXT);
+    }
+    y += 24.0;
+
+    let current_market = game.docked_at.and_then(|i| game.system.bodies[i].market.as_ref());
+    for resource in ALL_RESOURCES {
+        if y > sh - 30.0 {
+            break;
+        }
+        let name = resource.name();
+        let short_name = if name.len() > 10 { &name[..10] } else { name };
+        draw_text(short_name, px + 8.0, y + 18.0, 15.0, TEXT);
+
+        // Current station sell price
+        let here_sell = current_market.and_then(|m| m.sell_price(*resource)).unwrap_or(0.0);
+        draw_text(&format!("{here_sell:.1}"), px + 110.0, y + 18.0, 15.0, TEXT);
+
+        // Visited station sell prices
+        for (i, &idx) in stations.iter().enumerate() {
+            let col_x = (i as f32).mul_add(80.0, 170.0);
+            let sell = game.system.bodies[idx]
+                .market
+                .as_ref()
+                .and_then(|m| m.sell_price(*resource))
+                .unwrap_or(0.0);
+            let color = if sell > here_sell + 0.1 { BRIGHT } else { TEXT };
+            draw_text(&format!("{sell:.1}"), px + col_x, y + 18.0, 15.0, color);
+        }
+        y += LINE_H;
     }
 }
 
