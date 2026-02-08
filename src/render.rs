@@ -1129,34 +1129,8 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
         return;
     }
 
-    // Trade amount selector
-    draw_text(
-        &format!("Trade: {} kg  [1]10 [2]50 [3]100 [4]500", game.trade_amount),
-        px + 8.0,
-        y + LINE_H,
-        17.0,
-        DIM_TEXT,
-    );
-    y += LINE_H + 5.0;
-
-    // Refuel button
+    // Trade + refuel + cargo on one compact line
     let fuel_pct = game.ship.fuel / game.ship.fuel_capacity * 100.0;
-    if simple_button(
-        px + 8.0,
-        y,
-        PANEL_W - 16.0,
-        26.0,
-        &format!(
-            "REFUEL (Fuel: {:.0}% | {:.0}/{:.0} kg)",
-            fuel_pct, game.ship.fuel, game.ship.fuel_capacity
-        ),
-        input,
-    ) {
-        game.refuel();
-    }
-    y += 32.0;
-
-    // Cargo space indicator
     let remaining = game.ship.cargo_space_remaining();
     let capacity = game.ship.cargo_capacity;
     let space_pct = remaining / capacity;
@@ -1168,21 +1142,28 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
         DIM_TEXT
     };
     draw_text(
-        &format!("Space: {remaining:.0}/{capacity:.0} kg"),
+        &format!(
+            "Fuel:{fuel_pct:.0}%  Space:{remaining:.0}/{capacity:.0}kg  Qty:{}",
+            game.trade_amount
+        ),
         px + 8.0,
-        y + LINE_H,
-        17.0,
+        y + 16.0,
+        15.0,
         space_color,
     );
-    y += LINE_H + 5.0;
+    // Refuel button (compact)
+    if simple_button(px + PANEL_W - 70.0, y - 2.0, 62.0, 20.0, "REFUEL", input) {
+        game.refuel();
+    }
+    y += 22.0;
 
     // Column headers
-    draw_text("Resource", px + 8.0, y + 18.0, 17.0, DIM_TEXT);
-    draw_text("Buy", px + 105.0, y + 18.0, 17.0, DIM_TEXT);
-    draw_text("Sell", px + 155.0, y + 18.0, 17.0, DIM_TEXT);
-    draw_text("Profit", px + 200.0, y + 18.0, 17.0, DIM_TEXT);
-    draw_text("Have", px + 250.0, y + 18.0, 17.0, DIM_TEXT);
-    y += 24.0;
+    draw_text("Resource", px + 8.0, y + 15.0, 15.0, DIM_TEXT);
+    draw_text("Buy", px + 105.0, y + 15.0, 15.0, DIM_TEXT);
+    draw_text("Sell", px + 152.0, y + 15.0, 15.0, DIM_TEXT);
+    draw_text("Profit", px + 195.0, y + 15.0, 15.0, DIM_TEXT);
+    draw_text("Have", px + 248.0, y + 15.0, 15.0, DIM_TEXT);
+    y += 20.0;
 
     // Clone market data to avoid borrow issues
     let market_entries = game.system.bodies[body_idx].market.as_ref().map(|m| m.entries.clone());
@@ -1210,7 +1191,9 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
                 }
             });
 
-            draw_text(short_name, px + 8.0, y + 18.0, 17.0, name_color);
+            let row_h = 20.0_f32;
+            let fs = 15.0_f32;
+            draw_text(short_name, px + 8.0, y + 15.0, fs, name_color);
             // Buy price with trend indicator
             let trend = game.price_trend(body_idx, entry.resource);
             let trend_str = trend.map_or(String::new(), |t| {
@@ -1224,28 +1207,25 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
             });
             let trend_color = if trend_str == "^" { DANGER } else { BRIGHT };
             draw_text(
-                &format!("{:.1}{trend_str}", entry.buy_price()),
+                &format!("{:.0}{trend_str}", entry.buy_price()),
                 px + 105.0,
-                y + 18.0,
-                17.0,
+                y + 15.0,
+                fs,
                 TEXT,
             );
             if !trend_str.is_empty() {
-                let x_off = format!("{:.1}", entry.buy_price()).len() as f32 * 9.0;
-                draw_text(&trend_str, px + 105.0 + x_off, y + 18.0, 17.0, trend_color);
+                let x_off = format!("{:.0}", entry.buy_price()).len() as f32 * 8.0;
+                draw_text(&trend_str, px + 105.0 + x_off, y + 15.0, fs, trend_color);
             }
-            draw_text(&format!("{:.1}", entry.sell_price()), px + 155.0, y + 18.0, 17.0, TEXT);
+            draw_text(&format!("{:.0}", entry.sell_price()), px + 152.0, y + 15.0, fs, TEXT);
 
             // Profit column: best sell price elsewhere minus buy price here
-            let (profit_text, profit_dest) =
-                best_sell_elsewhere(entry.resource, body_idx, &game.system)
-                    .map(|(idx, best_sell)| {
-                        let margin = best_sell - entry.buy_price();
-                        let name = &game.system.bodies[idx].name;
-                        let short = if name.len() > 5 { &name[..5] } else { name };
-                        (format!("{margin:+.0}"), short.to_string())
-                    })
-                    .unwrap_or_default();
+            let profit_text = best_sell_elsewhere(entry.resource, body_idx, &game.system)
+                .map(|(_, best_sell)| {
+                    let margin = best_sell - entry.buy_price();
+                    format!("{margin:+.0}")
+                })
+                .unwrap_or_default();
             let profit_color = if profit_text.starts_with('+') {
                 BRIGHT
             } else if profit_text.starts_with('-') {
@@ -1253,44 +1233,37 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
             } else {
                 DIM_TEXT
             };
-            draw_text(&profit_text, px + 200.0, y + 18.0, 17.0, profit_color);
-            if !profit_dest.is_empty() {
-                draw_text(&profit_dest, px + 223.0, y + 18.0, 13.0, DIM_TEXT);
-            }
-            draw_text(&format!("{have:.0}"), px + 250.0, y + 18.0, 17.0, TEXT);
+            draw_text(&profit_text, px + 195.0, y + 15.0, fs, profit_color);
+            draw_text(&format!("{have:.0}"), px + 248.0, y + 15.0, fs, TEXT);
 
             // B = buy trade_amount, + = buy max, S = sell trade_amount, - = sell all
             let btn_x = px + 290.0;
-            if simple_button(btn_x, y, 20.0, 24.0, "B", input) {
+            if simple_button(btn_x, y, 18.0, row_h, "B", input) {
                 game.buy_resource(entry.resource);
             }
-            if simple_button(btn_x + 22.0, y, 20.0, 24.0, "+", input) {
+            if simple_button(btn_x + 20.0, y, 18.0, row_h, "+", input) {
                 game.buy_max_resource(entry.resource);
             }
-            if simple_button(btn_x + 44.0, y, 20.0, 24.0, "S", input) {
+            if simple_button(btn_x + 40.0, y, 18.0, row_h, "S", input) {
                 game.sell_resource(entry.resource);
             }
-            if simple_button(btn_x + 66.0, y, 20.0, 24.0, "-", input) {
+            if simple_button(btn_x + 60.0, y, 18.0, row_h, "-", input) {
                 game.sell_all_resource(entry.resource);
             }
-            y += LINE_H;
+            y += row_h;
         }
     }
 
     // Processing section (Refinery, Factory, TechHub, BioLab, ResearchStation)
     let recipes = game.available_recipes();
-    if !recipes.is_empty() && y < sh - 80.0 {
-        y += 8.0;
+    if !recipes.is_empty() && y < sh - 60.0 {
+        y += 4.0;
         let proc_color = Color::new(0.4, 0.8, 1.0, 1.0);
-        draw_text("PROCESSING", px + 8.0, y + 18.0, 17.0, proc_color);
-        y += 24.0;
-
-        // Column headers
-        draw_text("Recipe", px + 8.0, y + 18.0, 15.0, DIM_TEXT);
-        draw_text("Ratio", px + 170.0, y + 18.0, 15.0, DIM_TEXT);
-        draw_text("Fee/kg", px + 220.0, y + 18.0, 15.0, DIM_TEXT);
-        draw_text("Have", px + 275.0, y + 18.0, 15.0, DIM_TEXT);
-        y += 24.0;
+        draw_text("PROCESSING", px + 8.0, y + 15.0, 15.0, proc_color);
+        draw_text("Ratio", px + 170.0, y + 15.0, 13.0, DIM_TEXT);
+        draw_text("Fee", px + 215.0, y + 15.0, 13.0, DIM_TEXT);
+        draw_text("Have", px + 260.0, y + 15.0, 13.0, DIM_TEXT);
+        y += 20.0;
 
         for (idx, recipe) in recipes.iter().enumerate() {
             if y > sh - 30.0 {
@@ -1299,38 +1272,34 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
             let have = game.ship.cargo_amount(recipe.input);
             let label = format!("{} > {}", recipe.input.name(), recipe.output.name());
             let short_label = if label.len() > 18 { &label[..18] } else { &label };
-            draw_text(short_label, px + 8.0, y + 18.0, 17.0, proc_color);
+            draw_text(short_label, px + 8.0, y + 15.0, 15.0, proc_color);
             draw_text(
                 &format!("{:.0}:{:.0}", recipe.input_ratio, 1.0),
                 px + 170.0,
-                y + 18.0,
-                17.0,
+                y + 15.0,
+                15.0,
                 TEXT,
             );
-            draw_text(&format!("{:.0}", recipe.cost_per_kg), px + 220.0, y + 18.0, 17.0, TEXT);
-            draw_text(&format!("{have:.0}"), px + 275.0, y + 18.0, 17.0, TEXT);
+            draw_text(&format!("{:.0}", recipe.cost_per_kg), px + 215.0, y + 15.0, 15.0, TEXT);
+            draw_text(&format!("{have:.0}"), px + 260.0, y + 15.0, 15.0, TEXT);
 
-            if simple_button(px + 320.0, y, 70.0, 24.0, "Process", input) {
+            if simple_button(px + 310.0, y, 80.0, 20.0, "Process", input) {
                 game.process_resource(idx);
             }
-            y += LINE_H;
+            y += 22.0;
         }
     }
 
     // Black market section (only at TradeStation / Colony)
-    if game.current_black_market.is_some() && y < sh - 80.0 {
-        y += 8.0;
+    if game.current_black_market.is_some() && y < sh - 60.0 {
+        y += 4.0;
         let bm_color = Color::new(1.0, 0.3, 0.3, 1.0);
-        draw_text("BLACK MARKET", px + 8.0, y + 18.0, 17.0, bm_color);
-        y += 24.0;
-
-        // Column headers
-        draw_text("Item", px + 8.0, y + 18.0, 15.0, DIM_TEXT);
-        draw_text("Buy", px + 115.0, y + 18.0, 15.0, DIM_TEXT);
-        draw_text("Sell", px + 165.0, y + 18.0, 15.0, DIM_TEXT);
-        draw_text("Stock", px + 210.0, y + 18.0, 15.0, DIM_TEXT);
-        draw_text("Have", px + 260.0, y + 18.0, 15.0, DIM_TEXT);
-        y += 24.0;
+        draw_text("BLACK MARKET", px + 8.0, y + 15.0, 15.0, bm_color);
+        draw_text("Buy", px + 130.0, y + 15.0, 13.0, DIM_TEXT);
+        draw_text("Sell", px + 175.0, y + 15.0, 13.0, DIM_TEXT);
+        draw_text("Stock", px + 215.0, y + 15.0, 13.0, DIM_TEXT);
+        draw_text("Have", px + 260.0, y + 15.0, 13.0, DIM_TEXT);
+        y += 20.0;
 
         let bm_entries: Vec<_> =
             game.current_black_market.as_ref().map_or_else(Vec::new, |bm| bm.entries.clone());
@@ -1343,30 +1312,30 @@ fn draw_market_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &Inpu
             let name = entry.contraband.name();
             let short_name = if name.len() > 12 { &name[..12] } else { name };
 
-            draw_text(short_name, px + 8.0, y + 18.0, 17.0, bm_color);
-            draw_text(&format!("{:.0}", entry.buy_price), px + 115.0, y + 18.0, 17.0, TEXT);
-            draw_text(&format!("{:.0}", entry.sell_price), px + 165.0, y + 18.0, 17.0, TEXT);
-            draw_text(&format!("{:.0}", entry.stock), px + 210.0, y + 18.0, 17.0, TEXT);
-            draw_text(&format!("{have:.0}"), px + 260.0, y + 18.0, 17.0, TEXT);
+            draw_text(short_name, px + 8.0, y + 15.0, 15.0, bm_color);
+            draw_text(&format!("{:.0}", entry.buy_price), px + 130.0, y + 15.0, 15.0, TEXT);
+            draw_text(&format!("{:.0}", entry.sell_price), px + 175.0, y + 15.0, 15.0, TEXT);
+            draw_text(&format!("{:.0}", entry.stock), px + 215.0, y + 15.0, 15.0, TEXT);
+            draw_text(&format!("{have:.0}"), px + 260.0, y + 15.0, 15.0, TEXT);
 
             let btn_x = px + 300.0;
-            if simple_button(btn_x, y, 20.0, 24.0, "B", input) {
+            if simple_button(btn_x, y, 18.0, 20.0, "B", input) {
                 game.buy_contraband(entry.contraband);
             }
-            if simple_button(btn_x + 22.0, y, 20.0, 24.0, "S", input) {
+            if simple_button(btn_x + 20.0, y, 18.0, 20.0, "S", input) {
                 game.sell_contraband(entry.contraband);
             }
-            y += LINE_H;
+            y += 20.0;
         }
 
         // Show contraband warning
         if !game.contraband.is_empty() {
             let total = game.contraband.total_weight();
             draw_text(
-                &format!("Carrying {total:.0} kg contraband"),
+                &format!("Carrying {total:.0}kg contraband"),
                 px + 8.0,
-                y + 18.0,
-                15.0,
+                y + 15.0,
+                13.0,
                 WARNING,
             );
         }
@@ -1580,6 +1549,14 @@ fn draw_missions_panel(game: &mut Game, px: f32, mut y: f32, sh: f32, input: &In
 
     if let Some(idx) = to_highlight {
         game.highlight_mission_destination(idx);
+    } else {
+        // Auto-highlight first mission with a destination
+        for i in 0..game.active_missions.len() {
+            if game.active_missions[i].event_type.destination_body().is_some() {
+                game.highlight_mission_destination(i);
+                break;
+            }
+        }
     }
 }
 

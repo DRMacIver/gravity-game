@@ -547,10 +547,10 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_black_market");
     next_frame().await;
-    // Click Buy button on first BM entry (y~462 with 3 market entries)
-    // y = 185(tabs) + 25(header) + 31(trade) + 32(refuel) + 31(cargo) + 24(cols) + 3*26(entries)
-    //   + 8 + 24(BM header) + 24(BM cols) = 482
-    let bm_entry_y = 482.0_f32;
+    // Click Buy button on first BM entry (with 3 market entries)
+    // y = 185(tabs) + 25(header) + 22(compact) + 20(cols) + 3*20(entries)
+    //   + 4(gap) + 20(BM header+cols) = 336
+    let bm_entry_y = 336.0_f32;
     let bm_buy_click = InputState::empty(0.016)
         .with_mouse_pos(px + 310.0, bm_entry_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -593,10 +593,9 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // Click Process button on first recipe (IronOre > Metals at Refinery)
-    // y layout: header(25) + trade(31) + refuel(32) + cargo(31) + cols(24) + 3*LINE_H(78)
-    //   + processing gap(8) + "PROCESSING"(24) + cols(24) = 277
-    // First recipe row starts at y=185+277 = 462
-    let proc_entry_y = 462.0_f32;
+    // y = 185(tabs) + 25(header) + 22(compact) + 20(cols) + 3*20(entries)
+    //   + 4(gap) + 20(PROCESSING header+cols) = 336
+    let proc_entry_y = 336.0_f32;
     let proc_click = InputState::empty(0.016)
         .with_mouse_pos(px + 355.0, proc_entry_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -639,23 +638,23 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
 
     // --- Layout coordinates for inhabited body panels ---
     // header_h=110 for inhabited bodies, tabs at y=120, 2 rows of tabs (+65) → y=185
-    // draw_market_panel(y=185): +25 panel header → 210, +31 trade amount → 241
+    // draw_market_panel(y=185): +25 panel header → 210
     let tabs_end_y = 110.0 + 10.0 + 65.0; // 185.0 (2 rows of tabs)
-    let market_panel_y = tabs_end_y + 25.0 + 26.0 + 5.0; // 241 (after panel header + trade amount)
-    let refuel_btn_y = market_panel_y;
-    // After refuel(+32) + cargo(+31) + column headers(+24) = first resource at +87
-    let first_resource_y = refuel_btn_y + 32.0 + 26.0 + 5.0 + 24.0;
+                                          // Compact line (fuel+space+qty+REFUEL): y=210, REFUEL at (px+330, 208, 62, 20)
+    let refuel_btn_y = tabs_end_y + 25.0 - 2.0; // 208.0 (REFUEL button at y-2)
+                                                // After compact(+22) + column headers(+20) → first resource at 252
+    let first_resource_y = tabs_end_y + 25.0 + 22.0 + 20.0; // 252.0
 
-    // --- Click REFUEL button ---
+    // --- Click REFUEL button (at px+330..px+392, refuel_btn_y..refuel_btn_y+20) ---
     let refuel_click = InputState::empty(0.016)
-        .with_mouse_pos(px + 200.0, refuel_btn_y + 13.0)
+        .with_mouse_pos(px + 360.0, refuel_btn_y + 10.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     game.ui_panel = Some(UiPanel::Market);
     run_game_frame(&mut game, &refuel_click);
     next_frame().await;
 
     // --- Click B (buy) button for first resource ---
-    // B button at px + 290, y = first_resource_y, w=20, h=24
+    // B button at px + 290, y = first_resource_y, w=18, h=20
     let buy_click = InputState::empty(0.016)
         .with_mouse_pos(px + 300.0, first_resource_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
