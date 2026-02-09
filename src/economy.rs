@@ -756,6 +756,79 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_processing_recipes_are_acyclic() {
+        // Build a directed graph of resource → resource from all recipes
+        let mut edges: std::collections::HashMap<Resource, Vec<Resource>> =
+            std::collections::HashMap::new();
+        for &settlement in ALL_SETTLEMENTS {
+            for recipe in settlement.processing_recipes() {
+                edges.entry(recipe.input).or_default().push(recipe.output);
+            }
+        }
+        // Topological sort: repeatedly remove resources with no incoming edges
+        let mut remaining: Vec<Resource> = ALL_RESOURCES.to_vec();
+        let mut removed = std::collections::HashSet::new();
+        loop {
+            let before = remaining.len();
+            remaining.retain(|&r| {
+                // Check if any remaining resource points to r
+                let has_incoming = edges.iter().any(|(src, dests)| {
+                    !removed.contains(src) && dests.contains(&r) && !removed.contains(&r)
+                });
+                if has_incoming {
+                    true
+                } else {
+                    removed.insert(r);
+                    false
+                }
+            });
+            if remaining.is_empty() {
+                break;
+            }
+            assert_ne!(remaining.len(), before, "cycle in processing recipes");
+        }
+    }
+
+    #[test]
+    fn test_all_recipes_have_valid_ratios_and_costs() {
+        for &settlement in ALL_SETTLEMENTS {
+            for recipe in settlement.processing_recipes() {
+                assert!(recipe.input_ratio > 0.0);
+                assert!(recipe.cost_per_kg > 0.0);
+                assert_ne!(recipe.input, recipe.output);
+            }
+        }
+    }
+
+    #[test]
+    fn test_market_update_extreme_dt() {
+        // Market supply should stay clamped even with huge time steps
+        let mut rng = Rng::new(42);
+        let mut market = Market::generate(SettlementType::TradeStation, &mut rng);
+        // Simulate 10 years in one step
+        market.update(365.0 * 86_400.0 * 10.0);
+        for entry in &market.entries {
+            assert!((0.0..=5000.0).contains(&entry.supply));
+        }
+    }
+
+    #[test]
+    fn test_market_update_negative_net_production() {
+        // A market with consumption > production should decrease supply
+        let mut rng = Rng::new(42);
+        let mut market = Market::generate(SettlementType::TradeStation, &mut rng);
+        // Set up a resource with high consumption
+        if let Some(entry) = market.entries.first_mut() {
+            entry.supply = 1000.0;
+            entry.production = 0.0;
+            entry.consumption = 100.0;
+        }
+        let before = market.entries[0].supply;
+        market.update(1.0);
+        assert!(market.entries[0].supply < before);
+    }
 }
 
 #[cfg(test)]

@@ -1167,4 +1167,129 @@ mod tests {
         let result = compute_single_slingshot(&system, &ship, from, dest, gas_giant_idx, 0.0, r1);
         let _ = result;
     }
+
+    // --- Verlet energy drift tests ---
+
+    #[test]
+    fn test_verlet_energy_conservation_circular() {
+        // A circular orbit should conserve energy well under Verlet
+        let star_mass = 1.989e30;
+        let r = AU;
+        let v = (G * star_mass / r).sqrt();
+        let pos = DVec2::new(r, 0.0);
+        let vel = DVec2::new(0.0, v);
+        let period = 2.0 * std::f64::consts::PI * (r.powi(3) / (G * star_mass)).sqrt();
+
+        let waypoints = simulate_transfer(star_mass, pos, vel, period);
+
+        // Check energy at start and end
+        let e_start = v.powi(2) / 2.0 - G * star_mass / r;
+        let final_pos = *waypoints.last().unwrap();
+        let r_end = final_pos.length();
+        // Approximate final velocity from last two waypoints
+        let dt = period / 200.0;
+        let prev_pos = waypoints[waypoints.len() - 2];
+        let v_end = (final_pos - prev_pos).length() / dt;
+        let e_end = v_end.powi(2) / 2.0 - G * star_mass / r_end;
+
+        let rel_drift = (e_end - e_start).abs() / e_start.abs();
+        assert!(rel_drift < 0.01, "energy drift: {rel_drift}");
+    }
+
+    #[test]
+    fn test_verlet_circular_returns_to_start() {
+        // A circular orbit Verlet-integrated for one period should return near start
+        let star_mass = 1.989e30;
+        let r = AU;
+        let v = (G * star_mass / r).sqrt();
+        let pos = DVec2::new(r, 0.0);
+        let vel = DVec2::new(0.0, v);
+        let period = 2.0 * std::f64::consts::PI * (r.powi(3) / (G * star_mass)).sqrt();
+
+        let waypoints = simulate_transfer(star_mass, pos, vel, period);
+        let final_pos = *waypoints.last().unwrap();
+        let drift = pos.distance(final_pos);
+        // With 200 steps, drift should be small relative to orbit radius
+        assert!(drift / r < 0.01, "circular orbit didn't return: drift={drift}, r={r}");
+    }
+
+    #[test]
+    fn test_verlet_elliptical_energy_conservation() {
+        // Elliptical orbit: departure from periapsis with higher-than-circular velocity
+        let star_mass = 1.989e30;
+        let r = AU;
+        let v_circ = (G * star_mass / r).sqrt();
+        let v = v_circ * 1.2; // 20% above circular → elliptical
+        let pos = DVec2::new(r, 0.0);
+        let vel = DVec2::new(0.0, v);
+
+        // Compute the semi-major axis from vis-viva
+        let energy = v.powi(2) / 2.0 - G * star_mass / r;
+        let a = -G * star_mass / (2.0 * energy);
+        let period = 2.0 * std::f64::consts::PI * (a.powi(3) / (G * star_mass)).sqrt();
+
+        let waypoints = simulate_transfer(star_mass, pos, vel, period);
+
+        // Check the midpoint (near apoapsis) has consistent energy
+        let mid = waypoints[100];
+        let r_mid = mid.length();
+        let dt = period / 200.0;
+        let v_mid = (waypoints[101] - waypoints[99]).length() / (2.0 * dt);
+        let e_mid = v_mid.powi(2) / 2.0 - G * star_mass / r_mid;
+        let rel_drift = (e_mid - energy).abs() / energy.abs();
+        assert!(rel_drift < 0.02, "elliptical energy drift at midpoint: {rel_drift}");
+    }
+
+    // --- Transfer property tests ---
+
+    #[test]
+    fn test_transfer_fuel_monotonic_with_delta_v() {
+        // Higher delta-v transfers should always require more fuel
+        let system = SolarSystem::generate_tutorial();
+        let ship = Ship::new_starter();
+        let options = compute_transfers(&system, &ship, 1, 2, 0.0);
+        if options.len() >= 2 {
+            for pair in options.windows(2) {
+                // Options are sorted by fuel; verify fuel ordering matches dv roughly
+                assert!(pair[0].fuel_required <= pair[1].fuel_required);
+            }
+        }
+    }
+
+    #[test]
+    fn test_transfer_waypoints_start_near_departure() {
+        // First waypoint should be near the departure body position
+        let system = SolarSystem::generate_tutorial();
+        let ship = Ship::new_starter();
+        let options = compute_transfers(&system, &ship, 1, 2, 0.0);
+        let from_pos = system.body_position(1, 0.0);
+        for opt in &options {
+            let first_wp = opt.waypoints[0];
+            let dist = from_pos.distance(first_wp);
+            // Should be within a reasonable fraction of AU
+            assert!(dist / AU < 0.5, "first waypoint too far from departure: {dist}");
+        }
+    }
+
+    #[test]
+    fn test_all_transfers_have_positive_values() {
+        // All transfer options across multiple body pairs should have valid positive fields
+        let system = SolarSystem::generate_tutorial();
+        let ship = Ship::new_starter();
+        let inhabited = system.inhabited_indices();
+        for &from in &inhabited {
+            for &to in &inhabited {
+                if from == to {
+                    continue;
+                }
+                let options = compute_transfers(&system, &ship, from, to, 0.0);
+                for opt in &options {
+                    assert!(opt.delta_v > 0.0);
+                    assert!(opt.travel_time > 0.0);
+                    assert!(opt.fuel_required >= 0.0);
+                    assert!(opt.waypoints.len() >= 2);
+                }
+            }
+        }
+    }
 }

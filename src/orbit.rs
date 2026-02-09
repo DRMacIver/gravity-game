@@ -381,6 +381,71 @@ mod tests {
         let total_kms = (dv1 + dv2) / 1000.0;
         assert!((total_kms - 5.6).abs() < 0.2, "Hohmann dv: {total_kms} km/s, expected ~5.6");
     }
+    // --- Conservation law tests ---
+
+    #[test]
+    fn test_orbital_energy_conservation() {
+        // Specific orbital energy E = v²/2 - GM/r should equal -GM/(2a)
+        let a = AU;
+        let ecc = 0.4;
+        let orbit = OrbitalElements::new(a, ecc, 0.7, 0.0, SUN_MASS);
+        let expected_energy = -G * SUN_MASS / (2.0 * a);
+
+        for i in 0..20 {
+            let t = orbit.period * f64::from(i) / 20.0;
+            let pos = orbit.position_at_time(t);
+            let vel = orbit.velocity_at_time(t, SUN_MASS);
+            let r = pos.length();
+            let v = vel.length();
+            let energy = v.powi(2) / 2.0 - G * SUN_MASS / r;
+            let rel_err = (energy - expected_energy).abs() / expected_energy.abs();
+            assert!(rel_err < 0.01, "energy not conserved at t={t}: E={energy}, expected={expected_energy}, err={rel_err}");
+        }
+    }
+
+    #[test]
+    fn test_angular_momentum_conservation() {
+        // L = r × v (scalar in 2D: x*vy - y*vx) should be constant
+        let a = AU;
+        let ecc = 0.5;
+        let orbit = OrbitalElements::new(a, ecc, 1.2, 0.3, SUN_MASS);
+
+        let pos0 = orbit.position_at_time(0.0);
+        let vel0 = orbit.velocity_at_time(0.0, SUN_MASS);
+        let l0 = pos0.x.mul_add(vel0.y, -(pos0.y * vel0.x));
+
+        for i in 1..20 {
+            let t = orbit.period * f64::from(i) / 20.0;
+            let pos = orbit.position_at_time(t);
+            let vel = orbit.velocity_at_time(t, SUN_MASS);
+            let l = pos.x.mul_add(vel.y, -(pos.y * vel.x));
+            let rel_err = (l - l0).abs() / l0.abs();
+            assert!(
+                rel_err < 0.02,
+                "angular momentum not conserved at t={t}: L={l}, L0={l0}, err={rel_err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_velocity_perpendicular_at_apsides() {
+        // At periapsis and apoapsis, velocity should be perpendicular to position
+        let a = AU;
+        let ecc = 0.5;
+        let orbit = OrbitalElements::new(a, ecc, 0.0, 0.0, SUN_MASS);
+
+        // Periapsis: t=0, mean_anomaly=0
+        let pos_p = orbit.position_at_time(0.0);
+        let vel_p = orbit.velocity_at_time(0.0, SUN_MASS);
+        let cos_angle_p = pos_p.dot(vel_p) / (pos_p.length() * vel_p.length());
+        assert!(cos_angle_p.abs() < 0.01, "not perpendicular at periapsis: cos={cos_angle_p}");
+
+        // Apoapsis: t=period/2
+        let pos_a = orbit.position_at_time(orbit.period / 2.0);
+        let vel_a = orbit.velocity_at_time(orbit.period / 2.0, SUN_MASS);
+        let cos_angle_a = pos_a.dot(vel_a) / (pos_a.length() * vel_a.length());
+        assert!(cos_angle_a.abs() < 0.01, "not perpendicular at apoapsis: cos={cos_angle_a}");
+    }
 }
 
 // --- Property-based tests ---
@@ -455,6 +520,44 @@ mod proptests {
         fn eccentric_to_true_maps_pi_to_pi(ecc in 0.0_f64..0.99) {
             let ta = eccentric_to_true(PI, ecc);
             prop_assert!((ta - PI).abs() < 1e-10, "ta={ta} for E=π, e={ecc}");
+        }
+
+        #[test]
+        fn energy_conserved_along_orbit(
+            ecc in 0.01_f64..0.8,
+            arg_peri in 0.0_f64..=(2.0 * PI),
+            t_frac in 0.01_f64..0.99,
+        ) {
+            let orbit = OrbitalElements::new(AU, ecc, arg_peri, 0.0, SUN_MASS);
+            let expected = -G * SUN_MASS / (2.0 * AU);
+            let t = orbit.period * t_frac;
+            let pos = orbit.position_at_time(t);
+            let vel = orbit.velocity_at_time(t, SUN_MASS);
+            let energy = vel.length().powi(2) / 2.0 - G * SUN_MASS / pos.length();
+            let rel_err = (energy - expected).abs() / expected.abs();
+            prop_assert!(rel_err < 0.02,
+                "energy drift: {rel_err} at t_frac={t_frac}, ecc={ecc}");
+        }
+
+        #[test]
+        fn angular_momentum_conserved(
+            ecc in 0.01_f64..0.8,
+            arg_peri in 0.0_f64..=(2.0 * PI),
+        ) {
+            let orbit = OrbitalElements::new(AU, ecc, arg_peri, 0.0, SUN_MASS);
+            let pos0 = orbit.position_at_time(0.0);
+            let vel0 = orbit.velocity_at_time(0.0, SUN_MASS);
+            let l0 = pos0.x.mul_add(vel0.y, -(pos0.y * vel0.x));
+
+            for i in 1..10 {
+                let t = orbit.period * f64::from(i) / 10.0;
+                let pos = orbit.position_at_time(t);
+                let vel = orbit.velocity_at_time(t, SUN_MASS);
+                let l = pos.x.mul_add(vel.y, -(pos.y * vel.x));
+                let rel_err = (l - l0).abs() / l0.abs();
+                prop_assert!(rel_err < 0.03,
+                    "L drift: {rel_err} at i={i}, ecc={ecc}");
+            }
         }
     }
 }

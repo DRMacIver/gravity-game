@@ -540,4 +540,72 @@ mod tests {
         assert!(state.researched().contains(&Tech::BasicTrading));
         assert!(state.researched().contains(&Tech::AdvancedPropulsion));
     }
+
+    #[test]
+    fn test_tech_tree_is_acyclic() {
+        // Topological sort: repeatedly remove techs whose prereqs are all removed.
+        // If all techs are removed, the graph is acyclic.
+        let mut removed = std::collections::HashSet::new();
+        for _ in 0..ALL_TECHS.len() {
+            for &tech in ALL_TECHS {
+                if !removed.contains(&tech)
+                    && tech.prerequisites().iter().all(|p| removed.contains(p))
+                {
+                    removed.insert(tech);
+                }
+            }
+        }
+        assert_eq!(removed.len(), ALL_TECHS.len());
+    }
+
+    #[test]
+    fn test_all_techs_have_positive_or_zero_cost() {
+        for &tech in ALL_TECHS {
+            assert!(tech.research_cost() >= 0.0);
+        }
+    }
+
+    #[test]
+    fn test_all_techs_reachable_from_basic_trading() {
+        // Every tech should be researchable through some path from BasicTrading
+        use std::collections::HashSet;
+        let mut reachable = HashSet::new();
+        reachable.insert(Tech::BasicTrading);
+        // Find all techs that become available as we research (fixed-point)
+        loop {
+            let mut found = false;
+            for &tech in ALL_TECHS {
+                if reachable.contains(&tech) {
+                    continue;
+                }
+                if tech.prerequisites().iter().all(|p| reachable.contains(p)) {
+                    reachable.insert(tech);
+                    found = true;
+                }
+            }
+            if !found {
+                break;
+            }
+        }
+        for &tech in ALL_TECHS {
+            assert!(reachable.contains(&tech), "{tech:?} is unreachable");
+        }
+    }
+
+    #[test]
+    fn test_all_techs_have_research_location() {
+        // Every tech (except BasicTrading which is free) should be researchable at some settlement
+        use crate::economy::ALL_SETTLEMENTS;
+        for &tech in ALL_TECHS {
+            if tech == Tech::BasicTrading {
+                continue;
+            }
+            let locations = TechState::research_locations(tech);
+            assert!(!locations.is_empty(), "{tech:?} has no research location");
+            // Verify all locations are valid settlement types
+            for &loc in locations {
+                assert!(ALL_SETTLEMENTS.contains(&loc));
+            }
+        }
+    }
 }
