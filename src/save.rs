@@ -213,6 +213,20 @@ fn create_schema(conn: &Connection) -> Result<(), SaveError> {
              distress_complete INTEGER NOT NULL,
              passenger_complete INTEGER NOT NULL,
              scenario_won INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS game_flags (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             is_tutorial INTEGER NOT NULL DEFAULT 0,
+             transit_event_cooldown REAL NOT NULL DEFAULT 0.0
+         );
+         CREATE TABLE IF NOT EXISTS pending_transit_events (
+             save_id INTEGER NOT NULL REFERENCES saves(id),
+             description TEXT NOT NULL,
+             event_kind TEXT NOT NULL,
+             body_idx INTEGER,
+             reward REAL,
+             amount REAL,
+             resource TEXT
          );",
     )
     .sql()
@@ -370,6 +384,8 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
     conn.execute("DELETE FROM player_age", []).ok();
     conn.execute("DELETE FROM news_items", []).ok();
     conn.execute("DELETE FROM scenario_progress", []).ok();
+    conn.execute("DELETE FROM game_flags", []).ok();
+    conn.execute("DELETE FROM pending_transit_events", []).ok();
     conn.execute("DELETE FROM missions", [])?;
     conn.execute("DELETE FROM cargo", [])?;
     conn.execute("DELETE FROM saves", [])?;
@@ -695,6 +711,44 @@ pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
             "INSERT INTO scenario_progress (save_id, scenario_id, starting_credits, trades_at_start, missions_at_start, smuggle_complete, distress_complete, passenger_complete, scenario_won) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![progress.scenario_id, progress.starting_credits, progress.trades_at_start, progress.missions_at_start, progress.smuggle_complete, progress.distress_complete, progress.passenger_complete, i32::from(game.scenario_won)],
         ).sql()?;
+    }
+
+    // Save game flags (is_tutorial, transit_event_cooldown)
+    conn.execute("DELETE FROM game_flags WHERE save_id = 1", []).ok();
+    conn.execute(
+        "INSERT INTO game_flags (save_id, is_tutorial, transit_event_cooldown) VALUES (1, ?1, ?2)",
+        params![i32::from(game.is_tutorial), game.transit_event_cooldown],
+    )
+    .sql()?;
+
+    // Save pending transit event
+    conn.execute("DELETE FROM pending_transit_events WHERE save_id = 1", []).ok();
+    if let Some(ref evt) = game.pending_transit_event {
+        let (kind, body_idx, reward, amount, resource) = match &evt.event_type {
+            crate::events::TransitEventType::DistressSignal { body_idx, reward } => {
+                ("distress_signal", Some(*body_idx as i64), Some(*reward), None, None)
+            }
+            crate::events::TransitEventType::FuelLeak { amount } => {
+                ("fuel_leak", None, None, Some(*amount), None)
+            }
+            crate::events::TransitEventType::Salvage { resource, amount_kg } => {
+                ("salvage", None, None, Some(*amount_kg), Some(resource.name()))
+            }
+            crate::events::TransitEventType::NavigationHazard { delay_seconds } => {
+                ("navigation_hazard", None, None, Some(*delay_seconds), None)
+            }
+            crate::events::TransitEventType::PirateAmbush { resource, amount_kg } => {
+                ("pirate_ambush", None, None, Some(*amount_kg), Some(resource.name()))
+            }
+            crate::events::TransitEventType::AnomalyDiscovery { credits } => {
+                ("anomaly_discovery", None, Some(*credits), None, None)
+            }
+        };
+        conn.execute(
+            "INSERT INTO pending_transit_events (save_id, description, event_kind, body_idx, reward, amount, resource) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
+            params![evt.description, kind, body_idx, reward, amount, resource],
+        )
+        .sql()?;
     }
 
     Ok(())
@@ -1331,6 +1385,90 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         }
     }
 
+    // Load game flags (graceful if table missing for old saves)
+    let mut is_tutorial = false;
+    let mut transit_event_cooldown = 0.0;
+    if conn.prepare("SELECT 1 FROM game_flags LIMIT 1").is_ok() {
+        if let Ok((tut, cd)) = conn.query_row(
+            "SELECT is_tutorial, transit_event_cooldown FROM game_flags WHERE save_id = 1",
+            [],
+            |row| Ok((row.get::<_, i32>(0)?, row.get::<_, f64>(1)?)),
+        ) {
+            is_tutorial = tut != 0;
+            transit_event_cooldown = cd;
+        }
+    }
+
+    // Load pending transit event (graceful if table missing for old saves)
+    let mut pending_transit_event: Option<crate::events::TransitEvent> = None;
+    if conn.prepare("SELECT 1 FROM pending_transit_events LIMIT 1").is_ok() {
+        if let Ok((desc, kind, body_idx, reward, amount, res_name)) = conn.query_row(
+            "SELECT description, event_kind, body_idx, reward, amount, resource FROM pending_transit_events WHERE save_id = 1",
+            [],
+            |row| Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<f64>>(3)?,
+                row.get::<_, Option<f64>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            )),
+        ) {
+            let event_type = match kind.as_str() {
+                "distress_signal" => {
+                    if let (Some(bi), Some(r)) = (body_idx, reward) {
+                        Some(crate::events::TransitEventType::DistressSignal {
+                            body_idx: bi as usize,
+                            reward: r,
+                        })
+                    } else {
+                        None
+                    }
+                }
+                "fuel_leak" => amount.map(|a| crate::events::TransitEventType::FuelLeak { amount: a }),
+                "salvage" => {
+                    if let (Some(a), Some(res)) =
+                        (amount, res_name.as_deref().and_then(Resource::from_name))
+                    {
+                        Some(crate::events::TransitEventType::Salvage {
+                            resource: res,
+                            amount_kg: a,
+                        })
+                    } else {
+                        None
+                    }
+                }
+                "navigation_hazard" => {
+                    amount.map(|d| crate::events::TransitEventType::NavigationHazard {
+                        delay_seconds: d,
+                    })
+                }
+                "pirate_ambush" => {
+                    if let (Some(a), Some(res)) =
+                        (amount, res_name.as_deref().and_then(Resource::from_name))
+                    {
+                        Some(crate::events::TransitEventType::PirateAmbush {
+                            resource: res,
+                            amount_kg: a,
+                        })
+                    } else {
+                        None
+                    }
+                }
+                "anomaly_discovery" => {
+                    reward.map(|c| crate::events::TransitEventType::AnomalyDiscovery {
+                        credits: c,
+                    })
+                }
+                _ => None,
+            };
+            if let Some(et) = event_type {
+                pending_transit_event =
+                    Some(crate::events::TransitEvent { description: desc, event_type: et });
+            }
+        }
+    }
+
     // Generate events at current location
     let available_events = docked_at
         .map_or_else(Vec::new, |idx| crate::events::generate_events(&system, idx, time, &mut rng));
@@ -1367,12 +1505,12 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         last_prices: HashMap::new(),
         stats: game_stats,
         compare_mode: false,
-        is_tutorial: false,
+        is_tutorial,
         player_age,
         tech: tech_state,
         news_feed,
-        transit_event_cooldown: 0.0,
-        pending_transit_event: None,
+        transit_event_cooldown,
+        pending_transit_event,
         scenario_progress,
         scenario_won,
         reputation,
@@ -2532,6 +2670,287 @@ mod tests {
         let loaded = load_game(&path).unwrap();
         assert!(loaded.scenario_progress.is_none());
         assert!(!loaded.scenario_won);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_is_tutorial_flag() {
+        let path = temp_save_path("tutorial_flag");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.is_tutorial = true;
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert!(loaded.is_tutorial);
+
+        // Also test false
+        game.is_tutorial = false;
+        save_game(&mut game, &path).unwrap();
+        let loaded2 = load_game(&path).unwrap();
+        assert!(!loaded2.is_tutorial);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_transit_event_cooldown() {
+        let path = temp_save_path("transit_cooldown");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.transit_event_cooldown = 12345.67;
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert!((loaded.transit_event_cooldown - 12345.67).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_pending_transit_event_distress() {
+        let path = temp_save_path("pending_distress");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.pending_transit_event = Some(crate::events::TransitEvent {
+            description: "Distress signal detected".to_string(),
+            event_type: crate::events::TransitEventType::DistressSignal {
+                body_idx: 7,
+                reward: 5000.0,
+            },
+        });
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        let evt = loaded.pending_transit_event.unwrap();
+        assert_eq!(evt.description, "Distress signal detected");
+        let crate::events::TransitEventType::DistressSignal { body_idx, reward } = evt.event_type
+        else {
+            unreachable!()
+        };
+        assert_eq!(body_idx, 7);
+        assert!((reward - 5000.0).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_pending_transit_event_fuel_leak() {
+        let path = temp_save_path("pending_fuel_leak");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.pending_transit_event = Some(crate::events::TransitEvent {
+            description: "Fuel leak".to_string(),
+            event_type: crate::events::TransitEventType::FuelLeak { amount: 50.0 },
+        });
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        let evt = loaded.pending_transit_event.unwrap();
+        let crate::events::TransitEventType::FuelLeak { amount } = evt.event_type else {
+            unreachable!()
+        };
+        assert!((amount - 50.0).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_pending_transit_event_salvage() {
+        let path = temp_save_path("pending_salvage");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.pending_transit_event = Some(crate::events::TransitEvent {
+            description: "Salvage found".to_string(),
+            event_type: crate::events::TransitEventType::Salvage {
+                resource: Resource::Electronics,
+                amount_kg: 25.0,
+            },
+        });
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        let evt = loaded.pending_transit_event.unwrap();
+        let crate::events::TransitEventType::Salvage { resource, amount_kg } = evt.event_type
+        else {
+            unreachable!()
+        };
+        assert_eq!(resource, Resource::Electronics);
+        assert!((amount_kg - 25.0).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_pending_transit_event_nav_hazard() {
+        let path = temp_save_path("pending_nav_hazard");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.pending_transit_event = Some(crate::events::TransitEvent {
+            description: "Navigation hazard".to_string(),
+            event_type: crate::events::TransitEventType::NavigationHazard {
+                delay_seconds: 86400.0,
+            },
+        });
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        let evt = loaded.pending_transit_event.unwrap();
+        let crate::events::TransitEventType::NavigationHazard { delay_seconds } = evt.event_type
+        else {
+            unreachable!()
+        };
+        assert!((delay_seconds - 86400.0).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_pending_transit_event_pirate() {
+        let path = temp_save_path("pending_pirate");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.pending_transit_event = Some(crate::events::TransitEvent {
+            description: "Pirate ambush".to_string(),
+            event_type: crate::events::TransitEventType::PirateAmbush {
+                resource: Resource::Data,
+                amount_kg: 10.0,
+            },
+        });
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        let evt = loaded.pending_transit_event.unwrap();
+        let crate::events::TransitEventType::PirateAmbush { resource, amount_kg } = evt.event_type
+        else {
+            unreachable!()
+        };
+        assert_eq!(resource, Resource::Data);
+        assert!((amount_kg - 10.0).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_pending_transit_event_anomaly() {
+        let path = temp_save_path("pending_anomaly");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.pending_transit_event = Some(crate::events::TransitEvent {
+            description: "Anomaly discovered".to_string(),
+            event_type: crate::events::TransitEventType::AnomalyDiscovery { credits: 3000.0 },
+        });
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        let evt = loaded.pending_transit_event.unwrap();
+        let crate::events::TransitEventType::AnomalyDiscovery { credits } = evt.event_type else {
+            unreachable!()
+        };
+        assert!((credits - 3000.0).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_no_pending_transit_event() {
+        let path = temp_save_path("no_pending_evt");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.pending_transit_event = None;
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+        assert!(loaded.pending_transit_event.is_none());
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_load_corrupt_pending_transit_distress_missing_fields() {
+        let path = temp_save_path("corrupt_distress");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        save_game(&mut game, &path).unwrap();
+
+        // Inject distress_signal with NULL body_idx
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO pending_transit_events (save_id, description, event_kind, body_idx, reward, amount, resource) VALUES (1, 'bad', 'distress_signal', NULL, 5000.0, NULL, NULL)",
+            [],
+        ).unwrap();
+        drop(conn);
+
+        let loaded = load_game(&path).unwrap();
+        assert!(loaded.pending_transit_event.is_none());
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_load_corrupt_pending_transit_salvage_missing_resource() {
+        let path = temp_save_path("corrupt_salvage");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        save_game(&mut game, &path).unwrap();
+
+        // Inject salvage with NULL resource
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO pending_transit_events (save_id, description, event_kind, body_idx, reward, amount, resource) VALUES (1, 'bad', 'salvage', NULL, NULL, 10.0, NULL)",
+            [],
+        ).unwrap();
+        drop(conn);
+
+        let loaded = load_game(&path).unwrap();
+        assert!(loaded.pending_transit_event.is_none());
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_load_corrupt_pending_transit_pirate_missing_resource() {
+        let path = temp_save_path("corrupt_pirate");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        save_game(&mut game, &path).unwrap();
+
+        // Inject pirate_ambush with invalid resource name
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO pending_transit_events (save_id, description, event_kind, body_idx, reward, amount, resource) VALUES (1, 'bad', 'pirate_ambush', NULL, NULL, 5.0, 'INVALID')",
+            [],
+        ).unwrap();
+        drop(conn);
+
+        let loaded = load_game(&path).unwrap();
+        assert!(loaded.pending_transit_event.is_none());
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_load_corrupt_pending_transit_unknown_kind() {
+        let path = temp_save_path("corrupt_unknown_kind");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        save_game(&mut game, &path).unwrap();
+
+        // Inject unknown event kind
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO pending_transit_events (save_id, description, event_kind, body_idx, reward, amount, resource) VALUES (1, 'bad', 'bogus_event', NULL, NULL, NULL, NULL)",
+            [],
+        ).unwrap();
+        drop(conn);
+
+        let loaded = load_game(&path).unwrap();
+        assert!(loaded.pending_transit_event.is_none());
 
         let _ = fs::remove_file(&path);
     }
