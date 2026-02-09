@@ -4889,4 +4889,212 @@ mod tests {
         assert!(game.active_modal.is_none());
         assert!(game.pending_trades.is_empty());
     }
+
+    // --- Integration tests: multi-module game flows ---
+
+    #[test]
+    fn test_complete_trade_cycle() {
+        // Buy resource at A, travel to B, sell resource at B
+        let mut game = Game::new_tutorial();
+        let start = game.docked_at.unwrap();
+        game.ship.credits = 100_000.0;
+        game.ship.fuel = game.ship.fuel_capacity;
+
+        // Buy water at starting station
+        let buy_price =
+            game.system.bodies[start].market.as_ref().unwrap().buy_price(Resource::Water).unwrap();
+        game.trade_amount = 100.0;
+        game.buy_resource(Resource::Water);
+        game.confirm_pending_trades();
+        let water_after_buy = game.ship.cargo_amount(Resource::Water);
+        let credits_after_buy = game.ship.credits;
+        assert!(water_after_buy >= 99.9, "didn't buy water: {water_after_buy}");
+        assert!(credits_after_buy < 100_000.0, "credits not deducted");
+
+        // Travel to another station
+        let inhabited = game.system.inhabited_indices();
+        let dest = inhabited.iter().find(|&&i| i != start).copied().unwrap();
+        game.select_destination(dest);
+
+        let GameState::TransferSelect { ref options, .. } = game.state else {
+            unreachable!("not in TransferSelect state");
+        };
+        assert!(!options.is_empty());
+
+        game.launch_transfer();
+        assert!(matches!(game.state, GameState::InTransit { .. }));
+
+        // Complete transit
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let travel = transfer.travel_time;
+            let warp = game.time_warp;
+            // Advance time to complete travel
+            let steps = 100;
+            for _ in 0..steps {
+                game.update(travel / (warp * f64::from(steps)) + 0.01);
+            }
+        }
+
+        assert!(matches!(game.state, GameState::Docked));
+        assert_eq!(game.docked_at, Some(dest));
+
+        // Sell water at destination
+        let sell_price =
+            game.system.bodies[dest].market.as_ref().unwrap().sell_price(Resource::Water).unwrap();
+        game.trade_amount = water_after_buy;
+        game.sell_resource(Resource::Water);
+        game.confirm_pending_trades();
+        let water_after_sell = game.ship.cargo_amount(Resource::Water);
+        let credits_after_sell = game.ship.credits;
+        assert!(water_after_sell < 1.0, "didn't sell water");
+        assert!(
+            credits_after_sell > credits_after_buy,
+            "no credits from selling: before={credits_after_buy}, after={credits_after_sell}"
+        );
+
+        // Verify sell price was positive and used
+        assert!(sell_price > 0.0);
+        assert!(buy_price > 0.0);
+    }
+
+    #[test]
+    fn test_fuel_consumption_matches_reported() {
+        // Verify that launch_transfer consumes exactly the reported fuel amount
+        let mut game = Game::new_tutorial();
+        game.ship.fuel = game.ship.fuel_capacity;
+        let start = game.docked_at.unwrap();
+        let inhabited = game.system.inhabited_indices();
+        let dest = inhabited.iter().find(|&&i| i != start).copied().unwrap();
+        game.select_destination(dest);
+
+        let GameState::TransferSelect { ref options, selected, .. } = game.state else {
+            unreachable!("not in TransferSelect");
+        };
+        let (reported_fuel, reported_dv) =
+            (options[selected].fuel_required, options[selected].delta_v);
+
+        let fuel_before = game.ship.fuel;
+        game.launch_transfer();
+
+        // The actual fuel consumed should match fuel_for_delta_v
+        let expected_fuel = game.ship.fuel_for_delta_v(reported_dv);
+        let actual_consumed = fuel_before - game.ship.fuel;
+        assert!(
+            (actual_consumed - reported_fuel).abs() < 1.0,
+            "fuel mismatch: consumed={actual_consumed}, reported={reported_fuel}"
+        );
+        if let Some(expected) = expected_fuel {
+            assert!(
+                (actual_consumed - expected).abs() < 1.0,
+                "fuel mismatch vs delta_v calc: consumed={actual_consumed}, expected={expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_save_load_preserves_transit_state() {
+        use crate::save;
+        let mut game = Game::new_tutorial();
+        game.ship.fuel = game.ship.fuel_capacity;
+        game.ship.credits = 50_000.0;
+
+        // Start transit
+        let start = game.docked_at.unwrap();
+        let inhabited = game.system.inhabited_indices();
+        let dest = inhabited.iter().find(|&&i| i != start).copied().unwrap();
+        game.select_destination(dest);
+        game.launch_transfer();
+
+        // Advance partway
+        game.update(0.5);
+
+        // Save and load
+        let path = std::env::temp_dir().join("test_transit_save.db");
+        save::save_game(&mut game, &path).expect("save failed");
+        let loaded = save::load_game(&path).expect("load failed");
+        let _ = std::fs::remove_file(&path);
+
+        // save preserves InTransit — verify state and progress
+        assert!(matches!(loaded.state, GameState::InTransit { .. }));
+        assert!(loaded.docked_at.is_none());
+        // Core state should be preserved
+        assert!((loaded.ship.credits - game.ship.credits).abs() < 1.0);
+        assert!((loaded.time - game.time).abs() < 1.0);
+    }
+
+    #[test]
+    fn test_integration_crew_wages_during_transit() {
+        let mut game = Game::new_tutorial();
+        game.ship.credits = 100_000.0;
+        game.ship.fuel = game.ship.fuel_capacity;
+
+        // Hire a crew member
+        let member = crate::crew::CrewMember {
+            name: "Test Pilot".into(),
+            role: crate::crew::CrewRole::Pilot,
+            skill: 3,
+            wage: 100.0,
+        };
+        game.crew.hire(member, game.ship.ship_class);
+        let total_wages = game.crew.total_wages();
+        assert!(total_wages > 0.0);
+
+        // Launch transit
+        let start = game.docked_at.unwrap();
+        let inhabited = game.system.inhabited_indices();
+        let dest = inhabited.iter().find(|&&i| i != start).copied().unwrap();
+        game.select_destination(dest);
+        game.launch_transfer();
+
+        // Complete the transit
+        let GameState::InTransit { ref transfer, .. } = game.state else {
+            unreachable!("not in transit");
+        };
+        let travel_time = transfer.travel_time;
+        let dt = travel_time / game.time_warp + 1.0;
+        game.update(dt);
+        assert!(matches!(game.state, GameState::Docked), "didn't arrive");
+
+        // Wages notification should appear with the correct amount
+        let wages_notification =
+            game.notifications.iter().find(|n| n.message.contains("Crew wages"));
+        assert!(wages_notification.is_some(), "no crew wages notification");
+        // The notification contains the wage amount (e.g., "Crew wages: -100 cr")
+        let msg = &wages_notification.unwrap().message;
+        assert!(msg.contains(&format!("{total_wages:.0}")));
+    }
+
+    #[test]
+    fn test_faction_reputation_affects_trade() {
+        let mut game = Game::new_tutorial();
+        game.ship.credits = 100_000.0;
+        let body_idx = game.docked_at.unwrap();
+
+        // Get faction for this body
+        let settlement = game.system.bodies[body_idx].settlement.unwrap();
+        let faction = crate::faction::Faction::from_settlement(settlement);
+
+        // Get neutral multiplier
+        let neutral_mult = game.reputation.price_multiplier(faction);
+
+        // Set high reputation (friendly → 10% discount)
+        game.reputation.set(faction, 100.0);
+        let friendly_mult = game.reputation.price_multiplier(faction);
+
+        // Verify discount
+        assert!(
+            friendly_mult < neutral_mult,
+            "friendly mult {friendly_mult} not less than neutral {neutral_mult}"
+        );
+        assert!((friendly_mult - 0.9).abs() < f64::EPSILON);
+
+        // Set hostile reputation (15% surcharge)
+        game.reputation.set(faction, -100.0);
+        let hostile_mult = game.reputation.price_multiplier(faction);
+        assert!(
+            hostile_mult > neutral_mult,
+            "hostile mult {hostile_mult} not greater than neutral {neutral_mult}"
+        );
+        assert!((hostile_mult - 1.15).abs() < f64::EPSILON);
+    }
 }

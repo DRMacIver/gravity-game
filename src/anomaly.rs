@@ -349,4 +349,79 @@ mod tests {
             assert!(t.min_radar_level() <= 1, "found {t:?} with radar L1");
         }
     }
+
+    #[test]
+    fn test_discovery_rate_increases_with_radar() {
+        // Higher radar level → higher discovery chance
+        let mut discovered = [0_u32; 4];
+        for radar_level in 1..=3 {
+            for body_idx in 0..3000_u64 {
+                let mut tracker = AnomalyTracker::new();
+                let mut rng = Rng::new(body_idx);
+                if tracker.try_discover(0, radar_level, &mut rng) {
+                    discovered[radar_level as usize] += 1;
+                }
+            }
+        }
+        // L1=15%, L2=25%, L3=35%
+        assert!(discovered[1] < discovered[2], "L2 should discover more than L1");
+        assert!(discovered[2] < discovered[3], "L3 should discover more than L2");
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::{prop_assert, proptest};
+
+    proptest! {
+        #[test]
+        fn radar_level_always_filters(
+            body_idx in 0_usize..1000,
+            radar_level in 1_u32..=3,
+            seed in 0_u64..100_000,
+        ) {
+            let mut tracker = AnomalyTracker::new();
+            let mut rng = Rng::new(seed);
+            if tracker.try_discover(body_idx, radar_level, &mut rng) {
+                let anomaly = &tracker.anomalies[0];
+                prop_assert!(anomaly.anomaly_type.min_radar_level() <= radar_level,
+                    "found {:?} with radar L{radar_level}", anomaly.anomaly_type);
+            }
+        }
+
+        #[test]
+        fn no_duplicate_bodies(
+            seed in 0_u64..10_000,
+        ) {
+            let mut tracker = AnomalyTracker::new();
+            let mut rng = Rng::new(seed);
+            // Try discovering at same body multiple times
+            let first = tracker.try_discover(42, 3, &mut rng);
+            let second = tracker.try_discover(42, 3, &mut rng);
+            if first {
+                prop_assert!(!second, "duplicate discovery at same body");
+            }
+        }
+
+        #[test]
+        fn reward_values_positive(
+            seed in 0_u64..10_000,
+        ) {
+            let mut rng = Rng::new(seed);
+            for anomaly_type in ALL_ANOMALY_TYPES {
+                let reward = AnomalyReward::generate(anomaly_type, &mut rng);
+                prop_assert!(reward.credits >= 0.0, "negative credits: {}", reward.credits);
+                prop_assert!(reward.amount_kg > 0.0, "non-positive amount: {}", reward.amount_kg);
+            }
+        }
+
+        #[test]
+        fn no_radar_no_discovery(body_idx in 0_usize..1000, seed in 0_u64..10_000) {
+            let mut tracker = AnomalyTracker::new();
+            let mut rng = Rng::new(seed);
+            prop_assert!(!tracker.try_discover(body_idx, 0, &mut rng),
+                "discovered without radar");
+        }
+    }
 }

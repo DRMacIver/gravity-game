@@ -63,8 +63,9 @@ impl OrbitalElements {
 /// Solve Kepler's equation M = E - e*sin(E) for E using Newton-Raphson.
 pub fn solve_kepler(mean_anomaly: f64, eccentricity: f64) -> f64 {
     let m = mean_anomaly % (2.0 * PI);
-    let mut e = m;
-    for _ in 0..30 {
+    // Better initial guess for high eccentricity: E ≈ M + e*sin(M)
+    let mut e = eccentricity.mul_add(m.sin(), m);
+    for _ in 0..50 {
         let de = eccentricity.mul_add(e.sin(), m - e) / eccentricity.mul_add(-e.cos(), 1.0);
         e += de;
         if de.abs() < 1e-12 {

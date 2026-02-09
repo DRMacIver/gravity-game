@@ -367,3 +367,64 @@ mod tests {
         assert!((board.last_refresh - 12345.0).abs() < f64::EPSILON);
     }
 }
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::{prop_assert, proptest};
+
+    proptest! {
+        #[test]
+        fn contracts_never_self_referential(seed in 0_u64..10_000) {
+            let system = SolarSystem::generate_tutorial();
+            let mut rng = Rng::new(seed);
+            let mut board = ContractBoard::new();
+            let inhabited = system.inhabited_indices();
+            for &body_idx in &inhabited {
+                board.refresh(&system, body_idx, 0.0, &mut rng);
+                for contract in &board.contracts {
+                    prop_assert!(contract.contract_type.destination() != body_idx,
+                        "contract destination == origin at body {body_idx}");
+                }
+            }
+        }
+
+        #[test]
+        fn contract_rewards_positive(seed in 0_u64..10_000) {
+            let system = SolarSystem::generate_tutorial();
+            let mut rng = Rng::new(seed);
+            let mut board = ContractBoard::new();
+            board.refresh(&system, 1, 0.0, &mut rng);
+            for contract in &board.contracts {
+                prop_assert!(contract.contract_type.reward() > 0.0,
+                    "non-positive reward: {}", contract.contract_type.reward());
+                prop_assert!(contract.contract_type.amount_kg() > 0.0,
+                    "non-positive amount: {}", contract.contract_type.amount_kg());
+            }
+        }
+
+        #[test]
+        fn express_deadline_in_future(seed in 0_u64..10_000, game_time in 0.0_f64..1e9) {
+            let system = SolarSystem::generate_tutorial();
+            let mut rng = Rng::new(seed);
+            let mut board = ContractBoard::new();
+            board.refresh(&system, 1, game_time, &mut rng);
+            for contract in &board.contracts {
+                if let Some(deadline) = contract.contract_type.deadline() {
+                    prop_assert!(deadline > game_time,
+                        "express deadline {deadline} not after game_time {game_time}");
+                }
+            }
+        }
+
+        #[test]
+        fn contract_count_in_range(seed in 0_u64..10_000) {
+            let system = SolarSystem::generate_tutorial();
+            let mut rng = Rng::new(seed);
+            let mut board = ContractBoard::new();
+            board.refresh(&system, 1, 0.0, &mut rng);
+            let n = board.contracts.len();
+            prop_assert!((3..=6).contains(&n), "contract count out of range: {n}");
+        }
+    }
+}

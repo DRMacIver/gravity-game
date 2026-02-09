@@ -373,3 +373,84 @@ mod tests {
         assert!(crew.members.is_empty());
     }
 }
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::{prop_assert, proptest};
+
+    proptest! {
+        #[test]
+        fn fuel_multiplier_bounded(seed in 0_u64..10_000) {
+            let mut rng = Rng::new(seed);
+            let mut crew = Crew::default();
+            for _ in 0..5 {
+                let member = CrewMember::generate(&mut rng);
+                crew.hire(member, crate::ship::ShipClass::Hauler);
+            }
+            let m = crew.fuel_multiplier();
+            prop_assert!((0.5..=1.0).contains(&m), "fuel_multiplier out of bounds: {m}");
+        }
+
+        #[test]
+        fn mass_multiplier_bounded(seed in 0_u64..10_000) {
+            let mut rng = Rng::new(seed);
+            let mut crew = Crew::default();
+            for _ in 0..5 {
+                let member = CrewMember::generate(&mut rng);
+                crew.hire(member, crate::ship::ShipClass::Hauler);
+            }
+            let m = crew.mass_multiplier();
+            prop_assert!((0.7..=1.0).contains(&m), "mass_multiplier out of bounds: {m}");
+        }
+
+        #[test]
+        fn trade_multiplier_bounded(seed in 0_u64..10_000) {
+            let mut rng = Rng::new(seed);
+            let mut crew = Crew::default();
+            for _ in 0..5 {
+                let member = CrewMember::generate(&mut rng);
+                crew.hire(member, crate::ship::ShipClass::Hauler);
+            }
+            let m = crew.trade_multiplier();
+            prop_assert!((0.8..=1.0).contains(&m), "trade_multiplier out of bounds: {m}");
+        }
+
+        #[test]
+        fn aging_factor_bounded(seed in 0_u64..10_000) {
+            let mut rng = Rng::new(seed);
+            let mut crew = Crew::default();
+            for _ in 0..5 {
+                let member = CrewMember::generate(&mut rng);
+                crew.hire(member, crate::ship::ShipClass::Hauler);
+            }
+            let a = crew.aging_factor();
+            prop_assert!((0.3..=1.0).contains(&a), "aging_factor out of bounds: {a}");
+        }
+
+        #[test]
+        fn multipliers_monotonic_with_skill(
+            skill1 in 1_u32..3,
+            skill2 in 3_u32..6,
+        ) {
+            // Higher skill → lower multiplier
+            let mut crew1 = Crew::default();
+            crew1.hire(CrewMember { name: "A".into(), role: CrewRole::Pilot, skill: skill1, wage: 1.0 },
+                crate::ship::ShipClass::Hauler);
+            let mut crew2 = Crew::default();
+            crew2.hire(CrewMember { name: "B".into(), role: CrewRole::Pilot, skill: skill2, wage: 1.0 },
+                crate::ship::ShipClass::Hauler);
+            prop_assert!(crew2.fuel_multiplier() <= crew1.fuel_multiplier(),
+                "fuel_multiplier not monotonic: skill {skill1}={}, skill {skill2}={}",
+                crew1.fuel_multiplier(), crew2.fuel_multiplier());
+        }
+
+        #[test]
+        fn wages_always_positive(seed in 0_u64..10_000) {
+            let mut rng = Rng::new(seed);
+            let member = CrewMember::generate(&mut rng);
+            prop_assert!(member.wage > 0.0, "negative wage: {}", member.wage);
+            prop_assert!(member.skill >= 1 && member.skill <= 5);
+        }
+    }
+}

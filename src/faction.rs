@@ -299,3 +299,87 @@ mod tests {
         assert_eq!(Faction::from_settlement(SettlementType::Colony), Faction::MerchantAlliance);
     }
 }
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::{prop_assert, proptest};
+
+    proptest! {
+        #[test]
+        fn price_multiplier_bounded(rep in -100.0_f64..=100.0) {
+            let mut fr = FactionReputation::new();
+            fr.set(Faction::MinersGuild, rep);
+            let m = fr.price_multiplier(Faction::MinersGuild);
+            // At +100: 0.90, at -100: 1.15
+            prop_assert!((0.9 - f64::EPSILON..=1.15 + f64::EPSILON).contains(&m),
+                "price_multiplier out of bounds: {m} for rep={rep}");
+        }
+
+        #[test]
+        fn price_multiplier_monotonic(
+            rep1 in -100.0_f64..50.0,
+            rep_delta in 1.0_f64..50.0,
+        ) {
+            let rep2 = (rep1 + rep_delta).min(100.0);
+            let mut fr1 = FactionReputation::new();
+            let mut fr2 = FactionReputation::new();
+            fr1.set(Faction::MinersGuild, rep1);
+            fr2.set(Faction::MinersGuild, rep2);
+            // Higher rep → lower multiplier (cheaper prices)
+            prop_assert!(fr2.price_multiplier(Faction::MinersGuild) <= fr1.price_multiplier(Faction::MinersGuild),
+                "not monotonic: rep {rep1}={}, rep {rep2}={}",
+                fr1.price_multiplier(Faction::MinersGuild),
+                fr2.price_multiplier(Faction::MinersGuild));
+        }
+
+        #[test]
+        fn decay_never_overshoots(rep in -100.0_f64..=100.0, dt in 0.1_f64..500.0) {
+            let mut fr = FactionReputation::new();
+            fr.set(Faction::MinersGuild, rep);
+            fr.decay(dt);
+            let after = fr.get(Faction::MinersGuild);
+            if rep > 0.0 {
+                prop_assert!(after >= 0.0, "positive rep overshot to {after}");
+                prop_assert!(after <= rep, "decayed up from {rep} to {after}");
+            } else if rep < 0.0 {
+                prop_assert!(after <= 0.0, "negative rep overshot to {after}");
+                prop_assert!(after >= rep, "decayed down from {rep} to {after}");
+            } else {
+                prop_assert!((after).abs() < f64::EPSILON, "zero rep changed to {after}");
+            }
+        }
+
+        #[test]
+        fn reputation_clamped(value in -200.0_f64..200.0) {
+            let mut fr = FactionReputation::new();
+            fr.set(Faction::MinersGuild, value);
+            let stored = fr.get(Faction::MinersGuild);
+            prop_assert!((-100.0..=100.0).contains(&stored),
+                "rep not clamped: {stored} for input {value}");
+        }
+
+        #[test]
+        fn decay_idempotent_split(
+            rep in -100.0_f64..=100.0,
+            dt1 in 0.1_f64..50.0,
+            dt2 in 0.1_f64..50.0,
+        ) {
+            // decay(dt1 + dt2) should give same result as decay(dt1) then decay(dt2)
+            let mut fr_combined = FactionReputation::new();
+            fr_combined.set(Faction::MinersGuild, rep);
+            fr_combined.decay(dt1 + dt2);
+
+            let mut fr_split = FactionReputation::new();
+            fr_split.set(Faction::MinersGuild, rep);
+            fr_split.decay(dt1);
+            fr_split.decay(dt2);
+
+            let diff = (fr_combined.get(Faction::MinersGuild) - fr_split.get(Faction::MinersGuild)).abs();
+            prop_assert!(diff < 1e-10,
+                "decay not idempotent: combined={}, split={}",
+                fr_combined.get(Faction::MinersGuild),
+                fr_split.get(Faction::MinersGuild));
+        }
+    }
+}

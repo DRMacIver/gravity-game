@@ -252,3 +252,62 @@ mod tests {
         assert!(portfolio.policies.is_empty());
     }
 }
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::{prop_assert, proptest};
+
+    proptest! {
+        #[test]
+        fn payout_never_exceeds_loss(loss in 0.0_f64..1e9) {
+            let cargo_policy = InsurancePolicy::new(InsuranceType::Cargo, 100_000.0, 0.0);
+            let hull_policy = InsurancePolicy::new(InsuranceType::Hull, 100_000.0, 0.0);
+            prop_assert!(cargo_policy.payout(loss) <= loss + f64::EPSILON);
+            prop_assert!(hull_policy.payout(loss) <= loss + f64::EPSILON);
+        }
+
+        #[test]
+        fn payout_proportional_to_loss(loss1 in 0.0_f64..1e6, extra in 1.0_f64..1e6) {
+            let loss2 = loss1 + extra;
+            let policy = InsurancePolicy::new(InsuranceType::Cargo, 100_000.0, 0.0);
+            prop_assert!(policy.payout(loss2) >= policy.payout(loss1),
+                "payout not monotonic in loss");
+        }
+
+        #[test]
+        fn expired_policy_no_payout(
+            asset_value in 100.0_f64..1e6,
+            loss in 1.0_f64..1e6,
+        ) {
+            let policy = InsurancePolicy::new(InsuranceType::Cargo, asset_value, 0.0);
+            let mut portfolio = InsurancePortfolio::new();
+            portfolio.add(policy);
+            // After policy duration, should get no payout
+            let expired_time = POLICY_DURATION + 1.0;
+            let payout = portfolio.cargo_payout(loss, expired_time);
+            prop_assert!((payout).abs() < f64::EPSILON,
+                "expired policy still pays out: {payout}");
+        }
+
+        #[test]
+        fn premium_positive_for_positive_asset(asset_value in 1.0_f64..1e9) {
+            let cargo_premium = InsurancePolicy::calculate_premium(InsuranceType::Cargo, asset_value);
+            let hull_premium = InsurancePolicy::calculate_premium(InsuranceType::Hull, asset_value);
+            prop_assert!(cargo_premium > 0.0, "cargo premium not positive: {cargo_premium}");
+            prop_assert!(hull_premium > 0.0, "hull premium not positive: {hull_premium}");
+            // Cargo premium (5%) should be higher than hull (3%)
+            prop_assert!(cargo_premium > hull_premium, "cargo premium should exceed hull");
+        }
+
+        #[test]
+        fn coverage_percentage_consistent(loss in 1.0_f64..1e6) {
+            let cargo_policy = InsurancePolicy::new(InsuranceType::Cargo, 100_000.0, 0.0);
+            let hull_policy = InsurancePolicy::new(InsuranceType::Hull, 100_000.0, 0.0);
+            let cargo_ratio = cargo_policy.payout(loss) / loss;
+            let hull_ratio = hull_policy.payout(loss) / loss;
+            prop_assert!((cargo_ratio - 0.8).abs() < f64::EPSILON, "cargo coverage not 80%");
+            prop_assert!((hull_ratio - 0.6).abs() < f64::EPSILON, "hull coverage not 60%");
+        }
+    }
+}

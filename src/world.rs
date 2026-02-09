@@ -66,10 +66,13 @@ pub struct SolarSystem {
 
 impl SolarSystem {
     pub fn generate(seed: u64) -> Self {
+        use std::collections::HashSet;
         let mut rng = Rng::new(seed);
         let mut bodies = Vec::with_capacity(500);
+        let mut used_names: HashSet<String> = HashSet::new();
 
         // Star
+        used_names.insert("Sol".to_string());
         bodies.push(Body {
             name: "Sol".to_string(),
             mass: STAR_MASS,
@@ -88,7 +91,7 @@ impl SolarSystem {
             let dist =
                 AU * rng.gen_range(0.4f64.mul_add(i as f64, 0.4), 0.4f64.mul_add(i as f64, 0.7));
             let planet_idx = bodies.len();
-            let name = generate_planet_name(&mut rng);
+            let name = unique_planet_name(&mut rng, &mut used_names);
             bodies.push(Body {
                 name,
                 mass: 5.972e24 * rng.gen_range(0.3, 2.0),
@@ -143,7 +146,7 @@ impl SolarSystem {
             let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
             let market = settlement.map(|s| Market::generate(s, &mut rng));
             bodies.push(Body {
-                name: generate_name(&mut rng),
+                name: unique_name(&mut rng, &mut used_names),
                 mass: 1e18 * rng.gen_range(0.1, 100.0),
                 radius: 4e5 * rng.gen_range(0.2, 3.0),
                 body_type: BodyType::Planetoid,
@@ -168,7 +171,7 @@ impl SolarSystem {
                 AU * rng.gen_range(2.5f64.mul_add(i as f64, 4.5), 2.5f64.mul_add(i as f64, 6.0));
             let planet_idx = bodies.len();
             let planet_mass = GAS_GIANT_MASS * rng.gen_range(0.3, 3.0);
-            let name = generate_planet_name(&mut rng);
+            let name = unique_planet_name(&mut rng, &mut used_names);
             bodies.push(Body {
                 name,
                 mass: planet_mass,
@@ -195,8 +198,10 @@ impl SolarSystem {
                 let inhabited = rng.gen_bool(0.7);
                 let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
                 let market = settlement.map(|s| Market::generate(s, &mut rng));
+                let moon_name = format!("{}-{}", bodies[planet_idx].name, roman(j + 1));
+                used_names.insert(moon_name.clone());
                 bodies.push(Body {
-                    name: format!("{}-{}", bodies[planet_idx].name, roman(j + 1)),
+                    name: moon_name,
                     mass: 7.35e22 * rng.gen_range(0.05, 2.0),
                     radius: 1.5e6 * rng.gen_range(0.2, 1.5),
                     body_type: BodyType::Moon,
@@ -222,7 +227,7 @@ impl SolarSystem {
                 AU * rng.gen_range(5.0f64.mul_add(i as f64, 14.0), 5.0f64.mul_add(i as f64, 18.0));
             let planet_idx = bodies.len();
             let planet_mass = ICE_GIANT_MASS * rng.gen_range(0.5, 2.0);
-            let name = generate_planet_name(&mut rng);
+            let name = unique_planet_name(&mut rng, &mut used_names);
             bodies.push(Body {
                 name,
                 mass: planet_mass,
@@ -249,8 +254,10 @@ impl SolarSystem {
                 let inhabited = rng.gen_bool(0.6);
                 let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
                 let market = settlement.map(|s| Market::generate(s, &mut rng));
+                let moon_name = format!("{}-{}", bodies[planet_idx].name, roman(j + 1));
+                used_names.insert(moon_name.clone());
                 bodies.push(Body {
-                    name: format!("{}-{}", bodies[planet_idx].name, roman(j + 1)),
+                    name: moon_name,
                     mass: 7.35e22 * rng.gen_range(0.05, 1.5),
                     radius: 1.5e6 * rng.gen_range(0.2, 1.0),
                     body_type: BodyType::Moon,
@@ -277,7 +284,7 @@ impl SolarSystem {
             let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
             let market = settlement.map(|s| Market::generate(s, &mut rng));
             bodies.push(Body {
-                name: generate_name(&mut rng),
+                name: unique_name(&mut rng, &mut used_names),
                 mass: 1e18 * rng.gen_range(0.1, 50.0),
                 radius: 4e5 * rng.gen_range(0.3, 2.0),
                 body_type: BodyType::Planetoid,
@@ -438,6 +445,24 @@ fn generate_planet_name(rng: &mut Rng) -> String {
     let prefix = pick_str(rng, PLANET_PREFIXES);
     let suffix = pick_str(rng, PLANET_SUFFIXES);
     format!("{prefix}{suffix}")
+}
+
+fn unique_name(rng: &mut Rng, used: &mut std::collections::HashSet<String>) -> String {
+    loop {
+        let n = generate_name(rng);
+        if used.insert(n.clone()) {
+            return n;
+        }
+    }
+}
+
+fn unique_planet_name(rng: &mut Rng, used: &mut std::collections::HashSet<String>) -> String {
+    loop {
+        let n = generate_planet_name(rng);
+        if used.insert(n.clone()) {
+            return n;
+        }
+    }
 }
 
 const fn roman(n: usize) -> &'static str {
@@ -688,6 +713,123 @@ mod tests {
             BodyType::Planetoid,
         ] {
             assert!(bt.render_radius() > 0.0);
+        }
+    }
+
+    // --- Multi-seed world generation validation ---
+
+    #[test]
+    fn test_multi_seed_inhabited_count() {
+        // Verify every seed produces enough inhabited bodies
+        for seed in 0..50_u64 {
+            let system = SolarSystem::generate(seed);
+            let inhabited = system.inhabited_indices();
+            assert!(inhabited.len() >= 10);
+        }
+    }
+
+    #[test]
+    fn test_multi_seed_all_have_markets() {
+        // All inhabited bodies should have markets across different seeds
+        for seed in [0, 1, 7, 42, 100, 999] {
+            let system = SolarSystem::generate(seed);
+            for &idx in &system.inhabited_indices() {
+                assert!(system.bodies[idx].market.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn test_multi_seed_settlement_diversity() {
+        // Across seeds, we should see all settlement types
+        let mut seen = std::collections::HashSet::new();
+        for seed in 0..20_u64 {
+            let system = SolarSystem::generate(seed);
+            for body in &system.bodies {
+                if let Some(s) = body.settlement {
+                    seen.insert(s.name());
+                }
+            }
+        }
+        assert_eq!(seen.len(), ALL_SETTLEMENTS.len(), "not all settlement types appeared");
+    }
+
+    #[test]
+    fn test_multi_seed_star_first() {
+        // Star should always be first body
+        for seed in 0..20_u64 {
+            let system = SolarSystem::generate(seed);
+            assert_eq!(system.bodies[0].body_type, BodyType::Star, "seed {seed}: star not first");
+        }
+    }
+
+    #[test]
+    fn test_multi_seed_no_duplicate_names() {
+        // No two bodies in the same system should have the same name
+        for seed in [0, 42, 123, 999] {
+            let system = SolarSystem::generate(seed);
+            let mut names: Vec<&str> = system.bodies.iter().map(|b| b.name.as_str()).collect();
+            let total = names.len();
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(names.len(), total, "seed {seed}: duplicate body names found");
+        }
+    }
+
+    #[test]
+    fn test_multi_seed_buy_sell_spread() {
+        // At every market across different seeds, buy price must exceed sell price
+        for seed in [0, 7, 42, 100] {
+            let system = SolarSystem::generate(seed);
+            for body in &system.bodies {
+                if let Some(market) = &body.market {
+                    for entry in &market.entries {
+                        assert!(entry.buy_price() >= entry.sell_price());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::{prop_assert, proptest};
+
+    proptest! {
+        #[test]
+        fn generated_system_valid(seed in 0_u64..1000) {
+            let system = SolarSystem::generate(seed);
+            let inhabited = system.inhabited_indices();
+            prop_assert!(inhabited.len() >= 5,
+                "seed {seed}: only {} inhabited", inhabited.len());
+            prop_assert!(system.bodies[0].body_type == BodyType::Star);
+            prop_assert!(system.first_inhabited().is_some());
+        }
+
+        #[test]
+        fn all_inhabited_have_markets(seed in 0_u64..200) {
+            let system = SolarSystem::generate(seed);
+            for &idx in &system.inhabited_indices() {
+                prop_assert!(system.bodies[idx].market.is_some(),
+                    "seed {seed}: body {} has no market", idx);
+            }
+        }
+
+        #[test]
+        fn all_orbits_have_positive_period(seed in 0_u64..100) {
+            let system = SolarSystem::generate(seed);
+            for body in &system.bodies {
+                if let Some(orbit) = &body.orbit {
+                    prop_assert!(orbit.period > 0.0 && orbit.period.is_finite(),
+                        "invalid period: {}", orbit.period);
+                    prop_assert!(orbit.semi_major_axis > 0.0,
+                        "invalid semi_major_axis: {}", orbit.semi_major_axis);
+                    prop_assert!((0.0..1.0).contains(&orbit.eccentricity),
+                        "invalid eccentricity: {}", orbit.eccentricity);
+                }
+            }
         }
     }
 }
