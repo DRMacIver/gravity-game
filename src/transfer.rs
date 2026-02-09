@@ -1292,4 +1292,232 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_lambert_small_transfer_angle() {
+        // Nearly zero transfer angle: from and to positions are close in angle.
+        // Lambert solver should still converge without singularity.
+        let star_mass = 1.989e30;
+        let r = AU;
+        let from_pos = DVec2::new(r, 0.0);
+        // 5 degree angle
+        let angle = 5.0_f64.to_radians();
+        let to_pos = DVec2::new(r * angle.cos(), r * angle.sin());
+
+        let a_transfer = r; // same orbit
+        let hohmann_time = std::f64::consts::PI * (a_transfer.powi(3) / (G * star_mass)).sqrt();
+        let travel_time = hohmann_time * 0.1; // fast transfer for small angle
+
+        let v_circ = (G * star_mass / r).sqrt();
+        let orbital_vel = DVec2::new(0.0, v_circ);
+
+        let dep_vel = solve_lambert(star_mass, from_pos, to_pos, travel_time, orbital_vel, 200);
+        let endpoint = integrate_endpoint(star_mass, from_pos, dep_vel, travel_time, 200);
+        let error = endpoint.distance(to_pos);
+        assert!(error < r * 0.1, "small angle error: {error:.3e}");
+    }
+
+    #[test]
+    fn test_lambert_nearly_opposite_positions() {
+        // Nearly 180-degree transfer (close to Hohmann geometry).
+        let star_mass = 1.989e30;
+        let r1 = AU;
+        let r2 = 2.0 * AU;
+        let from_pos = DVec2::new(r1, 0.0);
+        // 175 degrees — almost opposite
+        let angle = 175.0_f64.to_radians();
+        let to_pos = DVec2::new(r2 * angle.cos(), r2 * angle.sin());
+
+        let a_transfer = (r1 + r2) / 2.0;
+        let hohmann_time = std::f64::consts::PI * (a_transfer.powi(3) / (G * star_mass)).sqrt();
+
+        let v_circ = (G * star_mass / r1).sqrt();
+        let orbital_vel = DVec2::new(0.0, v_circ);
+
+        let dep_vel = solve_lambert(star_mass, from_pos, to_pos, hohmann_time, orbital_vel, 200);
+        let endpoint = integrate_endpoint(star_mass, from_pos, dep_vel, hohmann_time, 200);
+        let error = endpoint.distance(to_pos);
+        let tol = r2 * 0.1;
+        assert!(error < tol, "opposite position error: {error:.3e} > {tol:.3e}");
+    }
+
+    #[test]
+    fn test_all_transfer_fuel_requirements_finite_or_infinity() {
+        // Fuel should never be NaN
+        let system = SolarSystem::generate_tutorial();
+        let ship = Ship::new_starter();
+        let inhabited = system.inhabited_indices();
+        for &from in &inhabited {
+            for &to in &inhabited {
+                if from == to {
+                    continue;
+                }
+                let options = compute_transfers(&system, &ship, from, to, 0.0);
+                for opt in &options {
+                    assert!(
+                        !opt.fuel_required.is_nan(),
+                        "NaN fuel for {from}->{to}: dv={}",
+                        opt.delta_v
+                    );
+                    assert!(!opt.delta_v.is_nan(), "NaN delta-v for {from}->{to}");
+                }
+            }
+        }
+    }
+
+    mod proptests {
+        use super::*;
+        use crate::orbit::{AU, G};
+        use proptest::prelude::*;
+        use std::f64::consts::PI;
+
+        const SUN_MASS: f64 = 1.989e30;
+
+        proptest! {
+            /// For any tutorial body pair, all transfer options should have
+            /// finite positive delta-v, travel time, and fuel requirements.
+            #[test]
+            fn transfers_always_finite_and_positive(
+                from_idx in 1..11_usize,
+                to_idx in 1..11_usize,
+                time in 0.0..1e7_f64,
+            ) {
+                if from_idx == to_idx {
+                    return Ok(());
+                }
+                let system = SolarSystem::generate_tutorial();
+                let inhabited = system.inhabited_indices();
+                if from_idx >= inhabited.len() || to_idx >= inhabited.len() {
+                    return Ok(());
+                }
+                let from = inhabited[from_idx % inhabited.len()];
+                let to = inhabited[to_idx % inhabited.len()];
+                if from == to {
+                    return Ok(());
+                }
+                let ship = Ship::new_starter();
+                let options = compute_transfers(&system, &ship, from, to, time);
+                for opt in &options {
+                    prop_assert!(opt.delta_v.is_finite() && opt.delta_v > 0.0);
+                    prop_assert!(opt.travel_time.is_finite() && opt.travel_time > 0.0);
+                    prop_assert!(opt.fuel_required.is_finite() || opt.fuel_required == f64::INFINITY);
+                    prop_assert!(opt.waypoints.len() >= 2);
+                }
+            }
+
+            /// Transfer options are always sorted by fuel cost (ascending).
+            #[test]
+            fn transfers_sorted_by_fuel(
+                from_idx in 1..5_usize,
+                to_idx in 1..5_usize,
+            ) {
+                if from_idx == to_idx {
+                    return Ok(());
+                }
+                let system = SolarSystem::generate_tutorial();
+                let inhabited = system.inhabited_indices();
+                let from = inhabited[from_idx % inhabited.len()];
+                let to = inhabited[to_idx % inhabited.len()];
+                if from == to {
+                    return Ok(());
+                }
+                let ship = Ship::new_starter();
+                let options = compute_transfers(&system, &ship, from, to, 0.0);
+                for pair in options.windows(2) {
+                    prop_assert!(pair[0].fuel_required <= pair[1].fuel_required);
+                }
+            }
+
+            /// Lambert solver endpoint should be near the target for reasonable
+            /// transfer geometries.
+            #[test]
+            fn lambert_endpoint_near_target(
+                r1_au in 0.5..3.0_f64,
+                r2_au in 0.5..3.0_f64,
+                angle_deg in 30.0..330.0_f64,
+            ) {
+                let r1 = r1_au * AU;
+                let r2 = r2_au * AU;
+                let from_pos = DVec2::new(r1, 0.0);
+                let angle_rad = angle_deg.to_radians();
+                let to_pos = DVec2::new(r2 * angle_rad.cos(), r2 * angle_rad.sin());
+
+                let a_transfer = (r1 + r2) / 2.0;
+                let hohmann_time = PI * (a_transfer.powi(3) / (G * SUN_MASS)).sqrt();
+                let travel_time = hohmann_time * 0.8;
+
+                let v_circ = (G * SUN_MASS / r1).sqrt();
+                let orbital_vel = DVec2::new(0.0, v_circ);
+
+                let dep_vel = solve_lambert(
+                    SUN_MASS, from_pos, to_pos, travel_time, orbital_vel, 200,
+                );
+                let endpoint = integrate_endpoint(
+                    SUN_MASS, from_pos, dep_vel, travel_time, 200,
+                );
+                let error = endpoint.distance(to_pos);
+                let tol = (r1.max(r2)) * 0.1; // 10% of orbit radius
+                prop_assert!(
+                    error < tol,
+                    "Lambert endpoint error {error:.3e} exceeds {tol:.3e}"
+                );
+            }
+
+            /// Verlet energy conservation: for random circular orbits, energy
+            /// drift over one full period should be small.
+            #[test]
+            fn verlet_energy_conserved_circular(
+                r_au in 0.3..5.0_f64,
+            ) {
+                let r = r_au * AU;
+                let v = (G * SUN_MASS / r).sqrt();
+                let pos = DVec2::new(r, 0.0);
+                let vel = DVec2::new(0.0, v);
+                let period = 2.0 * PI * (r.powi(3) / (G * SUN_MASS)).sqrt();
+                let steps = 200;
+                let dt = period / f64::from(steps);
+
+                let initial_energy = v * v / 2.0 - G * SUN_MASS / r;
+
+                let mut p = pos;
+                let mut vv = vel;
+                for _ in 0..steps {
+                    let r_sq = p.length_squared();
+                    let r_len = r_sq.sqrt();
+                    let accel = -p * (G * SUN_MASS / (r_len * r_sq));
+                    let half_v = vv + accel * (dt * 0.5);
+                    p += half_v * dt;
+                    let r_sq_new = p.length_squared();
+                    let r_len_new = r_sq_new.sqrt();
+                    let accel_new = -p * (G * SUN_MASS / (r_len_new * r_sq_new));
+                    vv = half_v + accel_new * (dt * 0.5);
+                }
+
+                let final_energy = vv.length_squared() / 2.0 - G * SUN_MASS / p.length();
+                let drift = (final_energy - initial_energy).abs() / initial_energy.abs();
+                prop_assert!(drift < 0.01, "Energy drift {drift:.4e} > 1%");
+            }
+
+            /// Interpolation always returns points within the bounding box
+            /// of waypoints.
+            #[test]
+            fn interpolation_bounded(
+                fraction in 0.0..=1.0_f64,
+            ) {
+                let waypoints = vec![
+                    DVec2::new(0.0, 0.0),
+                    DVec2::new(AU, AU),
+                    DVec2::new(2.0 * AU, 0.0),
+                ];
+                let result = interpolate_position(&waypoints, fraction);
+                // X should be between 0 and 2*AU, Y between -epsilon and AU+epsilon
+                let x_min = waypoints.iter().map(|w| w.x).fold(f64::INFINITY, f64::min);
+                let x_max = waypoints.iter().map(|w| w.x).fold(f64::NEG_INFINITY, f64::max);
+                let y_min = waypoints.iter().map(|w| w.y).fold(f64::INFINITY, f64::min);
+                let y_max = waypoints.iter().map(|w| w.y).fold(f64::NEG_INFINITY, f64::max);
+                prop_assert!(result.x >= x_min - 1.0 && result.x <= x_max + 1.0);
+                prop_assert!(result.y >= y_min - 1.0 && result.y <= y_max + 1.0);
+            }
+        }
+    }
 }

@@ -446,6 +446,71 @@ mod tests {
         let cos_angle_a = pos_a.dot(vel_a) / (pos_a.length() * vel_a.length());
         assert!(cos_angle_a.abs() < 0.01, "not perpendicular at apoapsis: cos={cos_angle_a}");
     }
+
+    #[test]
+    fn test_kepler_near_parabolic() {
+        // Near-parabolic orbits (e close to 1) stress the Kepler solver.
+        // Verify M = E - e*sin(E) identity holds after solving.
+        use std::f64::consts::PI;
+        for &ecc in &[0.99, 0.999, 0.9999] {
+            for &m_input in &[0.1, 0.5, PI / 2.0, PI, 3.0, 2.0_f64.mul_add(PI, -0.1)] {
+                let m = m_input % (2.0 * PI);
+                let e = solve_kepler(m_input, ecc);
+                let reconstructed = ecc.mul_add(-e.sin(), e);
+                let err = (reconstructed - m).abs();
+                assert!(err < 1e-8, "Kepler failed for ecc={ecc}, M={m_input}: E={e}, err={err}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_orbit_very_small_semi_major_axis() {
+        // Orbits very close to the star (e.g. Mercury-like, < 0.5 AU)
+        let a = AU * 0.1; // 0.1 AU
+        let orbit = OrbitalElements::new(a, 0.3, 0.0, 0.0, SUN_MASS);
+        let pos = orbit.position_at_time(0.0);
+        // Periapsis distance = a(1-e) = 0.07 AU
+        let expected_peri = a * (1.0 - 0.3);
+        assert!((pos.length() - expected_peri).abs() / expected_peri < 0.01);
+
+        // Verify period is reasonable (much shorter than Earth's year)
+        let earth_period = 2.0 * std::f64::consts::PI * (AU.powi(3) / (G * SUN_MASS)).sqrt();
+        assert!(orbit.period < earth_period * 0.1);
+    }
+
+    #[test]
+    fn test_orbit_very_large_semi_major_axis() {
+        // Far outer system orbit (100 AU, like Sedna)
+        let a = AU * 100.0;
+        let orbit = OrbitalElements::new(a, 0.8, 0.0, 0.0, SUN_MASS);
+        let pos = orbit.position_at_time(0.0);
+        let expected_peri = a * (1.0 - 0.8);
+        assert!((pos.length() - expected_peri).abs() / expected_peri < 0.01);
+
+        // Period should be very long (1000+ Earth years)
+        let earth_period = 2.0 * std::f64::consts::PI * (AU.powi(3) / (G * SUN_MASS)).sqrt();
+        assert!(orbit.period > earth_period * 100.0);
+    }
+
+    #[test]
+    fn test_energy_conservation_near_parabolic() {
+        // Near-parabolic orbit (e=0.99): energy should still be conserved
+        let a = AU;
+        let ecc = 0.99;
+        let orbit = OrbitalElements::new(a, ecc, 0.0, 0.0, SUN_MASS);
+        let expected_energy = -G * SUN_MASS / (2.0 * a);
+
+        for i in 0..10 {
+            let t = orbit.period * f64::from(i) / 10.0;
+            let pos = orbit.position_at_time(t);
+            let vel = orbit.velocity_at_time(t, SUN_MASS);
+            let r = pos.length();
+            let v = vel.length();
+            let energy = v.powi(2) / 2.0 - G * SUN_MASS / r;
+            let rel_err = (energy - expected_energy).abs() / expected_energy.abs();
+            assert!(rel_err < 0.05, "energy drift {rel_err} at i={i}");
+        }
+    }
 }
 
 // --- Property-based tests ---
