@@ -3010,6 +3010,59 @@ mod tests {
     }
 
     #[test]
+    fn test_route_advance_same_body_twice() {
+        // Route: body 2 → body 3 → body 2 (return trip)
+        // After arriving at body 2, should consume first hop (body 2), leaving body 3 and body 2.
+        // After arriving at body 3, should consume second hop, leaving body 2.
+        // After arriving at body 2 again, route should complete.
+        use crate::route::{Route, RouteHop};
+        let mut game = Game::new_tutorial();
+        let make_hop = |body: usize, dep: f64, arr: f64| RouteHop {
+            body_idx: body,
+            departure_time: dep,
+            arrival_time: arr,
+            transfer: TransferOption {
+                label: "test".to_string(),
+                delta_v: 1000.0,
+                travel_time: arr - dep,
+                wait_time: 0.0,
+                fuel_required: 100.0,
+                affordable: true,
+                waypoints: vec![],
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
+            },
+            fuel_cost: 100.0,
+            refuel_cost: 50.0,
+        };
+        let hops = vec![
+            make_hop(2, 0.0, 1000.0),
+            make_hop(3, 1000.0, 2000.0),
+            make_hop(2, 2000.0, 3000.0),
+        ];
+        game.planned_route = Some(Route::from_remaining(hops));
+
+        // Arrive at body 2 (first hop)
+        game.advance_route(2);
+        let route = game.planned_route.as_ref().expect("route should still exist");
+        assert_eq!(route.hops.len(), 2);
+        assert_eq!(route.hops[0].body_idx, 3);
+        assert_eq!(route.hops[1].body_idx, 2);
+
+        // Arrive at body 3 (second hop)
+        game.advance_route(3);
+        let route = game.planned_route.as_ref().expect("route should still exist");
+        assert_eq!(route.hops.len(), 1);
+        assert_eq!(route.hops[0].body_idx, 2);
+
+        // Arrive at body 2 again (third hop — route complete)
+        game.advance_route(2);
+        assert!(game.planned_route.is_none());
+        assert!(game.notifications.iter().any(|n| n.message.contains("Route complete")));
+    }
+
+    #[test]
     fn test_select_destination_plans_route_when_unaffordable() {
         let mut game = Game::new_tutorial();
         // Starter ship with low fuel — transfers unaffordable
