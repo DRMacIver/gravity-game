@@ -1416,4 +1416,130 @@ mod tests {
         assert!(rate_high > 0.15, "high credit smuggle rate too low: {rate_high}");
         assert!(rate_high > rate_low, "smuggle should increase with credits");
     }
+
+    #[test]
+    fn test_transit_event_all_types_have_descriptions() {
+        let system = SolarSystem::generate(42);
+        let inhabited = system.inhabited_indices();
+        let mut saw_types = std::collections::HashSet::new();
+        for seed in 0..10_000_u64 {
+            let mut rng = Rng::new(seed);
+            if let Some(event) =
+                check_transit_event(&system, inhabited[0], inhabited[1], 0.0, &mut rng)
+            {
+                assert!(!event.description.is_empty());
+                let type_name = match &event.event_type {
+                    TransitEventType::DistressSignal { .. } => "distress",
+                    TransitEventType::FuelLeak { .. } => "fuel_leak",
+                    TransitEventType::Salvage { .. } => "salvage",
+                    TransitEventType::NavigationHazard { .. } => "nav_hazard",
+                    TransitEventType::PirateAmbush { .. } => "pirate",
+                    TransitEventType::AnomalyDiscovery { .. } => "anomaly",
+                };
+                saw_types.insert(type_name);
+            }
+        }
+        assert_eq!(saw_types.len(), 6, "Not all 6 transit event types generated");
+    }
+
+    #[test]
+    fn test_transit_event_value_ranges() {
+        let system = SolarSystem::generate(42);
+        let inhabited = system.inhabited_indices();
+        for seed in 0..10_000_u64 {
+            let mut rng = Rng::new(seed);
+            if let Some(event) =
+                check_transit_event(&system, inhabited[0], inhabited[1], 0.0, &mut rng)
+            {
+                match &event.event_type {
+                    TransitEventType::DistressSignal { reward, .. } => {
+                        assert!(*reward >= 5_000.0 && *reward <= 25_000.0);
+                    }
+                    TransitEventType::FuelLeak { amount } => {
+                        assert!(*amount >= 50.0 && *amount <= 200.0);
+                    }
+                    TransitEventType::Salvage { amount_kg, .. } => {
+                        assert!(*amount_kg >= 20.0 && *amount_kg <= 100.0);
+                    }
+                    TransitEventType::NavigationHazard { delay_seconds } => {
+                        assert!(*delay_seconds >= 86_400.0 && *delay_seconds <= 864_000.0);
+                    }
+                    TransitEventType::PirateAmbush { amount_kg, .. } => {
+                        assert!(*amount_kg >= 10.0 && *amount_kg <= 80.0);
+                    }
+                    TransitEventType::AnomalyDiscovery { credits } => {
+                        assert!(*credits >= 1_000.0 && *credits <= 8_000.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_all_event_types_generated() {
+        // Verify all 7 event types (Passenger, Delivery, Broadcast, RareFind, Distress, Smuggle, Survey)
+        // can be generated
+        let system = SolarSystem::generate(42);
+        let inhabited = system.inhabited_indices();
+        let body = inhabited[0];
+        let mut types = std::collections::HashSet::new();
+        for seed in 0..5000_u64 {
+            let mut rng = Rng::new(seed);
+            let events = generate_events_scaled(&system, body, 0.0, &mut rng, 600_000.0);
+            for e in &events {
+                let name = match &e.event_type {
+                    EventType::Passenger { .. } => "Passenger",
+                    EventType::Delivery { .. } => "Delivery",
+                    EventType::BroadcastRequest { .. } => "Broadcast",
+                    EventType::RareFind { .. } => "RareFind",
+                    EventType::Distress { .. } => "Distress",
+                    EventType::Smuggle { .. } => "Smuggle",
+                    EventType::Survey { .. } => "Survey",
+                };
+                types.insert(name);
+            }
+        }
+        assert!(types.contains("Passenger"), "No Passenger events generated");
+        assert!(types.contains("Delivery"), "No Delivery events generated");
+        assert!(types.contains("Broadcast"), "No Broadcast events generated");
+        assert!(types.contains("RareFind"), "No RareFind events generated");
+        assert!(types.contains("Distress"), "No Distress events generated");
+        assert!(types.contains("Smuggle"), "No Smuggle events generated");
+        // Survey requires uninhabited bodies, which generate(42) should have
+        assert!(types.contains("Survey"), "No Survey events generated");
+    }
+
+    #[test]
+    fn test_is_mission_exhaustive() {
+        // Verify is_mission() returns correct values for all EventType variants
+        assert!(EventType::Passenger { destination: 0, reward: 100.0 }.is_mission());
+        assert!(EventType::Delivery {
+            destination: 0,
+            resource: Resource::Water,
+            amount_kg: 10.0,
+            reward: 100.0
+        }
+        .is_mission());
+        assert!(!EventType::BroadcastRequest {
+            body: 0,
+            resource: Resource::Water,
+            bonus_multiplier: 1.5,
+            deadline: 1000.0
+        }
+        .is_mission());
+        assert!(!EventType::RareFind { resource: Resource::Water, amount_kg: 10.0, price: 100.0 }
+            .is_mission());
+        assert!(
+            EventType::Distress { destination: 0, reward: 100.0, deadline: 1000.0 }.is_mission()
+        );
+        assert!(!EventType::Smuggle {
+            destination: 0,
+            resource: Resource::Water,
+            amount_kg: 10.0,
+            reward: 100.0,
+            fine_chance: 0.5
+        }
+        .is_mission());
+        assert!(EventType::Survey { destination: 0, reward: 100.0 }.is_mission());
+    }
 }

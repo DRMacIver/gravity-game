@@ -2221,4 +2221,162 @@ mod tests {
         assert!(config.seed.is_none());
         assert_eq!(config.starting.credits, 10_000.0);
     }
+
+    // ===== Scenario Data Validation Tests =====
+
+    #[test]
+    fn test_all_scenario_ids_match_tier_ranges() {
+        let scenarios = get_scenarios();
+        for s in &scenarios {
+            let tier = tier_for_scenario(s.id);
+            let (start, end, _) = TIERS[tier];
+            assert!(
+                s.id >= start && s.id <= end,
+                "Scenario {} tier {} has range {}..={} but id is outside",
+                s.id,
+                tier,
+                start,
+                end
+            );
+        }
+    }
+
+    #[test]
+    fn test_tier_ranges_are_contiguous_and_cover_all() {
+        // Tier ranges must be contiguous: prev.end + 1 == next.start
+        for i in 1..NUM_TIERS {
+            assert_eq!(TIERS[i - 1].1 + 1, TIERS[i].0, "Gap between tier {} and {}", i - 1, i);
+        }
+        // First tier starts at 1, last covers 100
+        assert_eq!(TIERS[0].0, 1);
+        assert_eq!(TIERS[NUM_TIERS - 1].1, 100);
+    }
+
+    #[test]
+    fn test_all_scenarios_have_valid_starting_conditions() {
+        let scenarios = get_scenarios();
+        for s in &scenarios {
+            assert!(s.starting.credits >= 0.0, "Scenario {} has negative credits", s.id);
+            assert!(s.starting.engine_level >= 1, "Scenario {} has engine level 0", s.id);
+            assert!(s.starting.fuel_tank_level >= 1, "Scenario {} has fuel tank 0", s.id);
+            assert!(s.starting.cargo_level >= 1, "Scenario {} has cargo level 0", s.id);
+            assert!(s.starting.nav_level >= 1, "Scenario {} has nav level 0", s.id);
+            assert!(
+                (0.0..=1.0).contains(&s.starting.fuel_fraction),
+                "Scenario {} has fuel fraction {} outside [0, 1]",
+                s.id,
+                s.starting.fuel_fraction
+            );
+            assert!(s.starting.starting_age > 0.0, "Scenario {} has non-positive age", s.id);
+        }
+    }
+
+    #[test]
+    fn test_all_scenarios_have_nonempty_briefings() {
+        let scenarios = get_scenarios();
+        for s in &scenarios {
+            assert!(!s.title.is_empty(), "Scenario {} has empty title", s.id);
+            assert!(!s.briefing.is_empty(), "Scenario {} has empty briefing", s.id);
+        }
+    }
+
+    #[test]
+    fn test_all_victory_descriptions_nonempty() {
+        let scenarios = get_scenarios();
+        for s in &scenarios {
+            let desc = victory_description(&s.victory);
+            assert!(!desc.is_empty(), "Scenario {} has empty victory description", s.id);
+        }
+    }
+
+    #[test]
+    fn test_scenario_seeding_reproducibility() {
+        // Same scenario should produce the same system when using same seed
+        let scenarios = get_scenarios();
+        let s = &scenarios[0];
+        let sys1 = crate::world::SolarSystem::generate(s.seed_offset);
+        let sys2 = crate::world::SolarSystem::generate(s.seed_offset);
+        assert_eq!(sys1.bodies.len(), sys2.bodies.len());
+        for (b1, b2) in sys1.bodies.iter().zip(&sys2.bodies) {
+            assert_eq!(b1.name, b2.name);
+        }
+    }
+
+    #[test]
+    fn test_scenario_seed_offsets_unique() {
+        let scenarios = get_scenarios();
+        let mut offsets: Vec<u64> = scenarios.iter().map(|s| s.seed_offset).collect();
+        offsets.sort_unstable();
+        offsets.dedup();
+        assert_eq!(offsets.len(), scenarios.len(), "Duplicate seed offsets found");
+    }
+
+    #[test]
+    fn test_victory_empty_all_any() {
+        // Empty All => trivially true, Empty Any => trivially false
+        let game = Game::new_tutorial();
+        let progress = ScenarioProgress::new(&get_scenarios()[0], &game);
+        assert!(check_victory(&VictoryCondition::All(vec![]), &game, &progress));
+        assert!(!check_victory(&VictoryCondition::Any(vec![]), &game, &progress));
+    }
+
+    #[test]
+    fn test_victory_nested_all_any() {
+        let game = Game::new_tutorial();
+        let progress = ScenarioProgress::new(&get_scenarios()[0], &game);
+        // All(Any(EarnProfit(0), ReachCredits(999999)), EarnProfit(0))
+        // Inner Any is true (EarnProfit(0) is met), outer All both met
+        let nested = VictoryCondition::All(vec![
+            VictoryCondition::Any(vec![
+                VictoryCondition::EarnProfit(0.0),
+                VictoryCondition::ReachCredits(999_999.0),
+            ]),
+            VictoryCondition::EarnProfit(0.0),
+        ]);
+        assert!(check_victory(&nested, &game, &progress));
+    }
+
+    #[test]
+    fn test_highest_unlocked_tier_progression() {
+        let mut campaign = CampaignState::new();
+        // Tier 0 always unlocked
+        assert_eq!(campaign.highest_unlocked_tier(), 0);
+
+        // Complete 6 of 10 in tier 0 (60%) → unlocks tier 1
+        for id in 1..=6 {
+            campaign.complete_scenario(id);
+        }
+        assert_eq!(campaign.highest_unlocked_tier(), 1);
+
+        // Complete 9 of 15 in tier 1 (60%) → unlocks tier 2
+        for id in 11..=19 {
+            campaign.complete_scenario(id);
+        }
+        assert_eq!(campaign.highest_unlocked_tier(), 2);
+    }
+
+    #[test]
+    fn test_tier_completion_accuracy() {
+        let mut campaign = CampaignState::new();
+        assert!((campaign.tier_completion(0) - 0.0).abs() < 0.001);
+        campaign.complete_scenario(1);
+        // 1 of 10 = 10%
+        assert!((campaign.tier_completion(0) - 0.1).abs() < 0.001);
+        for id in 2..=10 {
+            campaign.complete_scenario(id);
+        }
+        assert!((campaign.tier_completion(0) - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_only_scenario_1_is_tutorial() {
+        let scenarios = get_scenarios();
+        for s in &scenarios {
+            if s.id == 1 {
+                assert!(s.is_tutorial, "Scenario 1 should be tutorial");
+            } else {
+                assert!(!s.is_tutorial, "Scenario {} should not be tutorial", s.id);
+            }
+        }
+    }
 }

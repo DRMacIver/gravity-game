@@ -403,7 +403,11 @@ mod tests {
 
         let all = TechState::all_unlocked();
         assert!(all.module_unlocked(ModuleType::PassengerBerth));
+        assert!(all.module_unlocked(ModuleType::Cryopod));
         assert!(all.module_unlocked(ModuleType::MiningRig));
+        assert!(all.module_unlocked(ModuleType::Radar));
+        assert!(all.module_unlocked(ModuleType::Radio));
+        assert!(all.module_unlocked(ModuleType::RadiationShield));
         assert!(all.module_unlocked(ModuleType::SmugglerHold));
     }
 
@@ -418,8 +422,12 @@ mod tests {
         assert!(!state.ship_unlocked(ShipClass::Liner));
 
         let all = TechState::all_unlocked();
-        assert!(all.ship_unlocked(ShipClass::Liner));
+        assert!(all.ship_unlocked(ShipClass::Shuttle));
+        assert!(all.ship_unlocked(ShipClass::Freighter));
+        assert!(all.ship_unlocked(ShipClass::Hauler));
+        assert!(all.ship_unlocked(ShipClass::Courier));
         assert!(all.ship_unlocked(ShipClass::Explorer));
+        assert!(all.ship_unlocked(ShipClass::Liner));
     }
 
     #[test]

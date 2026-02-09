@@ -592,4 +592,79 @@ mod tests {
         assert!(neighbors.contains(&3));
         assert!(neighbors.len() >= 2); // closest + appended dest
     }
+
+    #[test]
+    fn test_from_remaining() {
+        // Route::from_remaining is just from_hops — verify it produces correct totals
+        let hop = RouteHop {
+            body_idx: 2,
+            departure_time: 100.0,
+            arrival_time: 500.0,
+            transfer: TransferOption {
+                label: String::new(),
+                travel_time: 400.0,
+                wait_time: 0.0,
+                fuel_required: 50.0,
+                delta_v: 1000.0,
+                affordable: true,
+                waypoints: vec![],
+                departure_vel: glam::DVec2::ZERO,
+                orbital_vel: glam::DVec2::ZERO,
+                arrival_pos: glam::DVec2::ZERO,
+            },
+            fuel_cost: 50.0,
+            refuel_cost: 1000.0,
+        };
+        let route = Route::from_remaining(vec![hop]);
+        assert_eq!(route.hops.len(), 1);
+        assert!((route.total_time - 400.0).abs() < 0.01);
+        assert!((route.total_fuel_cost - 50.0).abs() < 0.01);
+        assert!((route.total_credit_cost - 1000.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_route_from_hops_empty() {
+        let route = Route::from_remaining(vec![]);
+        assert!(route.hops.is_empty());
+        assert!((route.total_time - 0.0).abs() < 0.01);
+        assert!((route.total_fuel_cost - 0.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_heuristic_same_body() {
+        let system = SolarSystem::generate_tutorial();
+        let h = heuristic(&system, 1, 1, 0.0);
+        // Same body → r1 == r2, but heuristic is still > 0 (it computes Hohmann time)
+        assert!(h >= 0.0);
+    }
+
+    #[test]
+    fn test_nearest_neighbors_fewer_than_max() {
+        let system = SolarSystem::generate_tutorial();
+        let inhabited = system.inhabited_indices();
+        // Tutorial has only 3 inhabited bodies. Ask for max_count=100
+        let neighbors =
+            nearest_neighbors(&system, &inhabited, inhabited[0], inhabited[2], 0.0, 100);
+        // Should include all except 'from'
+        assert!(!neighbors.contains(&inhabited[0]));
+        assert!(neighbors.contains(&inhabited[2]));
+        assert!(neighbors.len() <= inhabited.len());
+    }
+
+    #[test]
+    fn test_route_cheapest_vs_fastest_different_costs() {
+        let (system, ship) = tutorial_system_and_ship();
+        let inhabited = system.inhabited_indices();
+        let fastest =
+            find_route(&system, &ship, inhabited[0], inhabited[1], 0.0, RouteMetric::Fastest);
+        let cheapest =
+            find_route(&system, &ship, inhabited[0], inhabited[1], 0.0, RouteMetric::Cheapest);
+        // Both should find a route
+        assert!(fastest.is_some());
+        assert!(cheapest.is_some());
+        let f = fastest.unwrap();
+        let c = cheapest.unwrap();
+        // Cheapest should have <= fuel cost (or equal if only one option)
+        assert!(c.total_fuel_cost <= f.total_fuel_cost + 0.01);
+    }
 }

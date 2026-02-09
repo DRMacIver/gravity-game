@@ -648,4 +648,126 @@ mod tests {
         let picked = pick_different(&mut rng, &inhabited, 5);
         assert_eq!(picked, 5);
     }
+
+    #[test]
+    fn test_market_news_surge_and_crash_both_generated() {
+        let system = SolarSystem::generate_tutorial();
+        let inhabited = system.inhabited_indices();
+        let mut saw_surge = false;
+        let mut saw_crash = false;
+        for seed in 0..100 {
+            let mut rng = Rng::new(seed);
+            let news = generate_market_news(&system, inhabited[0], 0.0, &mut rng, &inhabited);
+            match &news.effect {
+                Some(NewsEffect::PriceSurge { multiplier, .. }) => {
+                    assert!(*multiplier >= 1.3 && *multiplier <= 2.0);
+                    saw_surge = true;
+                }
+                Some(NewsEffect::PriceCrash { multiplier, .. }) => {
+                    assert!(*multiplier >= 0.3 && *multiplier <= 0.7);
+                    saw_crash = true;
+                }
+                _ => unreachable!(),
+            }
+        }
+        assert!(saw_surge, "No PriceSurge generated in 100 seeds");
+        assert!(saw_crash, "No PriceCrash generated in 100 seeds");
+    }
+
+    #[test]
+    fn test_settlement_news_both_templates_per_type() {
+        use crate::economy::ALL_SETTLEMENTS;
+        let mut system = SolarSystem::generate_tutorial();
+        let idx = system.inhabited_indices()[0];
+        for &st in ALL_SETTLEMENTS {
+            system.bodies[idx].settlement = Some(st);
+            let single = vec![idx];
+            let mut headlines = std::collections::HashSet::new();
+            // Use many seeds to exercise both templates
+            for seed in 0..200_u64 {
+                let mut rng = Rng::new(seed);
+                let news = generate_settlement_news(&system, 0.0, &mut rng, &single);
+                headlines.insert(news.headline.clone());
+            }
+            assert!(headlines.len() >= 2);
+        }
+    }
+
+    #[test]
+    fn test_flavor_news_body_name_appending() {
+        let system = SolarSystem::generate_tutorial();
+        let inhabited = system.inhabited_indices();
+        let mut found_appended = false;
+        for seed in 0..200_u64 {
+            let mut rng = Rng::new(seed);
+            let news = generate_flavor_news(&system, 0.0, &mut rng, &inhabited);
+            if news.body.contains("confirm.") {
+                found_appended = true;
+                break;
+            }
+        }
+        assert!(found_appended, "Never triggered 30% body name append in 200 seeds");
+    }
+
+    #[test]
+    fn test_all_news_categories_generated() {
+        let system = SolarSystem::generate_tutorial();
+        let inhabited = system.inhabited_indices();
+        let mut saw_market = false;
+        let mut saw_settlement = false;
+        let mut saw_flavor = false;
+        let mut saw_foreshadow = false;
+        for seed in 0..500_u64 {
+            let mut rng = Rng::new(seed);
+            let news = generate_news(&system, inhabited[0], 0.0, &mut rng);
+            for item in &news {
+                if item.effect.is_some() {
+                    saw_market = true;
+                } else if item.headline.contains("Solar")
+                    || item.headline.contains("Racing")
+                    || item.headline.contains("Tourism")
+                    || item.headline.contains("Shipping")
+                    || item.headline.contains("Navigation")
+                    || item.headline.contains("Archaeological")
+                    || item.headline.contains("Cultural")
+                    || item.headline.contains("Weather")
+                {
+                    saw_flavor = true;
+                } else if item.headline.contains("Signals")
+                    || item.headline.contains("Rumors")
+                    || item.headline.contains("Sighting")
+                    || item.headline.contains("Corporate")
+                    || item.headline.contains("Pirate")
+                    || item.headline.contains("Breakthrough")
+                    || item.headline.contains("Colonial")
+                    || item.headline.contains("Instability")
+                {
+                    saw_foreshadow = true;
+                } else {
+                    saw_settlement = true;
+                }
+            }
+        }
+        assert!(saw_market, "No market news in 500 seeds");
+        assert!(saw_settlement, "No settlement news in 500 seeds");
+        assert!(saw_flavor, "No flavor news in 500 seeds");
+        assert!(saw_foreshadow, "No foreshadow news in 500 seeds");
+    }
+
+    #[test]
+    fn test_news_count_distribution() {
+        let system = SolarSystem::generate_tutorial();
+        let inhabited = system.inhabited_indices();
+        let mut counts = [0_u32; 4]; // 0, 1, 2, 3 items
+        for seed in 0..500_u64 {
+            let mut rng = Rng::new(seed);
+            let news = generate_news(&system, inhabited[0], 0.0, &mut rng);
+            let n = news.len().min(3);
+            counts[n] += 1;
+        }
+        // Each bucket should have some hits (probabilities are 20%, 30%, 30%, 20%)
+        for (i, &c) in counts.iter().enumerate() {
+            assert!(c > 0, "News count {i} never generated in 500 seeds");
+        }
+    }
 }
