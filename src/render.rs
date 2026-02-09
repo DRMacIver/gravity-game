@@ -28,8 +28,8 @@ const TRAJECTORY: Color = Color::new(1.0, 0.9, 0.2, 0.7);
 const SHIP_COLOR: Color = Color::new(0.0, 1.0, 1.0, 1.0);
 
 const PANEL_W: f32 = 400.0;
-const FONT_SIZE: f32 = 20.0;
-const LINE_H: f32 = 26.0;
+const FONT_SIZE: f32 = 24.0;
+const LINE_H: f32 = 30.0;
 const MODAL_W: f32 = 720.0;
 const MODAL_H: f32 = 540.0;
 const ACTION_BAR_H: f32 = 42.0;
@@ -81,10 +81,10 @@ pub fn draw_main_menu(has_save: bool, input: &InputState) -> MenuChoice {
 
     // Title
     draw_text("GRAVITY", cx - 120.0, cy - 100.0, 60.0, BRIGHT);
-    draw_text("A Space Trading Game", cx - 120.0, cy - 65.0, 20.0, DIM_TEXT);
+    draw_text("A Space Trading Game", cx - 130.0, cy - 65.0, 24.0, DIM_TEXT);
 
     // Version
-    draw_text(&format!("v{}", crate::VERSION), sw - 80.0, sh - 10.0, 16.0, DIM_TEXT);
+    draw_text(&format!("v{}", crate::VERSION), sw - 80.0, sh - 10.0, 19.0, DIM_TEXT);
 
     let btn_x = cx - MENU_BTN_W / 2.0;
     let mut btn_y = cy - 20.0;
@@ -143,7 +143,7 @@ pub fn menu_button(
     draw_rectangle(x, y, w, h, bg);
     draw_rectangle_lines(x, y, w, h, 1.5, border_color);
     let text_w = label.len() as f32 * 12.0;
-    draw_text(label, x + (w - text_w) / 2.0, y + h / 2.0 + 8.0, 24.0, text_color);
+    draw_text(label, x + (w - text_w) / 2.0, y + h / 2.0 + 8.0, 29.0, text_color);
 
     hovered && input.is_mouse_button_pressed(MouseButton::Left)
 }
@@ -175,7 +175,7 @@ pub fn draw_scenario_browser(
         &format!("{} completed", campaign.total_completed()),
         sw / 2.0 - 60.0,
         75.0,
-        18.0,
+        22.0,
         DIM_TEXT,
     );
 
@@ -206,7 +206,7 @@ pub fn draw_scenario_browser(
                 &format!("Tier {}: {} ({:.0}%)", tier_idx + 1, tier_name, completion * 100.0),
                 content_x,
                 y,
-                24.0,
+                29.0,
                 tier_color,
             );
             if locked {
@@ -214,7 +214,7 @@ pub fn draw_scenario_browser(
                     "  [Complete 60% of previous tier to unlock]",
                     content_x + 350.0,
                     y,
-                    16.0,
+                    19.0,
                     DIM_TEXT,
                 );
             }
@@ -242,7 +242,7 @@ pub fn draw_scenario_browser(
                     &format!("#{}: {}{}", scen.id, status, scen.title),
                     content_x + 10.0,
                     y + 4.0,
-                    20.0,
+                    24.0,
                     status_color,
                 );
                 draw_text(
@@ -254,7 +254,7 @@ pub fn draw_scenario_browser(
                     ),
                     content_x + 10.0,
                     y + 24.0,
-                    16.0,
+                    19.0,
                     DIM_TEXT,
                 );
 
@@ -316,7 +316,7 @@ pub fn run_tutorial_frame(game: &mut Game, tut: &mut TutorialState, input: &Inpu
         draw_route_panel(game, input);
         draw_notifications(game);
         draw_hud(game);
-        draw_tutorial_overlay(tut);
+        let next_clicked = draw_tutorial_overlay(tut, input);
 
         // Check advancement
         if tut.check_advance(game) {
@@ -324,10 +324,8 @@ pub fn run_tutorial_frame(game: &mut Game, tut: &mut TutorialState, input: &Inpu
         }
         tut.step_timer += f64::from(input.frame_time());
 
-        // Enter skips to next step (when not in transfer)
-        if input.is_key_pressed(KeyCode::Enter)
-            && !matches!(game.state, GameState::TransferSelect { .. })
-        {
+        // N key or NEXT button skips to next step
+        if next_clicked || input.is_key_pressed(KeyCode::N) {
             tut.advance_with_credits(game.ship.credits);
         }
     }
@@ -382,26 +380,64 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     FrameResult::Continue
 }
 
-fn draw_tutorial_overlay(tut: &TutorialState) {
-    let sw = screen_width();
-    draw_rectangle(0.0, 0.0, sw, 45.0, Color::new(0.0, 0.05, 0.1, 0.85));
-    draw_line(0.0, 45.0, sw, 45.0, 1.0, BORDER);
+const TUTORIAL_PANEL_X: f32 = 10.0;
+const TUTORIAL_PANEL_Y: f32 = 60.0;
+const TUTORIAL_PANEL_W: f32 = 300.0;
+
+/// Draw the tutorial panel on the left side. Returns true if the NEXT button was clicked.
+fn draw_tutorial_overlay(tut: &TutorialState, input: &InputState) -> bool {
+    let px = TUTORIAL_PANEL_X;
+    let py = TUTORIAL_PANEL_Y;
+    let pw = TUTORIAL_PANEL_W;
 
     let step_text = format!("Step {}/{}", tut.step_number(), tut.total_steps());
-    draw_text(&step_text, 10.0, 18.0, 18.0, DIM_TEXT);
+    let instruction = tut.instruction_text();
+    let hint = tut.hint_text();
 
+    // Wrap instruction and hint text
+    let instr_lines = wrap_text(instruction, pw - 20.0, 18.0);
+    let hint_lines = hint.map(|h| wrap_text(h, pw - 20.0, 15.0));
+
+    // Calculate panel height
+    let mut ph = 30.0; // step header
+    ph += (instr_lines.len() as f32) * 22.0; // instruction lines
+    if let Some(ref hl) = hint_lines {
+        ph += (hl.len() as f32).mul_add(18.0, 4.0); // hint lines
+    }
+    ph += 36.0; // button + padding
+
+    // Draw panel background
+    draw_rectangle(px, py, pw, ph, PANEL_BG);
+    draw_rectangle_lines(px, py, pw, ph, 1.5, BORDER);
+
+    // Step counter
+    let mut y = py + 20.0;
+    draw_text(&step_text, px + 8.0, y, 19.0, DIM_TEXT);
     if tut.is_esc_pending() {
-        draw_text("Press Esc again to exit", sw - 260.0, 18.0, 16.0, WARNING);
+        draw_text("Press Esc again to exit", px + 120.0, y, 17.0, WARNING);
     } else {
-        draw_text("[Enter] Next  [Esc] Exit", sw - 260.0, 18.0, 16.0, DIM_TEXT);
+        draw_text("[Esc] Exit", px + pw - 80.0, y, 17.0, DIM_TEXT);
+    }
+    y += 10.0;
+
+    // Instruction text
+    for line in &instr_lines {
+        y += 22.0;
+        draw_text(line, px + 8.0, y, 18.0, BRIGHT);
     }
 
-    if let Some(hint) = tut.hint_text() {
-        let text = format!("{}  ({})", tut.instruction_text(), hint);
-        draw_text(&text, 10.0, 38.0, 20.0, BRIGHT);
-    } else {
-        draw_text(tut.instruction_text(), 10.0, 38.0, 20.0, BRIGHT);
+    // Hint text
+    if let Some(ref hl) = hint_lines {
+        y += 4.0;
+        for line in hl {
+            y += 18.0;
+            draw_text(line, px + 8.0, y, 18.0, DIM_TEXT);
+        }
     }
+
+    // NEXT button
+    y += 8.0;
+    simple_button(px + 8.0, y, pw - 16.0, 24.0, "NEXT [N]", input)
 }
 
 fn draw_tutorial_intro(tut: &TutorialState) {
@@ -429,8 +465,8 @@ fn draw_tutorial_intro(tut: &TutorialState) {
 
     // Page indicator
     let indicator = format!("Page {}/{}", page + 1, INTRO_PAGES);
-    draw_text(&indicator, sw / 2.0 - 30.0, sh - 60.0, 18.0, DIM_TEXT);
-    draw_text("[Enter] Continue  [Esc] Exit", sw / 2.0 - 120.0, sh - 35.0, 18.0, DIM_TEXT);
+    draw_text(&indicator, sw / 2.0 - 30.0, sh - 60.0, 22.0, DIM_TEXT);
+    draw_text("[Enter] Continue  [Esc] Exit", sw / 2.0 - 130.0, sh - 35.0, 22.0, DIM_TEXT);
 }
 
 fn handle_suggestions_input(game: &mut Game, input: &InputState) {
@@ -485,18 +521,18 @@ fn draw_suggestions_panel(game: &Game) {
         let time_str = Game::format_time(sug.option.travel_time);
         let fuel = sug.option.fuel_required;
 
-        draw_text(&format!("[{}] {name}", i + 1), px + 8.0, y + 18.0, 18.0, BRIGHT);
+        draw_text(&format!("[{}] {name}", i + 1), px + 8.0, y + 18.0, 22.0, BRIGHT);
         draw_text(
             &format!("  Time: {time_str}  Fuel: {fuel:.0} kg"),
             px + 8.0,
             y + 36.0,
-            16.0,
+            19.0,
             DIM_TEXT,
         );
         y += 55.0;
     }
 
-    draw_text("[Esc] Close  [1-9] Select", px + 8.0, y + 10.0, 16.0, DIM_TEXT);
+    draw_text("[Esc] Close  [1-9] Select", px + 8.0, y + 10.0, 19.0, DIM_TEXT);
 }
 
 fn draw_route_panel(game: &mut Game, input: &InputState) {
@@ -533,7 +569,7 @@ fn draw_route_panel(game: &mut Game, input: &InputState) {
             &format!("{}. {name} ({time_str}, {fuel_cost:.0}kg)", i + 1),
             13.0,
             y + 16.0,
-            16.0,
+            19.0,
             TEXT,
         );
         y += 30.0;
@@ -544,7 +580,7 @@ fn draw_route_panel(game: &mut Game, input: &InputState) {
         &format!("Total: {total_str}, {total_credit_cost:.0} cr"),
         13.0,
         y + 16.0,
-        16.0,
+        19.0,
         BRIGHT,
     );
     y += 26.0;
@@ -715,7 +751,10 @@ fn handle_input(game: &mut Game, input: &InputState) {
                 // Don't process clicks on the action bar
                 let bar_y = sh - 28.0 - ACTION_BAR_H;
                 let click_on_bar = sy >= bar_y && matches!(game.state, GameState::Docked);
-                if !click_on_bar {
+                // Don't process clicks on the right-side panel during transfer/transit
+                let panel_x = sw - PANEL_W - 5.0;
+                let click_on_panel = sx >= panel_x && !matches!(game.state, GameState::Docked);
+                if !click_on_bar && !click_on_panel {
                     handle_body_click(game, sx, sy, sw, sh);
                 }
             }
@@ -765,8 +804,7 @@ fn handle_body_click(game: &mut Game, mx: f32, my: f32, sw: f32, sh: f32) {
         game.selected_body = Some(idx);
         let body = &game.system.bodies[idx];
         if matches!(game.state, GameState::Docked) && body.inhabited {
-            // Show station info modal instead of immediately selecting destination
-            game.active_modal = Some(Modal::StationInfo(idx));
+            game.select_destination(idx);
         } else if !body.inhabited && body.body_type != BodyType::Star {
             let name = body.name.clone();
             game.notify(format!("{name} — uninhabited"), crate::game::NotificationLevel::Info, 3.0);
@@ -891,7 +929,7 @@ fn draw_system_map(game: &Game) {
             } else {
                 DIM_TEXT
             };
-            draw_text(&body.name, bx + size + 5.0, by + 4.0, 18.0, label_color);
+            draw_text(&body.name, bx + size + 5.0, by + 4.0, 22.0, label_color);
         }
     }
 
@@ -1041,7 +1079,7 @@ fn draw_ship(game: &Game) {
         let pulse = (game.time * 4.0).sin().mul_add(0.15, 0.45) as f32;
         draw_circle(sx, sy, 5.0, Color::new(0.0, 0.8, 1.0, pulse));
         draw_circle(sx, sy, 12.0, Color::new(0.0, 0.8, 1.0, pulse * 0.3));
-        draw_text("IN TRANSIT", sx + s + 6.0, sy - s, 16.0, SHIP_COLOR);
+        draw_text("IN TRANSIT", sx + s + 6.0, sy - s, 19.0, SHIP_COLOR);
     }
 }
 
@@ -1073,10 +1111,10 @@ fn draw_modal_frame(title: &str) -> (f32, f32, f32, f32) {
     // Title bar
     draw_rectangle(mx, my, mw, 32.0, Color::new(0.0, 0.08, 0.04, 0.95));
     draw_line(mx, my + 32.0, mx + mw, my + 32.0, 1.0, BORDER);
-    draw_text(title, mx + 10.0, my + 23.0, 22.0, BRIGHT);
+    draw_text(title, mx + 10.0, my + 23.0, 26.0, BRIGHT);
 
     // Close indicator
-    draw_text("[Esc]", mx + mw - 50.0, my + 22.0, 16.0, DIM_TEXT);
+    draw_text("[Esc]", mx + mw - 55.0, my + 22.0, 19.0, DIM_TEXT);
 
     (mx, my + 38.0, mw, mh - 38.0)
 }
@@ -1116,9 +1154,9 @@ fn draw_action_bar(game: &mut Game, input: &InputState) {
     // Docked location info
     if let Some(body_idx) = game.docked_at {
         let name = &game.system.bodies[body_idx].name;
-        draw_text(&format!("Docked: {name}"), 10.0, bar_y + 16.0, 16.0, TEXT);
+        draw_text(&format!("Docked: {name}"), 10.0, bar_y + 16.0, 19.0, TEXT);
         if let Some(settlement) = game.system.bodies[body_idx].settlement {
-            draw_text(&format!("({})", settlement.name()), 10.0, bar_y + 34.0, 14.0, DIM_TEXT);
+            draw_text(&format!("({})", settlement.name()), 10.0, bar_y + 34.0, 17.0, DIM_TEXT);
         }
     }
 
@@ -1184,8 +1222,8 @@ fn action_bar_button(
     draw_rectangle(x, y, w, h, bg);
     draw_rectangle_lines(x, y, w, h, 1.0, border);
     let tc = if active { BRIGHT } else { TEXT };
-    let text_w = label.len() as f32 * 8.0;
-    draw_text(label, x + (w - text_w) / 2.0, y + h - 8.0, 16.0, tc);
+    let text_w = label.len() as f32 * 9.0;
+    draw_text(label, x + (w - text_w) / 2.0, y + h - 8.0, 19.0, tc);
     hovered && input.is_mouse_button_pressed(MouseButton::Left)
 }
 
@@ -1201,10 +1239,6 @@ fn draw_modal(game: &mut Game, modal: &Modal, input: &InputState) {
         Modal::News => draw_news_modal(game),
         Modal::Stats => draw_stats_modal(game, input),
         Modal::ScenarioBriefing => draw_scenario_briefing_modal(game, input),
-        Modal::StationInfo(idx) => {
-            let idx = *idx;
-            draw_station_info_modal(game, idx, input);
-        }
         Modal::NewGameConfig => {} // handled separately in lib.rs
     }
 }
@@ -1212,7 +1246,7 @@ fn draw_modal(game: &mut Game, modal: &Modal, input: &InputState) {
 fn draw_panel_bg(x: f32, y: f32, w: f32, h: f32, title: &str) {
     draw_rectangle(x, y, w, h, PANEL_BG);
     draw_rectangle_lines(x, y, w, h, 1.5, BORDER);
-    draw_text(title, x + 8.0, y + 22.0, 24.0, BRIGHT);
+    draw_text(title, x + 8.0, y + 22.0, 29.0, BRIGHT);
 }
 
 fn simple_button(x: f32, y: f32, w: f32, h: f32, label: &str, input: &InputState) -> bool {
@@ -1222,7 +1256,7 @@ fn simple_button(x: f32, y: f32, w: f32, h: f32, label: &str, input: &InputState
         if hovered { Color::new(0.0, 0.2, 0.1, 0.9) } else { Color::new(0.0, 0.08, 0.05, 0.9) };
     draw_rectangle(x, y, w, h, bg);
     draw_rectangle_lines(x, y, w, h, 1.0, BORDER);
-    draw_text(label, x + 4.0, y + h - 6.0, 18.0, TEXT);
+    draw_text(label, x + 4.0, y + h - 6.0, 22.0, TEXT);
     hovered && input.is_mouse_button_pressed(MouseButton::Left)
 }
 
@@ -1244,7 +1278,7 @@ fn draw_market_modal(game: &mut Game, input: &InputState) {
         ),
         mx + 8.0,
         y + 14.0,
-        15.0,
+        18.0,
         DIM_TEXT,
     );
     if simple_button(mx + mw - 150.0, y - 4.0, 60.0, 20.0, "REFUEL", input) {
@@ -1261,11 +1295,11 @@ fn draw_market_modal(game: &mut Game, input: &InputState) {
     }
 
     // Column headers
-    draw_text("Resource", mx + 8.0, y + 14.0, 14.0, DIM_TEXT);
-    draw_text("Buy", mx + 140.0, y + 14.0, 14.0, DIM_TEXT);
-    draw_text("Sell", mx + 195.0, y + 14.0, 14.0, DIM_TEXT);
-    draw_text("Profit", mx + 250.0, y + 14.0, 14.0, DIM_TEXT);
-    draw_text("Have", mx + 310.0, y + 14.0, 14.0, DIM_TEXT);
+    draw_text("Resource", mx + 8.0, y + 14.0, 17.0, DIM_TEXT);
+    draw_text("Buy", mx + 140.0, y + 14.0, 17.0, DIM_TEXT);
+    draw_text("Sell", mx + 195.0, y + 14.0, 17.0, DIM_TEXT);
+    draw_text("Profit", mx + 250.0, y + 14.0, 17.0, DIM_TEXT);
+    draw_text("Have", mx + 310.0, y + 14.0, 17.0, DIM_TEXT);
     y += 18.0;
 
     let market_entries = game.system.bodies[body_idx].market.as_ref().map(|m| m.entries.clone());
@@ -1295,7 +1329,7 @@ fn draw_market_modal(game: &mut Game, input: &InputState) {
             });
 
             let row_h = 20.0_f32;
-            let fs = 15.0_f32;
+            let fs = 18.0_f32;
             draw_text(short_name, mx + 8.0, y + 14.0, fs, name_color);
 
             let trend = game.price_trend(body_idx, entry.resource);
@@ -1361,7 +1395,7 @@ fn draw_market_modal(game: &mut Game, input: &InputState) {
     if !recipes.is_empty() && y < resource_bottom - 40.0 {
         y += 6.0;
         let proc_color = Color::new(0.4, 0.8, 1.0, 1.0);
-        draw_text("PROCESSING", mx + 8.0, y + 14.0, 15.0, proc_color);
+        draw_text("PROCESSING", mx + 8.0, y + 14.0, 18.0, proc_color);
         y += 18.0;
         for (idx, recipe) in recipes.iter().enumerate() {
             if y > resource_bottom - 20.0 {
@@ -1376,8 +1410,8 @@ fn draw_market_modal(game: &mut Game, input: &InputState) {
                 1.0,
                 recipe.cost_per_kg
             );
-            draw_text(&label, mx + 8.0, y + 14.0, 14.0, proc_color);
-            draw_text(&format!("have:{have:.0}"), mx + 400.0, y + 14.0, 14.0, TEXT);
+            draw_text(&label, mx + 8.0, y + 14.0, 17.0, proc_color);
+            draw_text(&format!("have:{have:.0}"), mx + 400.0, y + 14.0, 17.0, TEXT);
             if simple_button(mx + 500.0, y - 2.0, 70.0, 20.0, "Process", input) {
                 game.process_resource(idx);
             }
@@ -1389,7 +1423,7 @@ fn draw_market_modal(game: &mut Game, input: &InputState) {
     if game.current_black_market.is_some() && y < resource_bottom - 40.0 {
         y += 6.0;
         let bm_color = Color::new(1.0, 0.3, 0.3, 1.0);
-        draw_text("BLACK MARKET", mx + 8.0, y + 14.0, 15.0, bm_color);
+        draw_text("BLACK MARKET", mx + 8.0, y + 14.0, 18.0, bm_color);
         y += 18.0;
         let bm_entries: Vec<_> =
             game.current_black_market.as_ref().map_or_else(Vec::new, |bm| bm.entries.clone());
@@ -1399,7 +1433,7 @@ fn draw_market_modal(game: &mut Game, input: &InputState) {
             }
             let have = game.contraband.amount(entry.contraband);
             let name = entry.contraband.name();
-            draw_text(name, mx + 8.0, y + 14.0, 14.0, bm_color);
+            draw_text(name, mx + 8.0, y + 14.0, 17.0, bm_color);
             draw_text(
                 &format!(
                     "B:{:.0} S:{:.0} Stock:{:.0} Have:{have:.0}",
@@ -1424,7 +1458,7 @@ fn draw_market_modal(game: &mut Game, input: &InputState) {
                 &format!("Carrying {:.0}kg contraband", game.contraband.total_weight()),
                 mx + 8.0,
                 y + 14.0,
-                13.0,
+                16.0,
                 WARNING,
             );
         }
@@ -1434,7 +1468,7 @@ fn draw_market_modal(game: &mut Game, input: &InputState) {
     if !game.pending_trades.is_empty() {
         let stage_y = bottom - staging_h;
         draw_line(mx, stage_y, mx + mw, stage_y, 1.0, BORDER);
-        draw_text("STAGED TRADES", mx + 8.0, stage_y + 16.0, 15.0, BRIGHT);
+        draw_text("STAGED TRADES", mx + 8.0, stage_y + 16.0, 18.0, BRIGHT);
         let total_cost = game.pending_total_cost();
         let cargo_delta = game.pending_cargo_delta();
         let cost_color = if total_cost > 0.0 { DANGER } else { BRIGHT };
@@ -1505,17 +1539,17 @@ fn draw_price_comparison_modal(game: &Game, mx: f32, mut y: f32, bottom: f32) {
     let stations: Vec<usize> = candidates.iter().take(4).map(|(idx, _)| *idx).collect();
 
     if stations.is_empty() {
-        draw_text("No other stations to compare.", mx + 8.0, y + LINE_H, 17.0, DIM_TEXT);
+        draw_text("No other stations to compare.", mx + 8.0, y + LINE_H, 20.0, DIM_TEXT);
         return;
     }
 
-    draw_text("Resource", mx + 8.0, y + 16.0, 14.0, DIM_TEXT);
-    draw_text("Here", mx + 120.0, y + 16.0, 14.0, DIM_TEXT);
+    draw_text("Resource", mx + 8.0, y + 16.0, 17.0, DIM_TEXT);
+    draw_text("Here", mx + 120.0, y + 16.0, 17.0, DIM_TEXT);
     for (i, &idx) in stations.iter().enumerate() {
         let name = &game.system.bodies[idx].name;
         let short = if name.len() > 9 { &name[..9] } else { name };
         let col_x = (i as f32).mul_add(100.0, 190.0);
-        draw_text(short, mx + col_x, y + 16.0, 14.0, DIM_TEXT);
+        draw_text(short, mx + col_x, y + 16.0, 17.0, DIM_TEXT);
     }
     y += 22.0;
 
@@ -1525,9 +1559,9 @@ fn draw_price_comparison_modal(game: &Game, mx: f32, mut y: f32, bottom: f32) {
         }
         let name = resource.name();
         let short_name = if name.len() > 14 { &name[..14] } else { name };
-        draw_text(short_name, mx + 8.0, y + 16.0, 14.0, TEXT);
+        draw_text(short_name, mx + 8.0, y + 16.0, 17.0, TEXT);
         let here_buy = current_market.and_then(|m| m.buy_price(*resource)).unwrap_or(0.0);
-        draw_text(&format!("{here_buy:.1}"), mx + 120.0, y + 16.0, 14.0, TEXT);
+        draw_text(&format!("{here_buy:.1}"), mx + 120.0, y + 16.0, 17.0, TEXT);
         for (i, &idx) in stations.iter().enumerate() {
             let col_x = (i as f32).mul_add(100.0, 190.0);
             let sell = game.system.bodies[idx]
@@ -1536,7 +1570,7 @@ fn draw_price_comparison_modal(game: &Game, mx: f32, mut y: f32, bottom: f32) {
                 .and_then(|m| m.sell_price(*resource))
                 .unwrap_or(0.0);
             let color = if sell > here_buy + 0.1 { BRIGHT } else { TEXT };
-            draw_text(&format!("{sell:.1}"), mx + col_x, y + 16.0, 14.0, color);
+            draw_text(&format!("{sell:.1}"), mx + col_x, y + 16.0, 17.0, color);
         }
         y += LINE_H;
     }
@@ -1549,11 +1583,11 @@ fn draw_missions_modal(game: &mut Game, input: &InputState) {
     let bottom = y + mh;
 
     // Section 1: AVAILABLE (events that can be accepted)
-    draw_text("AVAILABLE", mx + 8.0, y + 16.0, 17.0, BRIGHT);
+    draw_text("AVAILABLE", mx + 8.0, y + 16.0, 20.0, BRIGHT);
     y += 22.0;
 
     if game.available_events.is_empty() {
-        draw_text("No missions available at this station", mx + 8.0, y + 16.0, 15.0, DIM_TEXT);
+        draw_text("No missions available at this station", mx + 8.0, y + 16.0, 18.0, DIM_TEXT);
         y += 22.0;
     } else {
         let events: Vec<(String, Option<usize>)> = game
@@ -1571,12 +1605,12 @@ fn draw_missions_modal(game: &mut Game, input: &InputState) {
             let event_start_y = y;
             let lines = wrap_text(desc, mw - 80.0, 15.0);
             for line in &lines {
-                draw_text(line, mx + 8.0, y + 16.0, 15.0, TEXT);
+                draw_text(line, mx + 8.0, y + 16.0, 18.0, TEXT);
                 y += 18.0;
             }
             if let Some(body_idx) = dest_body {
                 let dest_name = &game.system.bodies[*body_idx].name;
-                draw_text(&format!("-> {dest_name}"), mx + 8.0, y + 16.0, 14.0, WARNING);
+                draw_text(&format!("-> {dest_name}"), mx + 8.0, y + 16.0, 17.0, WARNING);
                 y += 18.0;
             }
             if simple_button(mx + mw - 75.0, event_start_y, 60.0, 22.0, "Accept", input) {
@@ -1604,11 +1638,11 @@ fn draw_missions_modal(game: &mut Game, input: &InputState) {
     y += 6.0;
 
     // Section 2: ACTIVE (accepted missions)
-    draw_text("ACTIVE MISSIONS", mx + 8.0, y + 16.0, 17.0, BRIGHT);
+    draw_text("ACTIVE MISSIONS", mx + 8.0, y + 16.0, 20.0, BRIGHT);
     y += 22.0;
 
     if game.active_missions.is_empty() {
-        draw_text("No active missions", mx + 8.0, y + 16.0, 15.0, DIM_TEXT);
+        draw_text("No active missions", mx + 8.0, y + 16.0, 18.0, DIM_TEXT);
     } else {
         let descriptions: Vec<(String, Option<usize>)> = game
             .active_missions
@@ -1624,12 +1658,12 @@ fn draw_missions_modal(game: &mut Game, input: &InputState) {
             let start_y = y;
             let lines = wrap_text(desc, mw - 20.0, 15.0);
             for line in &lines {
-                draw_text(line, mx + 8.0, y + 16.0, 15.0, TEXT);
+                draw_text(line, mx + 8.0, y + 16.0, 18.0, TEXT);
                 y += 18.0;
             }
             if let Some(body_idx) = dest {
                 let dest_name = &game.system.bodies[*body_idx].name;
-                draw_text(&format!("-> {dest_name}"), mx + 8.0, y + 16.0, 14.0, WARNING);
+                draw_text(&format!("-> {dest_name}"), mx + 8.0, y + 16.0, 17.0, WARNING);
                 y += 18.0;
             }
             if input.is_mouse_button_pressed(MouseButton::Left) {
@@ -1674,7 +1708,7 @@ fn draw_ship_modal(game: &mut Game, input: &InputState) {
     y += 44.0;
 
     // Section: UPGRADES
-    draw_text("UPGRADES", mx + 8.0, y + 16.0, 16.0, BRIGHT);
+    draw_text("UPGRADES", mx + 8.0, y + 16.0, 19.0, BRIGHT);
     y += 22.0;
 
     for &upgrade in ALL_UPGRADES {
@@ -1687,16 +1721,16 @@ fn draw_ship_modal(game: &mut Game, input: &InputState) {
             UpgradeType::CargoHold => game.ship.cargo_level,
             UpgradeType::Navigation => game.ship.nav_level,
         };
-        draw_text(&format!("{} Lv{level}", upgrade.name()), mx + 8.0, y + 14.0, 15.0, TEXT);
+        draw_text(&format!("{} Lv{level}", upgrade.name()), mx + 8.0, y + 14.0, 18.0, TEXT);
         if let Some(cost) = game.ship.upgrade_cost(upgrade) {
             let can_afford = game.ship.credits >= cost;
             let color = if can_afford { TEXT } else { DANGER };
-            draw_text(&format!("{cost:.0} cr"), mx + 200.0, y + 14.0, 14.0, color);
+            draw_text(&format!("{cost:.0} cr"), mx + 200.0, y + 14.0, 17.0, color);
             if can_afford && simple_button(mx + 300.0, y - 2.0, 60.0, 20.0, "BUY", input) {
                 game.apply_upgrade(upgrade);
             }
         } else {
-            draw_text("MAX", mx + 200.0, y + 14.0, 14.0, WARNING);
+            draw_text("MAX", mx + 200.0, y + 14.0, 17.0, WARNING);
         }
         y += 22.0;
     }
@@ -1726,7 +1760,7 @@ fn draw_ship_modal(game: &mut Game, input: &InputState) {
         let name_color = if tech_unlocked { TEXT } else { DIM_TEXT };
         let level_str =
             if current_level > 0 { format!(" Lv{current_level}") } else { String::new() };
-        draw_text(&format!("{}{level_str}", mt.name()), mx + 8.0, y + 14.0, 14.0, name_color);
+        draw_text(&format!("{}{level_str}", mt.name()), mx + 8.0, y + 14.0, 17.0, name_color);
 
         if tech_unlocked {
             let next_level = current_level + 1;
@@ -1747,15 +1781,15 @@ fn draw_ship_modal(game: &mut Game, input: &InputState) {
                         install_action = Some((mt, next_level));
                     }
                 } else if !has_slot {
-                    draw_text("no slots", mx + 300.0, y + 14.0, 13.0, WARNING);
+                    draw_text("no slots", mx + 300.0, y + 14.0, 19.0, WARNING);
                 } else {
-                    draw_text(&format!("{cost:.0} cr"), mx + 300.0, y + 14.0, 13.0, DANGER);
+                    draw_text(&format!("{cost:.0} cr"), mx + 300.0, y + 14.0, 19.0, DANGER);
                 }
             } else {
-                draw_text("MAX", mx + 300.0, y + 14.0, 13.0, WARNING);
+                draw_text("MAX", mx + 300.0, y + 14.0, 19.0, WARNING);
             }
         } else {
-            draw_text("locked", mx + 300.0, y + 14.0, 13.0, DIM_TEXT);
+            draw_text("locked", mx + 300.0, y + 14.0, 19.0, DIM_TEXT);
         }
         y += 20.0;
     }
@@ -1776,15 +1810,15 @@ fn draw_ship_modal(game: &mut Game, input: &InputState) {
     y += 6.0;
     draw_line(mx + 8.0, y, mx + mw - 8.0, y, 0.5, BORDER);
     y += 4.0;
-    draw_text("SHIP MARKET", mx + 8.0, y + 16.0, 16.0, BRIGHT);
+    draw_text("SHIP MARKET", mx + 8.0, y + 16.0, 19.0, BRIGHT);
     y += 22.0;
 
     let available = game.available_ships();
     if available.is_empty() {
-        draw_text("No ships for sale here", mx + 8.0, y + 14.0, 15.0, DIM_TEXT);
+        draw_text("No ships for sale here", mx + 8.0, y + 14.0, 18.0, DIM_TEXT);
     } else {
         let resale = game.ship.resale_value();
-        draw_text(&format!("Trade-in value: {resale:.0} cr"), mx + 8.0, y + 14.0, 14.0, DIM_TEXT);
+        draw_text(&format!("Trade-in value: {resale:.0} cr"), mx + 8.0, y + 14.0, 17.0, DIM_TEXT);
         y += 20.0;
         let mut buy_action: Option<crate::ship::ShipClass> = None;
         for &class in &available {
@@ -1805,7 +1839,7 @@ fn draw_ship_modal(game: &mut Game, input: &InputState) {
             );
             if !is_current {
                 let cost_color = if can_afford { TEXT } else { DANGER };
-                draw_text(&format!("{net:.0} cr"), mx + 420.0, y + 14.0, 14.0, cost_color);
+                draw_text(&format!("{net:.0} cr"), mx + 420.0, y + 14.0, 17.0, cost_color);
                 if can_afford && simple_button(mx + 520.0, y - 2.0, 50.0, 20.0, "Buy", input) {
                     buy_action = Some(class);
                 }
@@ -1838,7 +1872,7 @@ fn draw_stats_modal(game: &mut Game, input: &InputState) {
     );
     y += 22.0;
     if game.player_age.is_retired() {
-        draw_text("RETIRED — reputation gains reduced", mx + 8.0, y + 16.0, 14.0, WARNING);
+        draw_text("RETIRED — reputation gains reduced", mx + 8.0, y + 16.0, 17.0, WARNING);
         y += 20.0;
     }
     if game.player_age.is_dead() {
@@ -1856,7 +1890,7 @@ fn draw_stats_modal(game: &mut Game, input: &InputState) {
         format!("Fuel consumed: {:.0} kg", stats.fuel_consumed),
     ];
     for line in &stat_lines {
-        draw_text(line, mx + 8.0, y + 16.0, 15.0, TEXT);
+        draw_text(line, mx + 8.0, y + 16.0, 18.0, TEXT);
         y += 20.0;
     }
 
@@ -1868,21 +1902,21 @@ fn draw_stats_modal(game: &mut Game, input: &InputState) {
     if let Some(ref progress) = game.scenario_progress {
         let scenarios = get_scenarios();
         if let Some(scen) = scenarios.iter().find(|s| s.id == progress.scenario_id) {
-            draw_text(&format!("SCENARIO: {}", scen.title), mx + 8.0, y + 16.0, 17.0, BRIGHT);
+            draw_text(&format!("SCENARIO: {}", scen.title), mx + 8.0, y + 16.0, 20.0, BRIGHT);
             y += 22.0;
             let desc_lines = wrap_text(scen.briefing, mw - 20.0, 14.0);
             for line in &desc_lines {
-                draw_text(line, mx + 8.0, y + 14.0, 14.0, TEXT);
+                draw_text(line, mx + 8.0, y + 14.0, 17.0, TEXT);
                 y += 18.0;
             }
             y += 6.0;
-            draw_text("VICTORY CONDITIONS:", mx + 8.0, y + 16.0, 16.0, BRIGHT);
+            draw_text("VICTORY CONDITIONS:", mx + 8.0, y + 16.0, 19.0, BRIGHT);
             y += 22.0;
             draw_victory_progress(&scen.victory, game, progress, mx + 8.0, &mut y, bottom);
 
             if game.scenario_won {
                 y += 10.0;
-                draw_text("VICTORY!", mx + 8.0, y + 16.0, 22.0, Color::new(1.0, 0.85, 0.0, 1.0));
+                draw_text("VICTORY!", mx + 8.0, y + 16.0, 26.0, Color::new(1.0, 0.85, 0.0, 1.0));
             }
 
             // Re-open briefing button
@@ -1892,7 +1926,7 @@ fn draw_stats_modal(game: &mut Game, input: &InputState) {
             }
         }
     } else {
-        draw_text("TRADE EMPIRE GOALS", mx + 8.0, y + 16.0, 17.0, BRIGHT);
+        draw_text("TRADE EMPIRE GOALS", mx + 8.0, y + 16.0, 20.0, BRIGHT);
         y += 22.0;
         let goals = game.goals_progress();
         let labels = [
@@ -1919,7 +1953,7 @@ fn draw_stats_modal(game: &mut Game, input: &InputState) {
                 "TRADE EMPIRE ACHIEVED!",
                 mx + 8.0,
                 y + 16.0,
-                20.0,
+                24.0,
                 Color::new(1.0, 0.85, 0.0, 1.0),
             );
         }
@@ -1940,7 +1974,7 @@ fn draw_victory_progress(
     let color = if met { BRIGHT } else { TEXT };
     let desc = victory_description(condition);
     if *y < bottom - 20.0 {
-        draw_text(&format!("{mark} {desc}"), x, *y + 14.0, 15.0, color);
+        draw_text(&format!("{mark} {desc}"), x, *y + 14.0, 18.0, color);
         *y += 20.0;
     }
     if let VictoryCondition::All(conditions) | VictoryCondition::Any(conditions) = condition {
@@ -2021,14 +2055,14 @@ fn draw_crew_modal(game: &mut Game, input: &InputState) {
     y += 8.0;
     draw_line(mx + 8.0, y, mx + mw - 8.0, y, 0.5, BORDER);
     y += 6.0;
-    draw_text("AVAILABLE RECRUITS", mx + 8.0, y + 16.0, 16.0, BRIGHT);
+    draw_text("AVAILABLE RECRUITS", mx + 8.0, y + 16.0, 19.0, BRIGHT);
     y += 22.0;
 
     let at_capacity = game.crew.members.len() as u32 >= max_crew;
     if at_capacity {
-        draw_text("Crew at maximum capacity", mx + 8.0, y + 14.0, 15.0, DIM_TEXT);
+        draw_text("Crew at maximum capacity", mx + 8.0, y + 14.0, 18.0, DIM_TEXT);
     } else if game.available_crew.is_empty() {
-        draw_text("No recruits at this station", mx + 8.0, y + 14.0, 15.0, DIM_TEXT);
+        draw_text("No recruits at this station", mx + 8.0, y + 14.0, 18.0, DIM_TEXT);
     } else {
         let mut hire_idx = None;
         for (i, member) in game.available_crew.iter().enumerate() {
@@ -2065,7 +2099,7 @@ fn draw_contracts_modal(game: &mut Game, input: &InputState) {
     let bottom = y + mh;
 
     if game.contract_board.contracts.is_empty() {
-        draw_text("No contracts available at this station", mx + 8.0, y + 16.0, 16.0, DIM_TEXT);
+        draw_text("No contracts available at this station", mx + 8.0, y + 16.0, 19.0, DIM_TEXT);
         return;
     }
 
@@ -2103,7 +2137,7 @@ fn draw_contracts_modal(game: &mut Game, input: &InputState) {
         if let Some(deadline) = contract.contract_type.deadline() {
             let days_left = (deadline - game.time) / 86_400.0;
             let color = if days_left < 10.0 { WARNING } else { DIM_TEXT };
-            draw_text(&format!("Deadline: {days_left:.0} days"), mx + 300.0, y + 14.0, 14.0, color);
+            draw_text(&format!("Deadline: {days_left:.0} days"), mx + 300.0, y + 14.0, 17.0, color);
         }
         if simple_button(mx + mw - 80.0, y - 4.0, 70.0, 22.0, "Accept", input) {
             accept_idx = Some(i);
@@ -2134,8 +2168,8 @@ fn draw_tech_modal(game: &mut Game, input: &InputState) {
 
         let name_color = if researched { DIM_TEXT } else { TEXT };
         let mark = if researched { "[x]" } else { "[ ]" };
-        draw_text(&format!("{mark} {}", tech.name()), mx + 8.0, y + 14.0, 15.0, name_color);
-        draw_text(tech.description(), mx + 250.0, y + 14.0, 13.0, DIM_TEXT);
+        draw_text(&format!("{mark} {}", tech.name()), mx + 8.0, y + 14.0, 18.0, name_color);
+        draw_text(tech.description(), mx + 250.0, y + 14.0, 19.0, DIM_TEXT);
 
         if !researched {
             let cost = tech.research_cost();
@@ -2160,9 +2194,9 @@ fn draw_tech_modal(game: &mut Game, input: &InputState) {
                     WARNING,
                 );
             } else if can_research {
-                draw_text(&format!("{cost:.0} cr"), mx + mw - 100.0, y + 14.0, 13.0, DANGER);
+                draw_text(&format!("{cost:.0} cr"), mx + mw - 100.0, y + 14.0, 19.0, DANGER);
             } else {
-                draw_text("prereqs needed", mx + mw - 120.0, y + 14.0, 13.0, DIM_TEXT);
+                draw_text("prereqs needed", mx + mw - 120.0, y + 14.0, 19.0, DIM_TEXT);
             }
         }
         y += 22.0;
@@ -2181,7 +2215,7 @@ fn draw_news_modal(game: &Game) {
     let bottom = y + mh;
 
     if game.news_feed.is_empty() {
-        draw_text("No news broadcasts received", mx + 8.0, y + 16.0, 16.0, DIM_TEXT);
+        draw_text("No news broadcasts received", mx + 8.0, y + 16.0, 19.0, DIM_TEXT);
         return;
     }
 
@@ -2189,14 +2223,14 @@ fn draw_news_modal(game: &Game) {
         if y > bottom - 40.0 {
             break;
         }
-        draw_text(&item.headline, mx + 8.0, y + 16.0, 16.0, BRIGHT);
+        draw_text(&item.headline, mx + 8.0, y + 16.0, 19.0, BRIGHT);
         y += 22.0;
         let lines = wrap_text(&item.body, mw - 20.0, 14.0);
         for line in &lines {
             if y > bottom - 20.0 {
                 break;
             }
-            draw_text(line, mx + 8.0, y + 14.0, 14.0, DIM_TEXT);
+            draw_text(line, mx + 8.0, y + 14.0, 17.0, DIM_TEXT);
             y += 16.0;
         }
         y += 10.0;
@@ -2210,7 +2244,7 @@ fn draw_scenario_briefing_modal(game: &mut Game, input: &InputState) {
     if let Some(ref progress) = game.scenario_progress {
         let scenarios = get_scenarios();
         if let Some(scen) = scenarios.iter().find(|s| s.id == progress.scenario_id) {
-            draw_text(&format!("#{}: {}", scen.id, scen.title), mx + 8.0, y + 18.0, 22.0, BRIGHT);
+            draw_text(&format!("#{}: {}", scen.id, scen.title), mx + 8.0, y + 18.0, 26.0, BRIGHT);
             y += 30.0;
             draw_text(
                 &format!(
@@ -2228,12 +2262,12 @@ fn draw_scenario_briefing_modal(game: &mut Game, input: &InputState) {
 
             let desc_lines = wrap_text(scen.briefing, mw - 20.0, 16.0);
             for line in &desc_lines {
-                draw_text(line, mx + 8.0, y + 16.0, 16.0, TEXT);
+                draw_text(line, mx + 8.0, y + 16.0, 19.0, TEXT);
                 y += 22.0;
             }
 
             y += 16.0;
-            draw_text("VICTORY CONDITIONS:", mx + 8.0, y + 16.0, 17.0, BRIGHT);
+            draw_text("VICTORY CONDITIONS:", mx + 8.0, y + 16.0, 20.0, BRIGHT);
             y += 24.0;
             draw_victory_progress(&scen.victory, game, progress, mx + 8.0, &mut y, bottom);
 
@@ -2243,81 +2277,17 @@ fn draw_scenario_briefing_modal(game: &mut Game, input: &InputState) {
                     "VICTORY ACHIEVED!",
                     mx + 8.0,
                     y + 20.0,
-                    24.0,
+                    29.0,
                     Color::new(1.0, 0.85, 0.0, 1.0),
                 );
             }
         }
     } else {
-        draw_text("No scenario active", mx + 8.0, y + 16.0, 16.0, DIM_TEXT);
+        draw_text("No scenario active", mx + 8.0, y + 16.0, 19.0, DIM_TEXT);
     }
 
     if simple_button(mx + mw - 80.0, bottom - 30.0, 70.0, 24.0, "OK", input) {
         game.active_modal = None;
-    }
-}
-
-fn draw_station_info_modal(game: &mut Game, body_idx: usize, input: &InputState) {
-    let sw = screen_width();
-    let sh = screen_height();
-    // Smaller modal for station info popup
-    let mw = 400.0_f32.min(sw - 40.0);
-    let mh = 300.0_f32.min(sh - 40.0);
-    let mx = (sw - mw) / 2.0;
-    let my = (sh - mh) / 2.0;
-
-    draw_rectangle(0.0, 0.0, sw, sh, OVERLAY_BG);
-    draw_rectangle(mx, my, mw, mh, MODAL_BG);
-    draw_rectangle_lines(mx, my, mw, mh, 2.0, BORDER);
-
-    let body = &game.system.bodies[body_idx];
-    draw_text(&body.name, mx + 10.0, my + 28.0, 24.0, BRIGHT);
-    draw_text("[Esc]", mx + mw - 50.0, my + 22.0, 16.0, DIM_TEXT);
-
-    let mut y = my + 44.0;
-    if let Some(settlement) = body.settlement {
-        draw_text(&format!("Type: {}", settlement.name()), mx + 10.0, y + 14.0, 16.0, TEXT);
-        y += 22.0;
-        let produces: Vec<&str> = settlement.produces().iter().map(|r| r.name()).collect();
-        let consumes: Vec<&str> = settlement.consumes().iter().map(|r| r.name()).collect();
-        if !produces.is_empty() {
-            draw_text(
-                &format!("Produces: {}", produces.join(", ")),
-                mx + 10.0,
-                y + 14.0,
-                14.0,
-                BRIGHT,
-            );
-            y += 20.0;
-        }
-        if !consumes.is_empty() {
-            draw_text(
-                &format!("Needs: {}", consumes.join(", ")),
-                mx + 10.0,
-                y + 14.0,
-                14.0,
-                WARNING,
-            );
-            y += 20.0;
-        }
-    }
-
-    // Distance info
-    if let Some(docked) = game.docked_at {
-        if docked != body_idx {
-            let from_pos = game.system.body_position(docked, game.time);
-            let to_pos = game.system.body_position(body_idx, game.time);
-            let dist_au = from_pos.distance(to_pos) / AU;
-            draw_text(&format!("Distance: {dist_au:.2} AU"), mx + 10.0, y + 14.0, 15.0, TEXT);
-        }
-    }
-
-    // GO button — initiate transfer
-    if game.docked_at.is_some_and(|d| d != body_idx)
-        && simple_button(mx + mw / 2.0 - 60.0, my + mh - 40.0, 120.0, 30.0, "GO", input)
-    {
-        game.active_modal = None;
-        game.select_destination(body_idx);
     }
 }
 
@@ -2341,7 +2311,7 @@ pub fn draw_new_game_config(
     let mut y = 120.0;
 
     // System size
-    draw_text("System Size:", cx - 200.0, y + 18.0, 20.0, TEXT);
+    draw_text("System Size:", cx - 200.0, y + 18.0, 24.0, TEXT);
     let sizes = [
         (SystemSize::Small, "Small"),
         (SystemSize::Medium, "Medium"),
@@ -2359,7 +2329,7 @@ pub fn draw_new_game_config(
     y += 50.0;
 
     // Starting credits
-    draw_text("Starting Credits:", cx - 200.0, y + 18.0, 20.0, TEXT);
+    draw_text("Starting Credits:", cx - 200.0, y + 18.0, 24.0, TEXT);
     let credit_opts = [5_000.0, 10_000.0, 25_000.0, 50_000.0];
     let credit_labels = ["5,000", "10,000", "25,000", "50,000"];
     bx = cx - 10.0;
@@ -2373,7 +2343,7 @@ pub fn draw_new_game_config(
     y += 50.0;
 
     // Tech toggle
-    draw_text("All Tech Unlocked:", cx - 200.0, y + 18.0, 20.0, TEXT);
+    draw_text("All Tech Unlocked:", cx - 200.0, y + 18.0, 24.0, TEXT);
     let tech_label = if settings.all_tech { "YES" } else { "NO" };
     if action_bar_button(cx - 10.0, y, 80.0, 28.0, tech_label, settings.all_tech, input) {
         settings.all_tech = !settings.all_tech;
@@ -2381,7 +2351,7 @@ pub fn draw_new_game_config(
     y += 50.0;
 
     // Seed
-    draw_text("Seed (blank = random):", cx - 200.0, y + 18.0, 20.0, TEXT);
+    draw_text("Seed (blank = random):", cx - 200.0, y + 18.0, 24.0, TEXT);
     draw_rectangle(cx - 10.0, y, 200.0, 28.0, Color::new(0.0, 0.06, 0.03, 0.9));
     draw_rectangle_lines(cx - 10.0, y, 200.0, 28.0, 1.0, BORDER);
     draw_text(&settings.seed_text, cx - 4.0, y + 20.0, 18.0, TEXT);
@@ -2428,11 +2398,51 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
     };
 
     let dest_name = game.system.bodies[to].name.clone();
+    let settlement = game.system.bodies[to].settlement;
+    let distance_au = game.docked_at.map(|d| {
+        let from = game.system.body_position(d, game.time);
+        let to_pos = game.system.body_position(to, game.time);
+        from.distance(to_pos) / AU
+    });
 
     let mut y = 5.0;
-    let panel_h = sh.min(400.0);
+    let panel_h = sh.min(500.0);
     draw_panel_bg(px, y, PANEL_W, panel_h, &format!("TRANSFER TO: {dest_name}"));
     y += 30.0;
+
+    // Station info header
+    if let Some(s) = settlement {
+        draw_text(&format!("Type: {}", s.name()), px + 8.0, y + 14.0, 19.0, TEXT);
+        y += 20.0;
+        let produces: Vec<&str> = s.produces().iter().map(|r| r.name()).collect();
+        let consumes: Vec<&str> = s.consumes().iter().map(|r| r.name()).collect();
+        if !produces.is_empty() {
+            draw_text(
+                &format!("Produces: {}", produces.join(", ")),
+                px + 8.0,
+                y + 14.0,
+                17.0,
+                BRIGHT,
+            );
+            y += 18.0;
+        }
+        if !consumes.is_empty() {
+            draw_text(
+                &format!("Needs: {}", consumes.join(", ")),
+                px + 8.0,
+                y + 14.0,
+                17.0,
+                WARNING,
+            );
+            y += 18.0;
+        }
+    }
+    if let Some(dist) = distance_au {
+        draw_text(&format!("Distance: {dist:.2} AU"), px + 8.0, y + 14.0, 17.0, DIM_TEXT);
+        y += 18.0;
+    }
+    draw_line(px + 8.0, y + 4.0, px + PANEL_W - 8.0, y + 4.0, 0.5, BORDER);
+    y += 10.0;
 
     for (i, (label, dv, travel_time, wait_time, fuel_req, affordable)) in
         options_data.iter().enumerate()
@@ -2455,7 +2465,7 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
         } else {
             String::new()
         };
-        draw_text(&format!("{marker} {label}{wait_str}"), px + 8.0, y + 18.0, 18.0, color);
+        draw_text(&format!("{marker} {label}{wait_str}"), px + 8.0, y + 18.0, 22.0, color);
         draw_text(
             &format!(
                 "  dv: {}  time: {}",
@@ -2464,7 +2474,7 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
             ),
             px + 8.0,
             y + 36.0,
-            16.0,
+            19.0,
             if *affordable { DIM_TEXT } else { DANGER },
         );
         let fuel_color = if *affordable { BRIGHT } else { DANGER };
@@ -2473,7 +2483,7 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
             &format!("  Fuel: {fuel_req:.0} / {:.0} kg ({fuel_cost_cr:.0} cr)", game.ship.fuel),
             px + 8.0,
             y + 52.0,
-            16.0,
+            19.0,
             fuel_color,
         );
 
@@ -2536,13 +2546,13 @@ fn draw_transit_ui(game: &mut Game, px: f32, _sh: f32, input: &InputState) {
     y += 34.0;
 
     // Progress bar
-    draw_rectangle(px + 8.0, y, PANEL_W - 16.0, 18.0, Color::new(0.0, 0.1, 0.05, 1.0));
-    draw_rectangle(px + 8.0, y, (PANEL_W - 16.0) * progress as f32, 18.0, BRIGHT);
+    draw_rectangle(px + 8.0, y, PANEL_W - 16.0, 22.0, Color::new(0.0, 0.1, 0.05, 1.0));
+    draw_rectangle(px + 8.0, y, (PANEL_W - 16.0) * progress as f32, 22.0, BRIGHT);
     draw_text(
         &format!("{:.0}%", progress * 100.0),
         px + PANEL_W / 2.0 - 15.0,
-        y + 15.0,
-        17.0,
+        y + 18.0,
+        20.0,
         if progress > 0.4 { BG } else { TEXT },
     );
     y += 26.0;
@@ -2577,7 +2587,7 @@ fn draw_transit_ui(game: &mut Game, px: f32, _sh: f32, input: &InputState) {
     let cryo = game.ship.cryo_factor();
     let aging_str =
         if cryo < 0.99 { format!(" (cryo: {:.0}% rate)", cryo * 100.0) } else { String::new() };
-    draw_text(&format!("Age: {bio:.1}{aging_str}"), px + 8.0, y + 14.0, 15.0, DIM_TEXT);
+    draw_text(&format!("Age: {bio:.1}{aging_str}"), px + 8.0, y + 14.0, 18.0, DIM_TEXT);
     y += LINE_H;
 
     // Change destination button (mid-transit course change)
@@ -2617,8 +2627,8 @@ fn draw_notifications(game: &Game) {
             NotificationLevel::Warning => Color::new(1.0, 0.85, 0.0, alpha),
             NotificationLevel::Error => Color::new(1.0, 0.3, 0.3, alpha),
         };
-        draw_text(&n.message, 10.0, y, 24.0, color);
-        y -= 30.0;
+        draw_text(&n.message, 10.0, y, 29.0, color);
+        y -= 34.0;
     }
 }
 
@@ -2626,11 +2636,11 @@ fn draw_hud(game: &Game) {
     let sw = screen_width();
 
     // Top-left: game time
-    draw_text(&format!("Time: {}", Game::format_time(game.time)), 10.0, 24.0, 20.0, DIM_TEXT);
+    draw_text(&format!("Time: {}", Game::format_time(game.time)), 10.0, 28.0, 24.0, DIM_TEXT);
     if game.paused {
-        draw_text("PAUSED", 10.0, 48.0, 20.0, WARNING);
+        draw_text("PAUSED", 10.0, 52.0, 24.0, WARNING);
     } else {
-        draw_text(&format!("Warp: {:.0}x", game.time_warp), 10.0, 48.0, 20.0, DIM_TEXT);
+        draw_text(&format!("Warp: {:.0}x", game.time_warp), 10.0, 52.0, 24.0, DIM_TEXT);
     }
 
     // Bottom status bar
@@ -2647,7 +2657,7 @@ fn draw_hud(game: &Game) {
         "Credits: {credits:.0}  |  Fuel: {fuel_pct:.0}%  |  Cargo: {cargo_used:.0}/{cargo_cap:.0} kg  |  Ship: {}",
         game.ship.name
     );
-    draw_text(&status, 10.0, bar_y + 20.0, 18.0, TEXT);
+    draw_text(&status, 10.0, bar_y + 20.0, 22.0, TEXT);
 
     // Fuel gauge bar
     let gauge_x = sw - PANEL_W - 120.0;
@@ -2658,13 +2668,13 @@ fn draw_hud(game: &Game) {
     let fuel_color = if fuel_frac > 0.3 { BRIGHT } else { WARNING };
     draw_rectangle(gauge_x, gauge_y, gauge_w, gauge_h, Color::new(0.15, 0.15, 0.15, 0.8));
     draw_rectangle(gauge_x, gauge_y, gauge_w * fuel_frac, gauge_h, fuel_color);
-    draw_text("FUEL", gauge_x - 40.0, gauge_y + 8.0, 14.0, DIM_TEXT);
+    draw_text("FUEL", gauge_x - 45.0, gauge_y + 8.0, 17.0, DIM_TEXT);
 
     // Controls help (top right, above panel)
-    let help_x = sw - PANEL_W - 250.0;
-    draw_text("[Space] Pause  [+/-] Time warp", help_x, 24.0, 16.0, DIM_TEXT);
-    draw_text("[WASD] Pan  [Scroll] Zoom  [Tab] Panels", help_x, 42.0, 16.0, DIM_TEXT);
-    draw_text("[R] Refuel  [O] Options  [1-4] Trade  [Esc] Menu", help_x, 60.0, 16.0, DIM_TEXT);
+    let help_x = sw - PANEL_W - 280.0;
+    draw_text("[Space] Pause  [+/-] Time warp", help_x, 28.0, 19.0, DIM_TEXT);
+    draw_text("[WASD] Pan  [Scroll] Zoom  [Tab] Panels", help_x, 48.0, 19.0, DIM_TEXT);
+    draw_text("[R] Refuel  [O] Options  [1-4] Trade  [Esc] Menu", help_x, 68.0, 19.0, DIM_TEXT);
 }
 
 fn draw_arrival_summary(game: &Game) {

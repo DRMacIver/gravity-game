@@ -538,8 +538,8 @@ async fn phase_tutorial(screenshots: &mut Vec<Snapshot>) {
     }
     frame!(InputState::empty(0.1), capture "step_explore");
 
-    // === Tutorial-mode Enter to skip step (covers lines 170-172) ===
-    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Enter));
+    // === Tutorial-mode N to skip step ===
+    frame!(InputState::empty(0.016).with_key_pressed(KeyCode::N));
     next_frame().await;
 
     // === Complete ===
@@ -2249,22 +2249,6 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         }
     }
 
-    // --- Station info modal with distance and GO button (covers lines 2283-2311) ---
-    game.state = GameState::Docked;
-    game.active_modal = Some(Modal::StationInfo(2));
-    run_game_frame(&mut game, &input);
-    capture_screenshot(screenshots, "game_station_info");
-    next_frame().await;
-
-    // Click GO button in station info modal
-    let go_btn_y = sh / 2.0 + 100.0;
-    let go_btn_click = InputState::empty(0.016)
-        .with_mouse_pos(sw / 2.0, go_btn_y)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    game.active_modal = Some(Modal::StationInfo(2));
-    run_game_frame(&mut game, &go_btn_click);
-    next_frame().await;
-
     // --- Scenario briefing with victory conditions (covers lines 2211-2247) ---
     // Get the first scenario from the list and set it as active
     let scenarios = get_scenarios();
@@ -2299,7 +2283,12 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
 
     // --- 1. Action bar button open (covers lines 1156-1157) ---
     // Click Market button with no modal open
+    // Ensure we are docked at an inhabited body (transit may have left docked_at = None)
     game.state = GameState::Docked;
+    if game.docked_at.is_none() {
+        let inhabited = game.system.inhabited_indices();
+        game.docked_at = Some(inhabited[0]);
+    }
     game.active_modal = None;
     // Market button center: (200 + 40, 536 + 15) = (240, 551)
     let action_click = InputState::empty(0.016)
@@ -2631,21 +2620,14 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         game.scenario_progress = None;
     }
 
-    // --- 11. Station info GO button (covers lines 2309-2311) ---
-    // StationInfo modal: mw=400, mh=300, mx=(800-400)/2=200, my=(600-300)/2=150
-    // GO at (mx + mw/2 - 60, my + mh - 40, 120, 30) = (340, 410, 120, 30), center (400, 425)
+    // --- 11. Mid-transit course change (covers lines 2607-2617) ---
+    // Transit panel y layout (LINE_H=30): 5 + 34(header) + 26(progress) + 30(ETA) + 30(warp)
+    //   + 30(fuel) + 30(age) = 185. Button at (px + 8, 185, PANEL_W - 16, 26), center (px + 200, 198)
     game.state = GameState::Docked;
-    game.active_modal = Some(Modal::StationInfo(2));
-    let modal_go = InputState::empty(0.016)
-        .with_mouse_pos(400.0, 425.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    run_game_frame(&mut game, &modal_go);
-    next_frame().await;
-
-    // --- 12. Mid-transit course change (covers lines 2584-2594) ---
-    // Transit panel y layout: 5 + 34(header) + 26(progress) + 26(ETA) + 26(warp) + 26(fuel) + 26(age)
-    // = 169. Button at (px + 8, 169, PANEL_W - 16, 26), center (px + 200, 182)
-    game.state = GameState::Docked;
+    game.active_modal = None;
+    if game.docked_at.is_none() {
+        game.docked_at = Some(game.system.inhabited_indices()[0]);
+    }
     game.ship.nav_level = 1;
     game.ship.fuel = game.ship.fuel_capacity;
     let inhabited_for_transit = game.system.inhabited_indices();
@@ -2654,26 +2636,21 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     let enter_launch = InputState::empty(0.016).with_key_pressed(KeyCode::Enter);
     run_game_frame(&mut game, &enter_launch);
     next_frame().await;
-    if matches!(game.state, GameState::InTransit { .. }) {
-        // Click Change Destination button at correct y
-        let transit_px = sw - 400.0 - 5.0;
-        let course_change_click = InputState::empty(0.016)
-            .with_mouse_pos(transit_px + 200.0, 182.0)
-            .with_mouse_btn_pressed(MouseButton::Left);
-        run_game_frame(&mut game, &course_change_click);
-        next_frame().await;
-        // Wait for docked state recovery
-        for _ in 0..600 {
-            if matches!(game.state, GameState::Docked) {
-                break;
-            }
-            run_game_frame(&mut game, &InputState::empty(10.0));
-            next_frame().await;
-        }
-    }
+    assert!(matches!(game.state, GameState::InTransit { .. }), "should be InTransit after launch");
+    // Click Change Destination button
+    let transit_px = sw - 400.0 - 5.0;
+    let course_change_click = InputState::empty(0.016)
+        .with_mouse_pos(transit_px + 200.0, 198.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &course_change_click);
+    next_frame().await;
+    assert!(matches!(game.state, GameState::Docked), "course change should return to Docked");
 
     // --- 13. Game over / dead (covers lines 1836-1837) ---
     game.state = GameState::Docked;
+    if game.docked_at.is_none() {
+        game.docked_at = Some(game.system.inhabited_indices()[0]);
+    }
     game.player_age = PlayerAge {
         start_age: 25.0,
         bio_seconds: 61.0 * 365.25 * 86400.0, // bio age = 86 years (dead)
@@ -2692,6 +2669,9 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     // --- 15. Click on empty space — no body hit (covers lines 774-776) ---
     game.active_modal = None;
     game.state = GameState::Docked;
+    if game.docked_at.is_none() {
+        game.docked_at = Some(game.system.inhabited_indices()[0]);
+    }
     game.selected_body = Some(2);
     game.camera.center = glam::DVec2::new(1e15, 1e15);
     let empty_space_click = InputState::empty(0.016)
@@ -2705,6 +2685,96 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     run_game_frame(&mut game, &empty_space_release);
     next_frame().await;
     game.camera.center = glam::DVec2::ZERO;
+
+    // --- 16. Click on right panel during TransferSelect (covers lines 757-758) ---
+    game.state = GameState::Docked;
+    game.active_modal = None;
+    if game.docked_at.is_none() {
+        game.docked_at = Some(game.system.inhabited_indices()[0]);
+    }
+    game.ship.fuel = game.ship.fuel_capacity;
+    let inhabited_panel = game.system.inhabited_indices();
+    let panel_dest = *inhabited_panel.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
+    game.select_destination(panel_dest);
+    assert!(matches!(game.state, GameState::TransferSelect { .. }));
+    // Click-and-release on the right panel in one frame — exercises click_on_panel guard
+    let panel_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 50.0, 100.0)
+        .with_mouse_btn_pressed(MouseButton::Left)
+        .with_mouse_btn_released(MouseButton::Left);
+    run_game_frame(&mut game, &panel_click);
+    next_frame().await;
+    assert!(
+        matches!(game.state, GameState::TransferSelect { .. }),
+        "panel click should NOT cancel transfer select"
+    );
+
+    // --- 17. Click CANCEL button in transfer select (covers line 2532) ---
+    // We're still in TransferSelect state. The CANCEL button is at the bottom of the panel.
+    // Layout: 5(top) + 30(title) + station_info(~86) + N*64(options) + 5 + 36 = CANCEL y
+    // Scan from y=250 to y=450 in steps of 30 to find and click the CANCEL button.
+    for test_y in (250..=450).step_by(30) {
+        if !matches!(game.state, GameState::TransferSelect { .. }) {
+            break;
+        }
+        let cancel_click = InputState::empty(0.016)
+            .with_mouse_pos(px + 200.0, test_y as f32)
+            .with_mouse_btn_pressed(MouseButton::Left);
+        run_game_frame(&mut game, &cancel_click);
+        next_frame().await;
+    }
+
+    // --- 18. Market price trend with tiny change (covers line 1346) ---
+    game.state = GameState::Docked;
+    if game.docked_at.is_none() {
+        game.docked_at = Some(game.system.inhabited_indices()[0]);
+    }
+    game.active_modal = Some(Modal::Market);
+    // Set last_prices with a tiny difference to trigger the else branch (String::new())
+    if let Some(idx) = game.docked_at {
+        if let Some(ref market) = game.system.bodies[idx].market {
+            let snapshot: std::collections::HashMap<(usize, Resource), f64> =
+                market.entries.iter().map(|e| ((idx, e.resource), e.buy_price() + 0.01)).collect();
+            game.last_prices = snapshot;
+        }
+    }
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    next_frame().await;
+    game.last_prices.clear();
+
+    // --- 19. Tech modal: can_research at lab but cannot afford (covers line 2201) ---
+    // Need: can_research=true (prereqs met), at_lab=true, can_afford=false
+    let saved_tech19 = game.tech.clone();
+    let saved_settlement19 = game.docked_at.and_then(|i| game.system.bodies[i].settlement);
+    game.tech = TechState::new(); // Only BasicTrading → AdvancedPropulsion is researchable
+    if let Some(idx) = game.docked_at {
+        game.system.bodies[idx].settlement = Some(SettlementType::TechHub); // at_lab=true
+    }
+    game.active_modal = Some(Modal::Tech);
+    game.ship.credits = 0.0; // can_afford=false
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    next_frame().await;
+    game.ship.credits = 100_000.0;
+    game.tech = saved_tech19;
+    if let Some(idx) = game.docked_at {
+        game.system.bodies[idx].settlement = saved_settlement19;
+    }
+
+    // --- 20. Arrival summary display (covers lines 2688-2731) ---
+    game.state = GameState::Docked;
+    if game.docked_at.is_none() {
+        game.docked_at = Some(game.system.inhabited_indices()[0]);
+    }
+    game.active_modal = None;
+    game.arrival_timer = 3.0;
+    game.available_events = vec![Event {
+        description: "Test event for arrival".to_string(),
+        event_type: EventType::Passenger { destination: 2, reward: 100.0 },
+    }];
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    next_frame().await;
+    game.arrival_timer = 0.0;
+    game.available_events.clear();
 }
 
 // === Phase D: Scenario browser ===

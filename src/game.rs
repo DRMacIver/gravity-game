@@ -116,7 +116,6 @@ pub enum Modal {
     News,
     Stats,
     ScenarioBriefing,
-    StationInfo(usize),
     NewGameConfig,
 }
 

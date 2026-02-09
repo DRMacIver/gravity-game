@@ -24,3 +24,5 @@ tests/snapshots/verify/
 .claude/*.local.md
 .claude/*.local.json
 .claude/*.local
+
+external
