@@ -5097,4 +5097,188 @@ mod tests {
         );
         assert!((hostile_mult - 1.15).abs() < f64::EPSILON);
     }
+
+    // --- State machine invariant tests ---
+
+    /// Helper: assert that game state and `docked_at` are consistent
+    fn assert_state_invariants(game: &Game) {
+        match game.state {
+            GameState::Docked => {
+                assert!(game.docked_at.is_some(), "Docked but docked_at is None");
+            }
+            GameState::TransferSelect { .. } => {
+                assert!(game.docked_at.is_some(), "TransferSelect but docked_at is None");
+            }
+            GameState::InTransit { ref transfer, elapsed, .. } => {
+                assert!(game.docked_at.is_none(), "InTransit but docked_at is Some");
+                assert!(elapsed >= 0.0);
+                assert!(elapsed <= transfer.travel_time + 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn test_invariants_after_initialization() {
+        let game = Game::new_tutorial();
+        assert_state_invariants(&game);
+        assert!(matches!(game.state, GameState::Docked));
+    }
+
+    #[test]
+    fn test_invariants_through_full_cycle() {
+        let mut game = Game::new_tutorial();
+        game.ship.fuel = game.ship.fuel_capacity;
+        assert_state_invariants(&game);
+
+        // Select destination
+        let start = game.docked_at.unwrap();
+        let inhabited = game.system.inhabited_indices();
+        let dest = inhabited.iter().find(|&&i| i != start).copied().unwrap();
+        game.select_destination(dest);
+        assert_state_invariants(&game);
+        assert!(matches!(game.state, GameState::TransferSelect { .. }));
+
+        // Cancel and verify return to Docked
+        game.cancel_transfer();
+        assert_state_invariants(&game);
+        assert!(matches!(game.state, GameState::Docked));
+
+        // Select again and launch
+        game.select_destination(dest);
+        assert_state_invariants(&game);
+        game.launch_transfer();
+        assert_state_invariants(&game);
+        assert!(matches!(game.state, GameState::InTransit { .. }));
+
+        // Update partway
+        game.update(0.1);
+        assert_state_invariants(&game);
+
+        // Change course (return to origin)
+        game.change_course();
+        assert_state_invariants(&game);
+        assert!(matches!(game.state, GameState::Docked));
+        assert_eq!(game.docked_at, Some(start));
+    }
+
+    #[test]
+    fn test_invariants_through_arrival() {
+        let mut game = Game::new_tutorial();
+        game.ship.fuel = game.ship.fuel_capacity;
+
+        let start = game.docked_at.unwrap();
+        let inhabited = game.system.inhabited_indices();
+        let dest = inhabited.iter().find(|&&i| i != start).copied().unwrap();
+        game.select_destination(dest);
+        game.launch_transfer();
+        assert_state_invariants(&game);
+
+        // Complete transit
+        let GameState::InTransit { ref transfer, .. } = game.state else {
+            unreachable!("not in transit");
+        };
+        let travel = transfer.travel_time;
+        let dt = travel / game.time_warp + 1.0;
+        game.update(dt);
+        assert_state_invariants(&game);
+        assert!(matches!(game.state, GameState::Docked));
+        assert_eq!(game.docked_at, Some(dest));
+        assert!(game.paused);
+    }
+
+    #[test]
+    fn test_select_destination_from_wrong_state_is_noop() {
+        let mut game = Game::new_tutorial();
+        game.ship.fuel = game.ship.fuel_capacity;
+
+        // Start transit
+        let start = game.docked_at.unwrap();
+        let inhabited = game.system.inhabited_indices();
+        let dest = inhabited.iter().find(|&&i| i != start).copied().unwrap();
+        game.select_destination(dest);
+        game.launch_transfer();
+
+        // Try to select destination while in transit — should be no-op
+        let state_before = std::mem::discriminant(&game.state);
+        game.select_destination(dest);
+        assert_eq!(std::mem::discriminant(&game.state), state_before);
+        assert_state_invariants(&game);
+    }
+
+    #[test]
+    fn test_launch_transfer_from_wrong_state_is_noop() {
+        let mut game = Game::new_tutorial();
+        // Try to launch from Docked state (not TransferSelect) — should be no-op
+        assert!(matches!(game.state, GameState::Docked));
+        game.launch_transfer();
+        assert!(matches!(game.state, GameState::Docked));
+        assert_state_invariants(&game);
+    }
+
+    #[test]
+    fn test_cancel_transfer_from_wrong_state_is_noop() {
+        let mut game = Game::new_tutorial();
+        // Cancel from Docked — should be no-op
+        game.cancel_transfer();
+        assert!(matches!(game.state, GameState::Docked));
+        assert_state_invariants(&game);
+    }
+
+    #[test]
+    fn test_change_course_from_wrong_state_is_noop() {
+        let mut game = Game::new_tutorial();
+        let fuel_before = game.ship.fuel;
+        // Change course from Docked — should be no-op
+        game.change_course();
+        assert!(matches!(game.state, GameState::Docked));
+        assert!((game.ship.fuel - fuel_before).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_event_generation_deterministic() {
+        let system = SolarSystem::generate_tutorial();
+        let events1 = crate::events::generate_events(&system, 1, 0.0, &mut Rng::new(100));
+        let events2 = crate::events::generate_events(&system, 1, 0.0, &mut Rng::new(100));
+        assert_eq!(events1.len(), events2.len());
+    }
+
+    #[test]
+    fn test_ship_module_affects_total_mass() {
+        let mut ship = Ship::new_starter();
+        let before = ship.total_mass();
+        ship.install_module(crate::ship::ModuleType::Radar, 1);
+        assert!(ship.total_mass() > before);
+    }
+
+    #[test]
+    fn test_fuel_burn_exact_match() {
+        let mut ship = Ship::new_starter();
+        ship.fuel = ship.fuel_capacity;
+        // Find a delta-v that requires exactly all the fuel
+        let dv = 1000.0;
+        if let Some(needed) = ship.fuel_for_delta_v(dv) {
+            ship.fuel = needed;
+            assert!(ship.burn_fuel(dv));
+            assert!(ship.fuel >= 0.0);
+            assert!(ship.fuel < 1.0); // Should be near zero
+        }
+    }
+
+    #[test]
+    fn test_all_inhabited_bodies_reachable() {
+        // From the tutorial starting position, all inhabited bodies should be
+        // reachable (have at least one transfer option) with a fully fueled ship
+        let system = SolarSystem::generate_tutorial();
+        let mut ship = Ship::new_starter();
+        ship.fuel = ship.fuel_capacity;
+        let inhabited = system.inhabited_indices();
+        let start = 1; // Alpha Station
+        for &dest in &inhabited {
+            if dest == start {
+                continue;
+            }
+            let options = crate::transfer::compute_transfers(&system, &ship, start, dest, 0.0);
+            assert!(!options.is_empty(), "no transfer options from {start} to {dest}");
+        }
+    }
 }
