@@ -202,9 +202,9 @@ pub fn check_victory(
         VictoryCondition::HoldResource { amount_kg } => {
             game.ship.cargo.iter().any(|c| c.amount_kg >= *amount_kg)
         }
-        VictoryCondition::TimedDelivery { resource: _, amount_kg: _, days } => {
-            // Time-based: check if still within time limit
-            game.time <= *days * 86_400.0
+        VictoryCondition::TimedDelivery { resource, amount_kg, days } => {
+            // Must hold the required cargo AND be within the time limit
+            game.ship.cargo_amount(*resource) >= *amount_kg && game.time <= *days * 86_400.0
         }
         VictoryCondition::SurviveToAge(age) => game.player_age.bio_age_years() >= *age,
         VictoryCondition::All(conditions) => {
@@ -1975,13 +1975,47 @@ mod tests {
 
     #[test]
     fn test_check_victory_timed_delivery() {
-        let game = Game::new_tutorial();
+        let mut game = Game::new_tutorial();
         let progress = ScenarioProgress::new(&get_scenarios()[0], &game);
-        // Game starts at time 0, so within 60 days
+        // Needs both cargo AND time to pass
+        game.ship.add_cargo(Resource::Water, 100.0);
         assert!(check_victory(
             &VictoryCondition::TimedDelivery {
                 resource: Resource::Water,
                 amount_kg: 100.0,
+                days: 60.0
+            },
+            &game,
+            &progress,
+        ));
+    }
+
+    #[test]
+    fn test_timed_delivery_fails_without_cargo() {
+        let game = Game::new_tutorial();
+        let progress = ScenarioProgress::new(&get_scenarios()[0], &game);
+        // Within time limit but no cargo → should fail
+        assert!(!check_victory(
+            &VictoryCondition::TimedDelivery {
+                resource: Resource::Pharmaceuticals,
+                amount_kg: 200.0,
+                days: 60.0
+            },
+            &game,
+            &progress,
+        ));
+    }
+
+    #[test]
+    fn test_timed_delivery_fails_after_deadline() {
+        let mut game = Game::new_tutorial();
+        let progress = ScenarioProgress::new(&get_scenarios()[0], &game);
+        game.ship.add_cargo(Resource::Pharmaceuticals, 200.0);
+        game.time = 61.0 * 86_400.0; // Past deadline
+        assert!(!check_victory(
+            &VictoryCondition::TimedDelivery {
+                resource: Resource::Pharmaceuticals,
+                amount_kg: 200.0,
                 days: 60.0
             },
             &game,
