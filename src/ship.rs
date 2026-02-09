@@ -1186,4 +1186,142 @@ mod tests {
             assert_eq!(cargo_capacity_pub(level), cargo_capacity(level));
         }
     }
+
+    // --- Tsiolkovsky regression tests with known values ---
+
+    #[test]
+    fn test_tsiolkovsky_known_value_1() {
+        // payload=1000 kg, ve=50000 m/s, dv=10000 m/s
+        // mass_ratio = exp(10000/50000) = exp(0.2) ≈ 1.2214
+        // fuel = 1000 * (1.2214 - 1) ≈ 221.4 kg
+        let mut ship = Ship::new_starter();
+        ship.cargo = vec![]; // clear cargo
+        ship.dry_mass = 1000.0;
+        ship.fuel_capacity = 10_000.0;
+        ship.exhaust_velocity = 50_000.0;
+        let fuel = ship.fuel_for_delta_v(10_000.0).unwrap();
+        let expected = 1000.0 * 0.2_f64.exp_m1();
+        assert!((fuel - expected).abs() < 0.01, "fuel={fuel}, expected={expected}");
+    }
+
+    #[test]
+    fn test_tsiolkovsky_known_value_2() {
+        // payload=5000 kg, ve=120000 m/s, dv=30000 m/s
+        // mass_ratio = exp(30000/120000) = exp(0.25) ≈ 1.2840
+        // fuel = 5000 * (1.2840 - 1) ≈ 1420.1 kg
+        let mut ship = Ship::new_starter();
+        ship.cargo = vec![];
+        ship.dry_mass = 5000.0;
+        ship.fuel_capacity = 100_000.0;
+        ship.exhaust_velocity = 120_000.0;
+        let fuel = ship.fuel_for_delta_v(30_000.0).unwrap();
+        let expected = 5000.0 * 0.25_f64.exp_m1();
+        assert!((fuel - expected).abs() < 0.1, "fuel={fuel}, expected={expected}");
+    }
+
+    #[test]
+    fn test_tsiolkovsky_zero_delta_v() {
+        let ship = Ship::new_starter();
+        let fuel = ship.fuel_for_delta_v(0.0).unwrap();
+        assert!(fuel.abs() < f64::EPSILON, "zero dv should need zero fuel");
+    }
+
+    #[test]
+    fn test_tsiolkovsky_mass_conservation() {
+        // fuel_needed + payload should equal m0 (initial mass)
+        let mut ship = Ship::new_starter();
+        ship.cargo = vec![];
+        ship.dry_mass = 2000.0;
+        ship.fuel_capacity = 50_000.0;
+        ship.exhaust_velocity = 80_000.0;
+        let dv = 15_000.0;
+        let fuel = ship.fuel_for_delta_v(dv).unwrap();
+        let payload = ship.dry_mass;
+        let m0 = payload + fuel;
+        // Verify: dv = ve * ln(m0/payload)
+        let computed_dv = ship.exhaust_velocity * (m0 / payload).ln();
+        assert!((computed_dv - dv).abs() < 1e-6, "dv roundtrip: {computed_dv} vs {dv}");
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn make_ship(dry_mass: f64, ve: f64, fuel_cap: f64) -> Ship {
+        let mut ship = Ship::new_starter();
+        ship.cargo = vec![];
+        ship.dry_mass = dry_mass;
+        ship.exhaust_velocity = ve;
+        ship.fuel_capacity = fuel_cap;
+        ship
+    }
+
+    proptest! {
+        #[test]
+        fn fuel_non_negative(
+            dv in 0.0_f64..100_000.0,
+            dry_mass in 100.0_f64..50_000.0,
+            ve in 10_000.0_f64..500_000.0,
+        ) {
+            let ship = make_ship(dry_mass, ve, 1e9);
+            if let Some(fuel) = ship.fuel_for_delta_v(dv) {
+                prop_assert!(fuel >= 0.0, "negative fuel: {fuel}");
+            }
+        }
+
+        #[test]
+        fn fuel_monotonic_in_dv(
+            dv1 in 1_000.0_f64..50_000.0,
+            dv_extra in 1.0_f64..10_000.0,
+            dry_mass in 500.0_f64..10_000.0,
+            ve in 30_000.0_f64..200_000.0,
+        ) {
+            let ship = make_ship(dry_mass, ve, 1e9);
+            let dv2 = dv1 + dv_extra;
+            let f1 = ship.fuel_for_delta_v(dv1).unwrap();
+            let f2 = ship.fuel_for_delta_v(dv2).unwrap();
+            prop_assert!(f2 > f1, "fuel not monotonic: dv={dv1}->{dv2}, fuel={f1}->{f2}");
+        }
+
+        #[test]
+        fn higher_ve_less_fuel(
+            dv in 5_000.0_f64..30_000.0,
+            dry_mass in 500.0_f64..10_000.0,
+            ve1 in 30_000.0_f64..100_000.0,
+            ve_extra in 1_000.0_f64..100_000.0,
+        ) {
+            let ve2 = ve1 + ve_extra;
+            let ship1 = make_ship(dry_mass, ve1, 1e9);
+            let ship2 = make_ship(dry_mass, ve2, 1e9);
+            let f1 = ship1.fuel_for_delta_v(dv).unwrap();
+            let f2 = ship2.fuel_for_delta_v(dv).unwrap();
+            prop_assert!(f2 < f1, "higher ve should need less fuel: ve={ve1}->{ve2}, fuel={f1}->{f2}");
+        }
+
+        #[test]
+        fn mass_conservation_roundtrip(
+            dv in 100.0_f64..50_000.0,
+            dry_mass in 500.0_f64..20_000.0,
+            ve in 20_000.0_f64..300_000.0,
+        ) {
+            let ship = make_ship(dry_mass, ve, 1e9);
+            let fuel = ship.fuel_for_delta_v(dv).unwrap();
+            let m0 = dry_mass + fuel;
+            let computed_dv = ve * (m0 / dry_mass).ln();
+            prop_assert!((computed_dv - dv).abs() < 1e-6,
+                "roundtrip failed: dv={dv}, computed={computed_dv}");
+        }
+
+        #[test]
+        fn zero_dv_zero_fuel(
+            dry_mass in 100.0_f64..50_000.0,
+            ve in 10_000.0_f64..500_000.0,
+        ) {
+            let ship = make_ship(dry_mass, ve, 1e9);
+            let fuel = ship.fuel_for_delta_v(0.0).unwrap();
+            prop_assert!(fuel.abs() < f64::EPSILON, "zero dv gave fuel={fuel}");
+        }
+    }
 }

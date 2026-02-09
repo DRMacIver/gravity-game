@@ -1255,4 +1255,165 @@ mod tests {
             assert!(options.contains(&result));
         }
     }
+
+    // --- Statistical distribution tests ---
+
+    #[test]
+    fn test_event_frequency_distribution() {
+        // Run event generation over many seeds and verify frequencies match expected probabilities
+        let system = SolarSystem::generate(42);
+        let inhabited = system.inhabited_indices();
+        let body = inhabited[0];
+        let n = 5000;
+
+        let mut passenger_count = 0;
+        let mut delivery_count = 0;
+        let mut broadcast_count = 0;
+        let mut rare_find_count = 0;
+        let mut distress_count = 0;
+        let mut smuggle_count = 0;
+        let mut survey_count = 0;
+
+        for seed in 0..n {
+            let mut rng = Rng::new(seed);
+            let events = generate_events(&system, body, 0.0, &mut rng);
+            for event in &events {
+                match &event.event_type {
+                    EventType::Passenger { .. } => passenger_count += 1,
+                    EventType::Delivery { .. } => delivery_count += 1,
+                    EventType::BroadcastRequest { .. } => broadcast_count += 1,
+                    EventType::RareFind { .. } => rare_find_count += 1,
+                    EventType::Distress { .. } => distress_count += 1,
+                    EventType::Smuggle { .. } => smuggle_count += 1,
+                    EventType::Survey { .. } => survey_count += 1,
+                }
+            }
+        }
+
+        let n_f = n as f64;
+        // Expected: Passenger 40%, Delivery 35%, Broadcast 25%, Rare 20%
+        // Distress 15% (low credits), Smuggle 10%, Survey 10%
+        // Allow ±5% tolerance
+        let check = |name: &str, count: u32, expected: f64| {
+            let actual = f64::from(count) / n_f;
+            assert!(
+                (actual - expected).abs() < 0.05,
+                "{name}: actual={actual:.3}, expected={expected:.3}"
+            );
+        };
+        check("Passenger", passenger_count, 0.40);
+        check("Delivery", delivery_count, 0.35);
+        check("Broadcast", broadcast_count, 0.25);
+        check("RareFind", rare_find_count, 0.20);
+        check("Distress", distress_count, 0.15);
+        check("Smuggle", smuggle_count, 0.10);
+        check("Survey", survey_count, 0.10);
+    }
+
+    #[test]
+    fn test_reward_scaling_by_credits() {
+        // Late-game (>500k) rewards should be ~3x early-game rewards on average
+        let system = SolarSystem::generate(42);
+        let inhabited = system.inhabited_indices();
+        let body = inhabited[0];
+        let n = 2000;
+
+        let mut early_total = 0.0;
+        let mut early_count = 0;
+        let mut late_total = 0.0;
+        let mut late_count = 0;
+
+        for seed in 0..n {
+            let mut rng_early = Rng::new(seed);
+            let early = generate_events_scaled(&system, body, 0.0, &mut rng_early, 0.0);
+            for e in &early {
+                if let EventType::Passenger { reward, .. } = &e.event_type {
+                    early_total += reward;
+                    early_count += 1;
+                }
+            }
+
+            let mut rng_late = Rng::new(seed);
+            let late = generate_events_scaled(&system, body, 0.0, &mut rng_late, 1_000_000.0);
+            for e in &late {
+                if let EventType::Passenger { reward, .. } = &e.event_type {
+                    late_total += reward;
+                    late_count += 1;
+                }
+            }
+        }
+
+        if early_count > 0 && late_count > 0 {
+            let early_avg = early_total / f64::from(early_count);
+            let late_avg = late_total / f64::from(late_count);
+            let ratio = late_avg / early_avg;
+            // Late-game reward_mult = 3.0, so ratio should be near 3.0
+            assert!(ratio > 2.0 && ratio < 4.0, "reward scaling ratio: {ratio:.2}, expected ~3.0");
+        }
+    }
+
+    #[test]
+    fn test_distress_frequency_increases_with_credits() {
+        // Distress chance: 15% at low credits, 25% at mid+ credits
+        let system = SolarSystem::generate(42);
+        let inhabited = system.inhabited_indices();
+        let body = inhabited[0];
+        let n = 3000;
+
+        let mut distress_low = 0_u32;
+        let mut distress_high = 0_u32;
+
+        for seed in 0..n {
+            let mut rng_low = Rng::new(seed);
+            let events_low = generate_events_scaled(&system, body, 0.0, &mut rng_low, 0.0);
+            if events_low.iter().any(|e| matches!(e.event_type, EventType::Distress { .. })) {
+                distress_low += 1;
+            }
+
+            let mut rng_high = Rng::new(seed);
+            let events_high = generate_events_scaled(&system, body, 0.0, &mut rng_high, 100_000.0);
+            if events_high.iter().any(|e| matches!(e.event_type, EventType::Distress { .. })) {
+                distress_high += 1;
+            }
+        }
+
+        let rate_low = f64::from(distress_low) / n as f64;
+        let rate_high = f64::from(distress_high) / n as f64;
+        assert!(rate_low < 0.20, "low credit distress rate too high: {rate_low}");
+        assert!(rate_high > 0.20, "high credit distress rate too low: {rate_high}");
+        assert!(rate_high > rate_low, "distress should increase with credits");
+    }
+
+    #[test]
+    fn test_smuggle_frequency_increases_with_credits() {
+        // Smuggle chance: 10% at low credits, 20% at >500k
+        let system = SolarSystem::generate(42);
+        let inhabited = system.inhabited_indices();
+        let body = inhabited[0];
+        let n = 3000;
+
+        let mut smuggle_low = 0_u32;
+        let mut smuggle_high = 0_u32;
+
+        for seed in 0..n {
+            let mut rng_low = Rng::new(seed);
+            let events_low = generate_events_scaled(&system, body, 0.0, &mut rng_low, 0.0);
+            if events_low.iter().any(|e| matches!(e.event_type, EventType::Smuggle { .. })) {
+                smuggle_low += 1;
+            }
+
+            let mut rng_high = Rng::new(seed);
+            let events_high =
+                generate_events_scaled(&system, body, 0.0, &mut rng_high, 1_000_000.0);
+            if events_high.iter().any(|e| matches!(e.event_type, EventType::Smuggle { .. })) {
+                smuggle_high += 1;
+            }
+        }
+
+        let rate_low = f64::from(smuggle_low) / n as f64;
+        let rate_high = f64::from(smuggle_high) / n as f64;
+        assert!(rate_low < 0.15, "low credit smuggle rate too high: {rate_low}");
+        assert!(rate_high > 0.15, "high credit smuggle rate too low: {rate_high}");
+        assert!(rate_high > rate_low, "smuggle should increase with credits");
+    }
 }

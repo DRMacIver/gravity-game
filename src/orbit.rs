@@ -154,4 +154,306 @@ mod tests {
         let expected_speed = (G * SUN_MASS / AU).sqrt();
         assert!((vel.length() - expected_speed).abs() / expected_speed < 0.01);
     }
+
+    // --- Known-value regression tests against real Solar System data ---
+
+    #[test]
+    fn test_earth_orbital_period() {
+        // Earth: a = 1 AU, period ≈ 365.256 days
+        let orbit = OrbitalElements::new(AU, 0.0167, 0.0, 0.0, SUN_MASS);
+        let days = orbit.period / 86400.0;
+        assert!((days - 365.256).abs() < 1.0, "Earth period: {days} days");
+    }
+
+    #[test]
+    fn test_mars_orbital_period() {
+        // Mars: a = 1.524 AU, e = 0.0934, period ≈ 687 days
+        let a = 1.524 * AU;
+        let orbit = OrbitalElements::new(a, 0.0934, 0.0, 0.0, SUN_MASS);
+        let days = orbit.period / 86400.0;
+        assert!((days - 687.0).abs() < 2.0, "Mars period: {days} days");
+    }
+
+    #[test]
+    fn test_mercury_orbital_period() {
+        // Mercury: a = 0.387 AU, e = 0.2056, period ≈ 87.97 days
+        let a = 0.387 * AU;
+        let orbit = OrbitalElements::new(a, 0.2056, 0.0, 0.0, SUN_MASS);
+        let days = orbit.period / 86400.0;
+        assert!((days - 87.97).abs() < 1.0, "Mercury period: {days} days");
+    }
+
+    #[test]
+    fn test_earth_orbital_speed() {
+        // Earth circular speed ≈ 29.78 km/s
+        let speed = orbital_speed(SUN_MASS, AU, AU);
+        let speed_kms = speed / 1000.0;
+        assert!((speed_kms - 29.78).abs() < 0.1, "Earth speed: {speed_kms} km/s");
+    }
+
+    #[test]
+    fn test_periapsis_position_distance() {
+        // At periapsis (mean_anomaly=0), distance should be a*(1-e)
+        let a = AU;
+        let e = 0.3;
+        let orbit = OrbitalElements::new(a, e, 0.0, 0.0, SUN_MASS);
+        let pos = orbit.position_at_time(0.0);
+        let expected_r = a * (1.0 - e);
+        let actual_r = pos.length();
+        assert!(
+            (actual_r - expected_r).abs() / expected_r < 1e-6,
+            "periapsis: {actual_r}, expected: {expected_r}"
+        );
+    }
+
+    #[test]
+    fn test_apoapsis_position_distance() {
+        // At apoapsis (half period), distance should be a*(1+e)
+        let a = AU;
+        let e = 0.3;
+        let orbit = OrbitalElements::new(a, e, 0.0, 0.0, SUN_MASS);
+        let pos = orbit.position_at_time(orbit.period / 2.0);
+        let expected_r = a * (1.0 + e);
+        let actual_r = pos.length();
+        assert!(
+            (actual_r - expected_r).abs() / expected_r < 1e-6,
+            "apoapsis: {actual_r}, expected: {expected_r}"
+        );
+    }
+
+    #[test]
+    fn test_vis_viva_at_periapsis() {
+        // v_periapsis = sqrt(GM * (1+e) / (a*(1-e)))
+        let a = AU;
+        let e = 0.3;
+        let r_peri = a * (1.0 - e);
+        let expected_v = (G * SUN_MASS * (1.0 + e) / (a * (1.0 - e))).sqrt();
+        let actual_v = orbital_speed(SUN_MASS, r_peri, a);
+        assert!(
+            (actual_v - expected_v).abs() / expected_v < 1e-10,
+            "vis-viva periapsis: {actual_v}, expected: {expected_v}"
+        );
+    }
+
+    #[test]
+    fn test_vis_viva_at_apoapsis() {
+        // v_apoapsis = sqrt(GM * (1-e) / (a*(1+e)))
+        let a = AU;
+        let e = 0.3;
+        let r_apo = a * (1.0 + e);
+        let expected_v = (G * SUN_MASS * (1.0 - e) / (a * (1.0 + e))).sqrt();
+        let actual_v = orbital_speed(SUN_MASS, r_apo, a);
+        assert!(
+            (actual_v - expected_v).abs() / expected_v < 1e-10,
+            "vis-viva apoapsis: {actual_v}, expected: {expected_v}"
+        );
+    }
+
+    #[test]
+    fn test_kepler_high_eccentricity() {
+        // Kepler solver must converge for high eccentricity
+        for &ecc in &[0.5, 0.7, 0.9, 0.95, 0.99] {
+            for &m in &[0.1, 1.0, 2.0, 3.0, 5.0, 6.0] {
+                let e_anom = solve_kepler(m, ecc);
+                let check = ecc.mul_add(-e_anom.sin(), e_anom);
+                let m_mod = m % (2.0 * PI);
+                assert!(
+                    (check - m_mod).abs() < 1e-8,
+                    "Kepler failed: ecc={ecc}, M={m}, E={e_anom}, check={check}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_kepler_negative_mean_anomaly() {
+        let e_anom = solve_kepler(-1.5, 0.3);
+        let check = 0.3_f64.mul_add(-e_anom.sin(), e_anom);
+        let m_mod = -1.5_f64 % (2.0 * PI);
+        assert!((check - m_mod).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_kepler_large_mean_anomaly() {
+        // Mean anomaly can be > 2π (multiple orbits)
+        let m = 100.0;
+        let ecc = 0.4;
+        let e_anom = solve_kepler(m, ecc);
+        let check = ecc.mul_add(-e_anom.sin(), e_anom);
+        let m_mod = m % (2.0 * PI);
+        assert!((check - m_mod).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_eccentric_to_true_at_apoapsis() {
+        // At E=π, true anomaly should also be π
+        let ta = eccentric_to_true(PI, 0.3);
+        assert!((ta - PI).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_eccentric_to_true_monotonicity() {
+        // True anomaly should increase monotonically with eccentric anomaly (0 to π)
+        let ecc = 0.5;
+        let mut prev = eccentric_to_true(0.0, ecc);
+        for i in 1..=100 {
+            let e_anom = PI * f64::from(i) / 100.0;
+            let ta = eccentric_to_true(e_anom, ecc);
+            assert!(ta > prev, "non-monotonic at E={e_anom}: {ta} <= {prev}");
+            prev = ta;
+        }
+    }
+
+    #[test]
+    fn test_orbit_returns_to_start_high_ecc() {
+        // Periodicity for high-eccentricity orbit
+        let orbit = OrbitalElements::new(AU, 0.8, 1.0, 0.5, SUN_MASS);
+        let start = orbit.position_at_time(0.0);
+        let end = orbit.position_at_time(orbit.period);
+        assert!(start.distance(end) / AU < 1e-5);
+    }
+
+    #[test]
+    fn test_position_stays_in_orbital_plane() {
+        // All positions should lie in the x-y plane (2D)
+        let orbit = OrbitalElements::new(AU, 0.4, 0.7, 0.0, SUN_MASS);
+        for i in 0..20 {
+            let t = orbit.period * f64::from(i) / 20.0;
+            let pos = orbit.position_at_time(t);
+            // DVec2 is inherently 2D, just verify finite values
+            assert!(pos.x.is_finite() && pos.y.is_finite(), "non-finite at t={t}");
+        }
+    }
+
+    #[test]
+    fn test_orbital_speed_never_negative() {
+        let speed = orbital_speed(SUN_MASS, 2.0 * AU, AU);
+        assert!(speed >= 0.0);
+        // Edge case: r much larger than a (unbound-like)
+        let speed2 = orbital_speed(SUN_MASS, 100.0 * AU, AU);
+        assert!(speed2 >= 0.0);
+    }
+
+    #[test]
+    fn test_velocity_perpendicular_to_radius_circular() {
+        // For circular orbit, velocity should be perpendicular to position
+        let orbit = OrbitalElements::circular(AU, 0.0, SUN_MASS);
+        let mut prev_sign = None;
+        for i in 0..10 {
+            let t = orbit.period * f64::from(i) / 10.0;
+            let pos = orbit.position_at_time(t);
+            let vel = orbit.velocity_at_time(t, SUN_MASS);
+            let dot = pos.dot(vel);
+            let cross_mag = pos.x.mul_add(vel.y, -(pos.y * vel.x));
+            // dot product should be ~0 (perpendicular)
+            assert!(
+                dot.abs() / (pos.length() * vel.length()) < 0.02,
+                "not perpendicular at t={t}: dot={dot}"
+            );
+            // cross product sign should be consistent (same rotation direction)
+            let sign = cross_mag > 0.0;
+            if let Some(prev) = prev_sign {
+                assert_eq!(sign, prev, "rotation direction changed at t={t}");
+            }
+            prev_sign = Some(sign);
+        }
+    }
+
+    #[test]
+    fn test_hohmann_delta_v_earth_to_mars() {
+        // Hohmann transfer from Earth orbit (1 AU) to Mars orbit (1.524 AU)
+        // dv1 ≈ 2.95 km/s, dv2 ≈ 2.65 km/s, total ≈ 5.6 km/s
+        let r1 = AU;
+        let r2 = 1.524 * AU;
+        let a_transfer = (r1 + r2) / 2.0;
+
+        // Departure burn
+        let v_circ1 = orbital_speed(SUN_MASS, r1, r1);
+        let v_dep = orbital_speed(SUN_MASS, r1, a_transfer);
+        let dv1 = (v_dep - v_circ1).abs();
+
+        // Arrival burn
+        let v_circ2 = orbital_speed(SUN_MASS, r2, r2);
+        let v_arr = orbital_speed(SUN_MASS, r2, a_transfer);
+        let dv2 = (v_circ2 - v_arr).abs();
+
+        let total_kms = (dv1 + dv2) / 1000.0;
+        assert!((total_kms - 5.6).abs() < 0.2, "Hohmann dv: {total_kms} km/s, expected ~5.6");
+    }
+}
+
+// --- Property-based tests ---
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    const SUN_MASS: f64 = 1.989e30;
+
+    proptest! {
+        #[test]
+        fn kepler_roundtrip(
+            m in 0.0_f64..=(2.0 * PI),
+            ecc in 0.0_f64..0.99
+        ) {
+            let e_anom = solve_kepler(m, ecc);
+            let check = ecc.mul_add(-e_anom.sin(), e_anom);
+            let m_mod = m % (2.0 * PI);
+            prop_assert!((check - m_mod).abs() < 1e-8,
+                "M={m}, e={ecc}, E={e_anom}, check={check}");
+        }
+
+        #[test]
+        fn orbit_periodic(
+            ecc in 0.0_f64..0.9,
+            arg_peri in 0.0_f64..=(2.0 * PI),
+            mean_anom in 0.0_f64..=(2.0 * PI),
+        ) {
+            let orbit = OrbitalElements::new(AU, ecc, arg_peri, mean_anom, SUN_MASS);
+            let p0 = orbit.position_at_time(0.0);
+            let p1 = orbit.position_at_time(orbit.period);
+            let dist = p0.distance(p1);
+            prop_assert!(dist / AU < 1e-4,
+                "non-periodic: dist={dist}, period={}", orbit.period);
+        }
+
+        #[test]
+        fn position_distance_bounded(
+            ecc in 0.0_f64..0.9,
+            t_frac in 0.0_f64..1.0,
+        ) {
+            let orbit = OrbitalElements::new(AU, ecc, 0.0, 0.0, SUN_MASS);
+            let pos = orbit.position_at_time(orbit.period * t_frac);
+            let r = pos.length();
+            let r_min = AU * (1.0 - ecc);
+            let r_max = AU * (1.0 + ecc);
+            prop_assert!(r >= r_min * 0.999 && r <= r_max * 1.001,
+                "r={r}, expected [{r_min}, {r_max}]");
+        }
+
+        #[test]
+        fn orbital_speed_positive(
+            r_mult in 0.5_f64..5.0,
+            a_mult in 0.5_f64..5.0,
+        ) {
+            let r = r_mult * AU;
+            let a = a_mult * AU;
+            // vis-viva can be negative when r > 2a (unbound), our code clamps to 0
+            let speed = orbital_speed(SUN_MASS, r, a);
+            prop_assert!(speed >= 0.0 && speed.is_finite());
+        }
+
+        #[test]
+        fn eccentric_to_true_maps_zero_to_zero(ecc in 0.0_f64..0.99) {
+            let ta = eccentric_to_true(0.0, ecc);
+            prop_assert!(ta.abs() < 1e-10, "ta={ta} for E=0, e={ecc}");
+        }
+
+        #[test]
+        fn eccentric_to_true_maps_pi_to_pi(ecc in 0.0_f64..0.99) {
+            let ta = eccentric_to_true(PI, ecc);
+            prop_assert!((ta - PI).abs() < 1e-10, "ta={ta} for E=π, e={ecc}");
+        }
+    }
 }

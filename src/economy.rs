@@ -699,4 +699,181 @@ mod tests {
         assert!(!SettlementType::Refinery.can_install_modules());
         assert!(!SettlementType::BioLab.can_install_modules());
     }
+
+    // --- Price multiplier boundary and monotonicity tests ---
+
+    #[test]
+    fn test_price_multiplier_bounds() {
+        // Multiplier = 1 + clamp((consumption - supply) / 1000, -0.5, 2.0)
+        // So bounds are [0.5, 3.0]
+        let entry = MarketEntry {
+            resource: Resource::Water,
+            base_buy: 10.0,
+            base_sell: 8.0,
+            supply: 0.0,
+            production: 0.0,
+            consumption: 1e9, // extreme demand
+        };
+        // Max multiplier = 3.0, so max buy = 30.0
+        assert!((entry.buy_price() - 30.0).abs() < f64::EPSILON);
+
+        let entry2 = MarketEntry {
+            resource: Resource::Water,
+            base_buy: 10.0,
+            base_sell: 8.0,
+            supply: 1e9, // extreme supply
+            production: 0.0,
+            consumption: 0.0,
+        };
+        // Min multiplier = 0.5, so min buy = 5.0
+        assert!((entry2.buy_price() - 5.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_supply_convergence() {
+        // After many ticks, supply should stabilize near production/consumption equilibrium
+        let mut rng = Rng::new(42);
+        let mut market = Market::generate(SettlementType::MiningOutpost, &mut rng);
+        // Run for a very long simulated time
+        for _ in 0..10_000 {
+            market.update(10.0);
+        }
+        // Supply should be clamped within [0, 5000]
+        for entry in &market.entries {
+            assert!(entry.supply >= 0.0);
+            assert!(entry.supply <= 5000.0);
+        }
+    }
+
+    #[test]
+    fn test_buy_sell_spread_all_settlements() {
+        // Buy price must always exceed sell price for every resource at every settlement
+        for &settlement in ALL_SETTLEMENTS {
+            let mut rng = Rng::new(42);
+            let market = Market::generate(settlement, &mut rng);
+            for entry in &market.entries {
+                assert!(entry.buy_price() >= entry.sell_price());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::{prop, prop_assert, proptest, Strategy};
+
+    fn settlement_strategy() -> impl Strategy<Value = SettlementType> {
+        prop::sample::select(ALL_SETTLEMENTS.to_vec())
+    }
+
+    proptest! {
+        #[test]
+        fn buy_always_exceeds_sell(
+            seed in 0_u64..10_000,
+            settlement in settlement_strategy(),
+        ) {
+            let mut rng = Rng::new(seed);
+            let market = Market::generate(settlement, &mut rng);
+            for entry in &market.entries {
+                prop_assert!(entry.buy_price() >= entry.sell_price(),
+                    "buy < sell: {} at {}", entry.resource.name(), settlement.name());
+            }
+        }
+
+        #[test]
+        fn prices_always_positive(
+            seed in 0_u64..10_000,
+            settlement in settlement_strategy(),
+        ) {
+            let mut rng = Rng::new(seed);
+            let market = Market::generate(settlement, &mut rng);
+            for entry in &market.entries {
+                prop_assert!(entry.buy_price() > 0.0);
+                prop_assert!(entry.sell_price() > 0.0);
+            }
+        }
+
+        #[test]
+        fn supply_stays_bounded_after_update(
+            seed in 0_u64..10_000,
+            settlement in settlement_strategy(),
+            dt in 1.0_f64..1000.0,
+            ticks in 1_u32..100,
+        ) {
+            let mut rng = Rng::new(seed);
+            let mut market = Market::generate(settlement, &mut rng);
+            for _ in 0..ticks {
+                market.update(dt);
+            }
+            for entry in &market.entries {
+                prop_assert!(entry.supply >= 0.0 && entry.supply <= 5000.0,
+                    "supply out of bounds: {}", entry.supply);
+            }
+        }
+
+        #[test]
+        fn price_multiplier_monotonic_in_demand(
+            supply in 0.0_f64..5000.0,
+            consumption1 in 0.0_f64..2000.0,
+            consumption_extra in 1.0_f64..1000.0,
+        ) {
+            let entry1 = MarketEntry {
+                resource: Resource::Water,
+                base_buy: 10.0,
+                base_sell: 8.0,
+                supply,
+                production: 0.0,
+                consumption: consumption1,
+            };
+            let entry2 = MarketEntry {
+                resource: Resource::Water,
+                base_buy: 10.0,
+                base_sell: 8.0,
+                supply,
+                production: 0.0,
+                consumption: consumption1 + consumption_extra,
+            };
+            prop_assert!(entry2.buy_price() >= entry1.buy_price(),
+                "higher demand didn't raise price");
+        }
+
+        #[test]
+        fn price_multiplier_bounded(
+            supply in 0.0_f64..1e9,
+            consumption in 0.0_f64..1e9,
+        ) {
+            let entry = MarketEntry {
+                resource: Resource::Water,
+                base_buy: 10.0,
+                base_sell: 8.0,
+                supply,
+                production: 0.0,
+                consumption,
+            };
+            let buy = entry.buy_price();
+            // multiplier in [0.5, 3.0] → buy in [5.0, 30.0]
+            prop_assert!((5.0 - f64::EPSILON..=30.0 + f64::EPSILON).contains(&buy),
+                "buy price out of bounds: {buy}");
+        }
+
+        #[test]
+        fn player_trade_supply_direction(
+            seed in 0_u64..10_000,
+            amount in 1.0_f64..500.0,
+        ) {
+            let mut rng = Rng::new(seed);
+            let mut market = Market::generate(SettlementType::TradeStation, &mut rng);
+            let before = market.entries[0].supply;
+            let resource = market.entries[0].resource;
+
+            market.player_bought(resource, amount);
+            let after_buy = market.entries[0].supply;
+            prop_assert!(after_buy <= before, "buying didn't decrease supply");
+
+            market.player_sold(resource, amount);
+            let after_sell = market.entries[0].supply;
+            prop_assert!(after_sell >= after_buy, "selling didn't increase supply");
+        }
+    }
 }
