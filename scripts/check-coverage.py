@@ -241,16 +241,19 @@ class UncoveredLine:
         return False
 
     def _is_in_panel_overflow_context(self) -> bool:
-        """Check if a 'break;' is inside a panel drawing loop's overflow guard."""
-        # These breaks are in draw_market_panel, draw_events_panel,
-        # draw_upgrades_panel, draw_missions_panel — triggered when y > sh - 40
+        """Check if a 'break;' is inside a panel/modal drawing loop's overflow guard."""
+        # These breaks are in modal drawing functions — triggered when y > bottom - N
+        # or y > resource_bottom or similar overflow guards. They prevent drawing
+        # beyond the modal or screen bounds but cannot be triggered in a fixed-size
+        # xvfb window with normal amounts of game data.
         try:
             with self.file.open() as f:
                 lines = f.readlines()
                 if self.line_number <= len(lines):
-                    # Check the line above for "y > sh" overflow pattern
+                    # Check the line above for overflow pattern
                     prev = lines[self.line_number - 2].strip() if self.line_number >= 2 else ""
-                    return "sh -" in prev or "panel_h -" in prev
+                    return ("sh -" in prev or "panel_h -" in prev
+                            or "bottom" in prev or "resource_bottom" in prev)
         except (OSError, IOError):
             pass
         return False

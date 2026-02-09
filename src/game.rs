@@ -103,6 +103,65 @@ pub enum UiPanel {
     News,
 }
 
+/// Modal windows that can be opened over the map.
+#[allow(missing_docs)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Modal {
+    Market,
+    Missions,
+    Ship,
+    Crew,
+    Contracts,
+    Tech,
+    News,
+    Stats,
+    ScenarioBriefing,
+    StationInfo(usize),
+    NewGameConfig,
+}
+
+/// A pending buy/sell trade awaiting confirmation.
+#[allow(missing_docs)]
+#[derive(Clone, Debug)]
+pub struct PendingTrade {
+    pub resource: Resource,
+    pub amount_kg: f64,
+    pub is_buy: bool,
+    pub unit_price: f64,
+}
+
+impl PendingTrade {
+    /// Net cost of this pending trade (positive for buy, negative for sell).
+    pub fn total_cost(&self) -> f64 {
+        if self.is_buy {
+            self.amount_kg * self.unit_price
+        } else {
+            -(self.amount_kg * self.unit_price)
+        }
+    }
+}
+
+/// Configuration for a new sandbox game, used by the config screen.
+#[allow(missing_docs)]
+#[derive(Clone, Debug)]
+pub struct NewGameSettings {
+    pub system_size: crate::scenario::SystemSize,
+    pub starting_credits: f64,
+    pub all_tech: bool,
+    pub seed_text: String,
+}
+
+impl Default for NewGameSettings {
+    fn default() -> Self {
+        Self {
+            system_size: crate::scenario::SystemSize::Medium,
+            starting_credits: 5000.0,
+            all_tech: false,
+            seed_text: String::new(),
+        }
+    }
+}
+
 #[allow(missing_docs)]
 /// A suggested transfer destination with its best option.
 pub struct SuggestedTransfer {
@@ -243,6 +302,10 @@ pub struct Game {
     pub arrival_timer: f64,
     pub rng: Rng,
     pub ui_panel: Option<UiPanel>,
+    /// Currently open modal window (rendered over the map).
+    pub active_modal: Option<Modal>,
+    /// Pending trades awaiting confirmation in the market modal.
+    pub pending_trades: Vec<PendingTrade>,
     pub trade_amount: f64,
     pub drag: DragState,
     pub suggested_transfers: Vec<SuggestedTransfer>,
@@ -318,6 +381,8 @@ impl Game {
             arrival_timer: 0.0,
             rng,
             ui_panel: Some(UiPanel::Market),
+            active_modal: None,
+            pending_trades: Vec::new(),
             trade_amount: 10.0,
             drag: DragState::new(),
             suggested_transfers: Vec::new(),
@@ -388,6 +453,8 @@ impl Game {
             arrival_timer: 0.0,
             rng,
             ui_panel: Some(UiPanel::Market),
+            active_modal: None,
+            pending_trades: Vec::new(),
             trade_amount: 10.0,
             drag: DragState::new(),
             suggested_transfers: Vec::new(),
@@ -468,6 +535,8 @@ impl Game {
             arrival_timer: 0.0,
             rng,
             ui_panel: Some(UiPanel::Market),
+            active_modal: None,
+            pending_trades: Vec::new(),
             trade_amount: 10.0,
             drag: DragState::new(),
             suggested_transfers: Vec::new(),
@@ -560,6 +629,8 @@ impl Game {
             arrival_timer: 0.0,
             rng,
             ui_panel: Some(UiPanel::Market),
+            active_modal: None,
+            pending_trades: Vec::new(),
             trade_amount: 10.0,
             drag: DragState::new(),
             suggested_transfers: Vec::new(),
@@ -1251,6 +1322,134 @@ impl Game {
                 }
             }
         }
+    }
+
+    /// Add a pending buy trade to the staging area.
+    pub fn stage_buy(&mut self, resource: Resource, amount: f64) {
+        let Some(body_idx) = self.docked_at else { return };
+        let Some(market) = &self.system.bodies[body_idx].market else { return };
+        let Some(price) = market.buy_price(resource) else { return };
+        self.pending_trades.push(PendingTrade {
+            resource,
+            amount_kg: amount,
+            is_buy: true,
+            unit_price: price,
+        });
+    }
+
+    /// Add a pending sell trade to the staging area.
+    pub fn stage_sell(&mut self, resource: Resource, amount: f64) {
+        let Some(body_idx) = self.docked_at else { return };
+        let Some(market) = &self.system.bodies[body_idx].market else { return };
+        let Some(price) = market.sell_price(resource) else { return };
+        self.pending_trades.push(PendingTrade {
+            resource,
+            amount_kg: amount,
+            is_buy: false,
+            unit_price: price,
+        });
+    }
+
+    /// Stage buying the maximum affordable amount of a resource.
+    pub fn stage_buy_max(&mut self, resource: Resource) {
+        let Some(body_idx) = self.docked_at else { return };
+        let Some(market) = &self.system.bodies[body_idx].market else { return };
+        let Some(price) = market.buy_price(resource) else { return };
+        let committed_credits: f64 = self.pending_trades.iter().map(PendingTrade::total_cost).sum();
+        let available = self.ship.credits - committed_credits;
+        let committed_cargo: f64 =
+            self.pending_trades.iter().filter(|t| t.is_buy).map(|t| t.amount_kg).sum();
+        let free_space = self.ship.cargo_space_remaining() - committed_cargo;
+        let max_by_credits = available / price;
+        let amount = max_by_credits.min(free_space).floor().max(0.0);
+        if amount >= 1.0 {
+            self.pending_trades.push(PendingTrade {
+                resource,
+                amount_kg: amount,
+                is_buy: true,
+                unit_price: price,
+            });
+        }
+    }
+
+    /// Stage selling all of a resource.
+    pub fn stage_sell_all(&mut self, resource: Resource) {
+        let Some(body_idx) = self.docked_at else { return };
+        let Some(market) = &self.system.bodies[body_idx].market else { return };
+        let Some(price) = market.sell_price(resource) else { return };
+        let already_selling: f64 = self
+            .pending_trades
+            .iter()
+            .filter(|t| !t.is_buy && t.resource == resource)
+            .map(|t| t.amount_kg)
+            .sum();
+        let available = self.ship.cargo_amount(resource) - already_selling;
+        if available >= 0.01 {
+            self.pending_trades.push(PendingTrade {
+                resource,
+                amount_kg: available,
+                is_buy: false,
+                unit_price: price,
+            });
+        }
+    }
+
+    /// Execute all pending trades and clear the queue.
+    pub fn confirm_pending_trades(&mut self) {
+        let trades = std::mem::take(&mut self.pending_trades);
+        for trade in &trades {
+            if trade.is_buy {
+                self.buy_resource_amount(trade.resource, trade.amount_kg);
+            } else {
+                self.sell_resource_amount(trade.resource, trade.amount_kg);
+            }
+        }
+    }
+
+    /// Buy a specific amount of a resource (used by confirm).
+    fn buy_resource_amount(&mut self, resource: Resource, amount: f64) {
+        let Some(body_idx) = self.docked_at else { return };
+        if let Some(market) = &self.system.bodies[body_idx].market {
+            if let Some(price) = market.buy_price(resource) {
+                let cost = price * amount;
+                if self.ship.credits >= cost && self.ship.add_cargo(resource, amount) {
+                    self.ship.credits -= cost;
+                    if let Some(market) = &mut self.system.bodies[body_idx].market {
+                        market.player_bought(resource, amount);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sell a specific amount of a resource (used by confirm).
+    fn sell_resource_amount(&mut self, resource: Resource, amount: f64) {
+        let Some(body_idx) = self.docked_at else { return };
+        if let Some(market) = &self.system.bodies[body_idx].market {
+            if let Some(price) = market.sell_price(resource) {
+                let actual = amount.min(self.ship.cargo_amount(resource));
+                if actual >= 0.01 {
+                    self.ship.remove_cargo(resource, actual);
+                    let total_value = price * actual;
+                    self.ship.credits += total_value;
+                    self.stats.trades_completed += 1;
+                    self.stats.credits_earned += total_value;
+                    if let Some(market) = &mut self.system.bodies[body_idx].market {
+                        market.player_sold(resource, actual);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Total credit impact of all pending trades (positive = spending).
+    pub fn pending_total_cost(&self) -> f64 {
+        self.pending_trades.iter().map(PendingTrade::total_cost).sum()
+    }
+
+    /// Total cargo impact of pending buy trades.
+    pub fn pending_cargo_delta(&self) -> f64 {
+        self.pending_trades.iter().filter(|t| t.is_buy).map(|t| t.amount_kg).sum()
     }
 
     /// Whether the player's current docked station has a black market.
@@ -4448,5 +4647,215 @@ mod tests {
         let config = crate::scenario::SandboxConfig::default();
         let game = Game::new_sandbox(&config);
         assert!(!game.available_crew.is_empty());
+    }
+
+    #[test]
+    fn test_new_game_settings_default() {
+        let s = NewGameSettings::default();
+        assert_eq!(s.system_size, crate::scenario::SystemSize::Medium);
+        assert!((s.starting_credits - 5000.0).abs() < f64::EPSILON);
+        assert!(!s.all_tech);
+        assert!(s.seed_text.is_empty());
+    }
+
+    #[test]
+    fn test_pending_trade_total_cost() {
+        let buy = PendingTrade {
+            resource: Resource::Water,
+            amount_kg: 10.0,
+            is_buy: true,
+            unit_price: 5.0,
+        };
+        assert!((buy.total_cost() - 50.0).abs() < f64::EPSILON);
+
+        let sell = PendingTrade {
+            resource: Resource::Water,
+            amount_kg: 10.0,
+            is_buy: false,
+            unit_price: 5.0,
+        };
+        assert!((sell.total_cost() + 50.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_stage_buy() {
+        let mut game = Game::new(42);
+        assert!(game.docked_at.is_some());
+        let before = game.pending_trades.len();
+        game.stage_buy(Resource::Water, 10.0);
+        assert_eq!(game.pending_trades.len(), before + 1);
+        let trade = game.pending_trades.last().unwrap();
+        assert!(trade.is_buy);
+        assert!((trade.amount_kg - 10.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_stage_sell() {
+        let mut game = Game::new(42);
+        game.ship.add_cargo(Resource::Water, 50.0);
+        game.stage_sell(Resource::Water, 10.0);
+        assert!(!game.pending_trades.is_empty());
+        let trade = game.pending_trades.last().unwrap();
+        assert!(!trade.is_buy);
+        assert!((trade.amount_kg - 10.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_stage_buy_max() {
+        let mut game = Game::new(42);
+        game.ship.credits = 10_000.0;
+        game.stage_buy_max(Resource::Water);
+        assert!(!game.pending_trades.is_empty());
+        let trade = game.pending_trades.last().unwrap();
+        assert!(trade.is_buy);
+        assert!(trade.amount_kg >= 1.0);
+    }
+
+    #[test]
+    fn test_stage_sell_all() {
+        let mut game = Game::new(42);
+        game.ship.add_cargo(Resource::Water, 50.0);
+        game.stage_sell_all(Resource::Water);
+        assert!(!game.pending_trades.is_empty());
+        let trade = game.pending_trades.last().unwrap();
+        assert!(!trade.is_buy);
+        assert!((trade.amount_kg - 50.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_confirm_pending_trades() {
+        let mut game = Game::new(42);
+        let initial_credits = game.ship.credits;
+        game.ship.add_cargo(Resource::Water, 50.0);
+        // Stage a sell
+        game.stage_sell(Resource::Water, 10.0);
+        game.confirm_pending_trades();
+        assert!(game.pending_trades.is_empty());
+        // Credits should have increased from selling
+        assert!(game.ship.credits > initial_credits);
+    }
+
+    #[test]
+    fn test_confirm_pending_trades_buy() {
+        let mut game = Game::new(42);
+        game.ship.credits = 50_000.0;
+        let initial_cargo = game.ship.cargo_mass();
+        game.stage_buy(Resource::Water, 10.0);
+        game.confirm_pending_trades();
+        assert!(game.pending_trades.is_empty());
+        assert!(game.ship.cargo_mass() > initial_cargo);
+    }
+
+    #[test]
+    fn test_pending_total_cost() {
+        let mut game = Game::new(42);
+        game.stage_buy(Resource::Water, 10.0);
+        let cost = game.pending_total_cost();
+        assert!(cost > 0.0);
+    }
+
+    #[test]
+    fn test_pending_cargo_delta() {
+        let mut game = Game::new(42);
+        game.stage_buy(Resource::Water, 10.0);
+        let delta = game.pending_cargo_delta();
+        assert!((delta - 10.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_stage_buy_not_docked() {
+        let mut game = Game::new(42);
+        game.docked_at = None;
+        game.stage_buy(Resource::Water, 10.0);
+        assert!(game.pending_trades.is_empty());
+    }
+
+    #[test]
+    fn test_stage_sell_not_docked() {
+        let mut game = Game::new(42);
+        game.docked_at = None;
+        game.stage_sell(Resource::Water, 10.0);
+        assert!(game.pending_trades.is_empty());
+    }
+
+    #[test]
+    fn test_stage_buy_max_not_docked() {
+        let mut game = Game::new(42);
+        game.docked_at = None;
+        game.stage_buy_max(Resource::Water);
+        assert!(game.pending_trades.is_empty());
+    }
+
+    #[test]
+    fn test_stage_sell_all_not_docked() {
+        let mut game = Game::new(42);
+        game.docked_at = None;
+        game.stage_sell_all(Resource::Water);
+        assert!(game.pending_trades.is_empty());
+    }
+
+    #[test]
+    fn test_stage_sell_all_no_cargo() {
+        let mut game = Game::new(42);
+        game.stage_sell_all(Resource::Water);
+        // No cargo to sell, so pending_trades should still be empty
+        assert!(game.pending_trades.is_empty());
+    }
+
+    #[test]
+    fn test_stage_buy_max_no_credits() {
+        let mut game = Game::new(42);
+        game.ship.credits = 0.0;
+        game.stage_buy_max(Resource::Water);
+        // Can't afford anything
+        assert!(game.pending_trades.is_empty());
+    }
+
+    #[test]
+    fn test_buy_resource_amount_no_credits() {
+        let mut game = Game::new(42);
+        game.ship.credits = 0.0;
+        game.buy_resource_amount(Resource::Water, 100.0);
+        assert!(game.ship.cargo_mass() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_sell_resource_amount_no_cargo() {
+        let mut game = Game::new(42);
+        let credits_before = game.ship.credits;
+        game.sell_resource_amount(Resource::Water, 100.0);
+        // Nothing to sell, credits unchanged
+        assert!((game.ship.credits - credits_before).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_sell_resource_amount_partial() {
+        let mut game = Game::new(42);
+        game.ship.add_cargo(Resource::Water, 10.0);
+        let credits_before = game.ship.credits;
+        game.sell_resource_amount(Resource::Water, 5.0);
+        assert!(game.ship.credits > credits_before);
+    }
+
+    #[test]
+    fn test_confirm_trades_not_docked() {
+        let mut game = Game::new(42);
+        game.docked_at = None;
+        // Manually add a trade (won't execute since not docked)
+        game.pending_trades.push(PendingTrade {
+            resource: Resource::Water,
+            amount_kg: 10.0,
+            is_buy: true,
+            unit_price: 5.0,
+        });
+        game.confirm_pending_trades();
+        assert!(game.pending_trades.is_empty());
+    }
+
+    #[test]
+    fn test_active_modal_field() {
+        let game = Game::new(42);
+        assert!(game.active_modal.is_none());
+        assert!(game.pending_trades.is_empty());
     }
 }

@@ -1352,6 +1352,8 @@ pub fn load_game(path: &Path) -> Result<Game, SaveError> {
         arrival_timer: 0.0,
         rng,
         ui_panel: Some(UiPanel::Market),
+        active_modal: None,
+        pending_trades: Vec::new(),
         trade_amount,
         drag: DragState::new(),
         suggested_transfers: Vec::new(),

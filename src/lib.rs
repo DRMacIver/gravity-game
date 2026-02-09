@@ -46,16 +46,18 @@ pub async fn run() {
     use macroquad::prelude::*;
 
     use game::Game;
+    use game::{Modal, NewGameSettings};
     use input_state::InputState;
     use render::{
-        draw_main_menu, draw_scenario_browser, run_game_frame, run_tutorial_frame, FrameResult,
-        MenuChoice, ScenarioBrowserResult,
+        draw_main_menu, draw_new_game_config, draw_scenario_browser, run_game_frame,
+        run_tutorial_frame, FrameResult, MenuChoice, NewGameConfigResult, ScenarioBrowserResult,
     };
     use scenario::CampaignState;
     use tutorial::TutorialState;
 
     enum AppScreen {
         MainMenu,
+        NewGameConfig(NewGameSettings),
         Playing(Game),
         Tutorial(Game, TutorialState),
         ScenarioBrowser { campaign: CampaignState, scroll: f32 },
@@ -74,8 +76,7 @@ pub async fn run() {
                 let choice = draw_main_menu(has_save, &input);
                 match choice {
                     MenuChoice::NewGame => {
-                        let seed = macroquad::miniquad::date::now() as u64;
-                        screen = AppScreen::Playing(Game::new(seed));
+                        screen = AppScreen::NewGameConfig(NewGameSettings::default());
                     }
                     MenuChoice::Continue => {
                         if has_save {
@@ -108,6 +109,20 @@ pub async fn run() {
                         std::process::exit(0);
                     }
                     MenuChoice::None => {}
+                }
+                next_frame().await;
+            }
+            AppScreen::NewGameConfig(ref mut settings) => {
+                let input = InputState::capture();
+                clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+                match draw_new_game_config(settings, &input) {
+                    NewGameConfigResult::Start(config) => {
+                        screen = AppScreen::Playing(Game::new_sandbox(&config));
+                    }
+                    NewGameConfigResult::Back => {
+                        screen = AppScreen::MainMenu;
+                    }
+                    NewGameConfigResult::None => {}
                 }
                 next_frame().await;
             }
@@ -145,7 +160,8 @@ pub async fn run() {
                 match draw_scenario_browser(campaign, scroll, &input) {
                     ScenarioBrowserResult::Selected(scen) => {
                         let seed = macroquad::miniquad::date::now() as u64;
-                        let game = Game::new_from_scenario(&scen, seed);
+                        let mut game = Game::new_from_scenario(&scen, seed);
+                        game.active_modal = Some(Modal::ScenarioBriefing);
                         screen = AppScreen::Playing(game);
                     }
                     ScenarioBrowserResult::Back => {
@@ -178,22 +194,22 @@ pub mod test_harness {
     pub use crate::events::{Event, EventType, Mission};
     pub use crate::faction::{Faction, FactionReputation};
     pub use crate::game::{
-        Camera, DragState, Game, GameState, NotificationLevel, PlayerAge, SuggestedTransfer,
-        UiPanel,
+        Camera, DragState, Game, GameState, Modal, NewGameSettings, NotificationLevel,
+        PendingTrade, PlayerAge, SuggestedTransfer, UiPanel,
     };
     pub use crate::input_state::InputState;
     pub use crate::insurance::{InsurancePolicy, InsurancePortfolio, InsuranceType};
     pub use crate::news::{NewsEffect, NewsItem};
     pub use crate::render::{
-        draw_main_menu, draw_scenario_browser, menu_button, run_game_frame, run_tutorial_frame,
-        FrameResult, MenuChoice, ScenarioBrowserResult,
+        draw_main_menu, draw_new_game_config, draw_scenario_browser, menu_button, run_game_frame,
+        run_tutorial_frame, FrameResult, MenuChoice, NewGameConfigResult, ScenarioBrowserResult,
     };
     pub use crate::route::{Route, RouteHop};
     pub use crate::scenario::{
         get_scenarios, CampaignState, SandboxConfig, Scenario, ScenarioProgress,
     };
     pub use crate::ship::{ModuleType, ShipClass, UpgradeType};
-    pub use crate::tech::TechState;
+    pub use crate::tech::{Tech, TechState};
     pub use crate::transfer::{compute_slingshot_transfers, compute_transfers, TransferOption};
     pub use crate::tutorial::{TutorialPhase, TutorialState, TutorialStep};
     pub use crate::world::BodyType;

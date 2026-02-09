@@ -1,6 +1,6 @@
 use glam::DVec2;
 
-use crate::game::{Game, GameState, UiPanel};
+use crate::game::{Game, GameState, Modal};
 use crate::orbit::AU;
 
 #[allow(missing_docs)]
@@ -128,7 +128,7 @@ impl TutorialState {
         match self.step {
             TutorialStep::Welcome => self.step_timer > 2.0,
             TutorialStep::ViewMarket => {
-                matches!(game.ui_panel, Some(UiPanel::Market)) && self.step_timer > 1.0
+                matches!(game.active_modal, Some(Modal::Market)) && self.step_timer > 1.0
             }
             TutorialStep::BuyGoods => game.ship.cargo_mass() > 0.0,
             TutorialStep::MapNavigation => {
@@ -147,12 +147,12 @@ impl TutorialState {
                 matches!(game.state, GameState::Docked) && game.ship.credits > self.step_credits
             }
             TutorialStep::CheckEvents => {
-                matches!(game.ui_panel, Some(UiPanel::Events)) && self.step_timer > 1.0
+                matches!(game.active_modal, Some(Modal::Missions)) && self.step_timer > 1.0
             }
             TutorialStep::AcceptMission => !game.active_missions.is_empty(),
             TutorialStep::Refuel => game.ship.fuel / game.ship.fuel_capacity > 0.9,
             TutorialStep::ViewUpgrades => {
-                matches!(game.ui_panel, Some(UiPanel::Upgrades)) && self.step_timer > 1.0
+                matches!(game.active_modal, Some(Modal::Ship)) && self.step_timer > 1.0
             }
             TutorialStep::UseSuggestions => game.show_suggestions,
             TutorialStep::CompleteMission => {
@@ -492,11 +492,11 @@ mod tests {
         let mut tut = TutorialState::new(game.camera.center);
         tut.step = TutorialStep::ViewMarket;
         tut.step_timer = 2.0;
-        // No panel open
-        game.ui_panel = None;
+        // No modal open
+        game.active_modal = None;
         assert!(!tut.check_advance(&game));
-        // Open market panel
-        game.ui_panel = Some(UiPanel::Market);
+        // Open market modal
+        game.active_modal = Some(Modal::Market);
         assert!(tut.check_advance(&game));
     }
 
@@ -506,7 +506,7 @@ mod tests {
         let mut tut = TutorialState::new(game.camera.center);
         tut.step = TutorialStep::ViewMarket;
         tut.step_timer = 0.5;
-        game.ui_panel = Some(UiPanel::Market);
+        game.active_modal = Some(Modal::Market);
         assert!(!tut.check_advance(&game));
     }
 
@@ -684,9 +684,9 @@ mod tests {
         let mut tut = TutorialState::new(game.camera.center);
         tut.step = TutorialStep::CheckEvents;
         tut.step_timer = 2.0;
-        game.ui_panel = None;
+        game.active_modal = None;
         assert!(!tut.check_advance(&game));
-        game.ui_panel = Some(UiPanel::Events);
+        game.active_modal = Some(Modal::Missions);
         assert!(tut.check_advance(&game));
     }
 
@@ -696,7 +696,7 @@ mod tests {
         let mut tut = TutorialState::new(game.camera.center);
         tut.step = TutorialStep::CheckEvents;
         tut.step_timer = 0.5;
-        game.ui_panel = Some(UiPanel::Events);
+        game.active_modal = Some(Modal::Missions);
         assert!(!tut.check_advance(&game));
     }
 
@@ -735,9 +735,9 @@ mod tests {
         let mut tut = TutorialState::new(game.camera.center);
         tut.step = TutorialStep::ViewUpgrades;
         tut.step_timer = 2.0;
-        game.ui_panel = None;
+        game.active_modal = None;
         assert!(!tut.check_advance(&game));
-        game.ui_panel = Some(UiPanel::Upgrades);
+        game.active_modal = Some(Modal::Ship);
         assert!(tut.check_advance(&game));
     }
 
@@ -747,7 +747,7 @@ mod tests {
         let mut tut = TutorialState::new(game.camera.center);
         tut.step = TutorialStep::ViewUpgrades;
         tut.step_timer = 0.5;
-        game.ui_panel = Some(UiPanel::Upgrades);
+        game.active_modal = Some(Modal::Ship);
         assert!(!tut.check_advance(&game));
     }
 

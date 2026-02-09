@@ -5,12 +5,13 @@
 //! and captures screenshots at key checkpoints for snapshot comparison.
 
 use gravity_game::test_harness::{
-    draw_main_menu, draw_scenario_browser, menu_button, run_game_frame, run_tutorial_frame,
-    Anomaly, AnomalyType, BlackMarket, BlackMarketEntry, BodyType, CampaignState, Contraband,
-    Contract, ContractType, CrewMember, CrewRole, Event, EventType, Faction, FrameResult, Game,
-    GameState, InputState, InsurancePolicy, InsuranceType, MenuChoice, Mission, ModuleType,
-    NewsItem, PlayerAge, Resource, Route, RouteHop, ScenarioBrowserResult, SettlementType,
-    TechState, TransferOption, TutorialState, TutorialStep, UiPanel,
+    draw_main_menu, draw_new_game_config, draw_scenario_browser, get_scenarios, menu_button,
+    run_game_frame, run_tutorial_frame, Anomaly, AnomalyType, BlackMarket, BlackMarketEntry,
+    BodyType, CampaignState, Contraband, Contract, ContractType, CrewMember, CrewRole, Event,
+    EventType, Faction, FrameResult, Game, GameState, InputState, InsurancePolicy, InsuranceType,
+    MenuChoice, Mission, Modal, ModuleType, NewGameConfigResult, NewGameSettings, NewsItem,
+    PendingTrade, PlayerAge, Resource, Route, RouteHop, ScenarioBrowserResult, ScenarioProgress,
+    SettlementType, Tech, TechState, TransferOption, TutorialState, TutorialStep,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -161,6 +162,79 @@ async fn phase_main_menu(screenshots: &mut Vec<Snapshot>) {
     let choice = draw_main_menu(true, &click_input);
     assert!(matches!(choice, MenuChoice::Quit));
     next_frame().await;
+
+    // --- New Game Config screen coverage ---
+    let mut settings = NewGameSettings::default();
+    let empty = InputState::empty(0.016);
+    let result = draw_new_game_config(&mut settings, &empty);
+    assert!(matches!(result, NewGameConfigResult::None));
+    capture_screenshot(screenshots, "new_game_config");
+    next_frame().await;
+
+    // --- New Game Config interactive paths (covers lines 2328-2393) ---
+    let sw = screen_width();
+    let cx = sw / 2.0;
+
+    // Click BACK button
+    let back_click = InputState::empty(0.016)
+        .with_mouse_pos(50.0, 50.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let result = draw_new_game_config(&mut settings, &back_click);
+    assert!(matches!(result, NewGameConfigResult::Back));
+    next_frame().await;
+
+    // Click system size buttons (Small, Medium, Large, Huge)
+    let mut y = 120.0;
+    let size_buttons_x = [cx - 10.0, cx + 114.0, cx + 238.0, cx + 362.0];
+    for btn_x in &size_buttons_x {
+        let size_click = InputState::empty(0.016)
+            .with_mouse_pos(*btn_x + 60.0, y + 14.0)
+            .with_mouse_btn_pressed(MouseButton::Left);
+        clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+        let result = draw_new_game_config(&mut settings, &size_click);
+        assert!(matches!(result, NewGameConfigResult::None));
+        next_frame().await;
+    }
+    y += 50.0;
+
+    // Click starting credits buttons (5k, 10k, 25k, 50k)
+    let credit_buttons_x = [cx - 10.0, cx + 74.0, cx + 158.0, cx + 242.0];
+    for btn_x in &credit_buttons_x {
+        let credit_click = InputState::empty(0.016)
+            .with_mouse_pos(*btn_x + 40.0, y + 14.0)
+            .with_mouse_btn_pressed(MouseButton::Left);
+        clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+        let result = draw_new_game_config(&mut settings, &credit_click);
+        assert!(matches!(result, NewGameConfigResult::None));
+        next_frame().await;
+    }
+    y += 50.0;
+
+    // Toggle all_tech button (click twice to toggle on and off)
+    let tech_click = InputState::empty(0.016)
+        .with_mouse_pos(cx - 10.0 + 40.0, y + 14.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let result = draw_new_game_config(&mut settings, &tech_click);
+    assert!(matches!(result, NewGameConfigResult::None));
+    capture_screenshot(screenshots, "new_game_config_all_tech");
+    next_frame().await;
+    // Click again to toggle off
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let result = draw_new_game_config(&mut settings, &tech_click);
+    assert!(matches!(result, NewGameConfigResult::None));
+    next_frame().await;
+    y += 120.0;
+
+    // Click START button
+    let start_click = InputState::empty(0.016)
+        .with_mouse_pos(cx, y + 22.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let result = draw_new_game_config(&mut settings, &start_click);
+    assert!(matches!(result, NewGameConfigResult::Start(_)));
+    next_frame().await;
 }
 
 // === Phase B: Tutorial flow ===
@@ -203,7 +277,7 @@ async fn phase_tutorial(screenshots: &mut Vec<Snapshot>) {
 
     // === ViewMarket step (default panel is Market, wait for timer > 1s) ===
     // The tutorial game starts with Market panel open by default
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     for _ in 0..14 {
         frame!(InputState::empty(0.1));
         next_frame().await;
@@ -235,6 +309,9 @@ async fn phase_tutorial(screenshots: &mut Vec<Snapshot>) {
         }
     }
     assert_eq!(tut.step, TutorialStep::MapNavigation, "BuyGoods should auto-advance");
+
+    // Close modal so map panning works
+    game.active_modal = None;
 
     // === MapNavigation step (pan with W key) ===
     for _ in 0..19 {
@@ -319,7 +396,7 @@ async fn phase_tutorial(screenshots: &mut Vec<Snapshot>) {
         }
     }
     assert_eq!(tut.step, TutorialStep::CheckEvents);
-    game.ui_panel = Some(UiPanel::Events);
+    game.active_modal = Some(Modal::Missions);
     for _ in 0..14 {
         frame!(InputState::empty(0.1));
         next_frame().await;
@@ -368,7 +445,7 @@ async fn phase_tutorial(screenshots: &mut Vec<Snapshot>) {
         }
     }
     assert_eq!(tut.step, TutorialStep::ViewUpgrades);
-    game.ui_panel = Some(UiPanel::Upgrades);
+    game.active_modal = Some(Modal::Ship);
     for _ in 0..14 {
         frame!(InputState::empty(0.1));
         next_frame().await;
@@ -481,6 +558,8 @@ async fn phase_tutorial(screenshots: &mut Vec<Snapshot>) {
     frame!(InputState::empty(0.016), capture "step_complete");
 
     // === Double-Esc test ===
+    // Close any open modal first so Escape counts for double-esc
+    game.active_modal = None;
     // First Esc — should show pending state
     frame!(InputState::empty(0.016).with_key_pressed(KeyCode::Escape));
     next_frame().await;
@@ -505,7 +584,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     let px = sw - 400.0 - 5.0;
 
     // --- Docked with Market panel (default) ---
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_market");
     next_frame().await;
@@ -543,25 +622,26 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     game.contraband.add(Contraband::Weapons, 10.0);
     game.contraband.add(Contraband::Stimulants, 5.0);
     game.ship.credits = 100_000.0;
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_black_market");
     next_frame().await;
-    // Click Buy button on first BM entry (with 3 market entries)
-    // y = 202(tabs) + 25(header) + 22(compact) + 20(cols) + 3*20(entries)
-    //   + 4(gap) + 20(BM header+cols) = 353
-    let bm_entry_y = 353.0_f32;
+    // Click Buy button on first BM entry (modal coords with 3 market entries)
+    // Modal: mx=40, content_y=68. After top bar (+20)=88, cols(+18)=106, 3 entries(3*20)=166.
+    // BM section: +6=172, header(+18)=190. First BM entry y=190.
+    // B at (mx+450, y-2, 22, 20) = (490, 188, 22, 20), center (501, 198)
+    // S at (mx+474, y-2, 22, 20) = (514, 188, 22, 20), center (525, 198)
     let bm_buy_click = InputState::empty(0.016)
-        .with_mouse_pos(px + 310.0, bm_entry_y + 12.0)
+        .with_mouse_pos(501.0, 198.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &bm_buy_click);
     next_frame().await;
     // Click Sell button on first BM entry
     let bm_sell_click = InputState::empty(0.016)
-        .with_mouse_pos(px + 332.0, bm_entry_y + 12.0)
+        .with_mouse_pos(525.0, 198.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &bm_sell_click);
     next_frame().await;
     // Restore market and clear black market state for remaining tests
@@ -587,19 +667,19 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     game.ship.add_cargo(Resource::IronOre, 200.0);
     game.ship.add_cargo(Resource::Carbon, 100.0);
     game.ship.credits = 50_000.0;
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_processing");
     next_frame().await;
 
     // Click Process button on first recipe (IronOre > Metals at Refinery)
-    // y = 202(tabs) + 25(header) + 22(compact) + 20(cols) + 3*20(entries)
-    //   + 4(gap) + 20(PROCESSING header+cols) = 353
-    let proc_entry_y = 353.0_f32;
+    // Modal: mx=40, content_y=68. After top bar (+20)=88, cols(+18)=106, 3 entries(3*20)=166.
+    // Processing section: +6=172, header(+18)=190. First recipe y=190.
+    // Process at (mx+500, y-2, 70, 20) = (540, 188, 70, 20), center (575, 198)
     let proc_click = InputState::empty(0.016)
-        .with_mouse_pos(px + 355.0, proc_entry_y + 12.0)
+        .with_mouse_pos(575.0, 198.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &proc_click);
     next_frame().await;
 
@@ -612,7 +692,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     // --- Price comparison mode (C key toggle) ---
     // Now shows all inhabited stations, not just visited ones
     game.compare_mode = true;
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_compare_mode");
     next_frame().await;
@@ -628,7 +708,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         }
     }
     game.compare_mode = true;
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &input);
     next_frame().await;
     game.compare_mode = false;
@@ -649,7 +729,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     let refuel_click = InputState::empty(0.016)
         .with_mouse_pos(px + 360.0, refuel_btn_y + 10.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &refuel_click);
     next_frame().await;
 
@@ -659,7 +739,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         .with_mouse_pos(px + 300.0, first_resource_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     game.ship.credits = 100_000.0;
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &buy_click);
     next_frame().await;
 
@@ -667,7 +747,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     let buy_max_click = InputState::empty(0.016)
         .with_mouse_pos(px + 322.0, first_resource_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &buy_max_click);
     next_frame().await;
 
@@ -675,7 +755,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     let sell_click = InputState::empty(0.016)
         .with_mouse_pos(px + 344.0, first_resource_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &sell_click);
     next_frame().await;
 
@@ -683,43 +763,28 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     let sell_all_click = InputState::empty(0.016)
         .with_mouse_pos(px + 366.0, first_resource_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &sell_all_click);
     next_frame().await;
 
-    // --- Tab clicks to switch panels (3 rows of 4 tabs each) ---
-    // Row 1 tabs at y = header_h + 10 = 120, Row 2 at y+26=146, Row 3 at y+52=172
-    let tab_w: f32 = 400.0 / 4.0;
-    // Row 1: Market, Events, Upgrades, Missions
-    for tab_idx in 0..4 {
-        let tab_x = tab_w.mul_add(tab_idx as f32, px);
-        let tab_click = InputState::empty(0.016)
-            .with_mouse_pos(tab_x + tab_w / 2.0, 120.0 + 14.0)
+    // --- Action bar button clicks to open modals ---
+    // Action bar is at bottom of screen, buttons are spaced horizontally
+    let sh = screen_height();
+    let bar_y = sh - 42.0;
+    let btn_labels = ["Market", "Missions", "Ship", "Crew", "Contracts", "Tech", "News", "Stats"];
+    for (i, _label) in btn_labels.iter().enumerate() {
+        let btn_x = (i as f32).mul_add(90.0, 10.0);
+        let btn_click = InputState::empty(0.016)
+            .with_mouse_pos(btn_x + 40.0, bar_y + 15.0)
             .with_mouse_btn_pressed(MouseButton::Left);
-        run_game_frame(&mut game, &tab_click);
+        run_game_frame(&mut game, &btn_click);
         next_frame().await;
-    }
-    // Row 2: Contracts, Crew, Rep, Stats
-    for tab_idx in 0..4 {
-        let tab_x = tab_w.mul_add(tab_idx as f32, px);
-        let tab_click = InputState::empty(0.016)
-            .with_mouse_pos(tab_x + tab_w / 2.0, 146.0 + 14.0)
-            .with_mouse_btn_pressed(MouseButton::Left);
-        run_game_frame(&mut game, &tab_click);
-        next_frame().await;
-    }
-    // Row 3: Tech, Ships, Modules, News
-    for tab_idx in 0..4 {
-        let tab_x = tab_w.mul_add(tab_idx as f32, px);
-        let tab_click = InputState::empty(0.016)
-            .with_mouse_pos(tab_x + tab_w / 2.0, 172.0 + 14.0)
-            .with_mouse_btn_pressed(MouseButton::Left);
-        run_game_frame(&mut game, &tab_click);
-        next_frame().await;
+        // Close the modal to prepare for next button
+        game.active_modal = None;
     }
 
     // --- Tab to Events panel ---
-    game.ui_panel = Some(UiPanel::Events);
+    game.active_modal = Some(Modal::Missions);
     // Ensure we have events to display
     if game.available_events.is_empty() {
         game.available_events.push(Event {
@@ -743,7 +808,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         description: "Take a passenger to Alpha Colony".to_string(),
         event_type: EventType::Passenger { destination: 2, reward: 500.0 },
     }];
-    game.ui_panel = Some(UiPanel::Events);
+    game.active_modal = Some(Modal::Missions);
     // First render to see the layout
     run_game_frame(&mut game, &input);
     next_frame().await;
@@ -757,7 +822,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         description: "Take a passenger to Alpha Colony".to_string(),
         event_type: EventType::Passenger { destination: 2, reward: 500.0 },
     }];
-    game.ui_panel = Some(UiPanel::Events);
+    game.active_modal = Some(Modal::Missions);
     run_game_frame(&mut game, &accept_click);
     next_frame().await;
 
@@ -771,7 +836,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
             reward: 1000.0,
         },
     }];
-    game.ui_panel = Some(UiPanel::Events);
+    game.active_modal = Some(Modal::Missions);
     // Click on the event text area (not the accept button)
     let event_text_click = InputState::empty(0.016)
         .with_mouse_pos(px + 100.0, 155.0)
@@ -781,13 +846,13 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
 
     // --- Events panel empty case ---
     let saved_events = std::mem::take(&mut game.available_events);
-    game.ui_panel = Some(UiPanel::Events);
+    game.active_modal = Some(Modal::Missions);
     run_game_frame(&mut game, &input);
     next_frame().await;
     game.available_events = saved_events;
 
     // --- Tab to Upgrades panel ---
-    game.ui_panel = Some(UiPanel::Upgrades);
+    game.active_modal = Some(Modal::Ship);
     game.ship.credits = 50_000.0;
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_upgrades");
@@ -802,19 +867,19 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         .with_mouse_pos(px + 355.0, upgrade_buy_y + 12.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     game.ship.credits = 50_000.0;
-    game.ui_panel = Some(UiPanel::Upgrades);
+    game.active_modal = Some(Modal::Ship);
     run_game_frame(&mut game, &upgrade_click);
     next_frame().await;
 
     // --- Max level upgrade coverage ---
     game.ship.engine_level = 10;
-    game.ui_panel = Some(UiPanel::Upgrades);
+    game.active_modal = Some(Modal::Ship);
     run_game_frame(&mut game, &input);
     next_frame().await;
     game.ship.engine_level = 1;
 
     // --- Tab to Missions panel ---
-    game.ui_panel = Some(UiPanel::Missions);
+    game.active_modal = Some(Modal::Missions);
     if game.active_missions.is_empty() {
         game.active_missions.push(Mission {
             description:
@@ -837,13 +902,13 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     let mission_text_click = InputState::empty(0.016)
         .with_mouse_pos(px + 100.0, 160.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    game.ui_panel = Some(UiPanel::Missions);
+    game.active_modal = Some(Modal::Missions);
     run_game_frame(&mut game, &mission_text_click);
     next_frame().await;
 
     // --- Missions panel empty ---
     let saved_missions = std::mem::take(&mut game.active_missions);
-    game.ui_panel = Some(UiPanel::Missions);
+    game.active_modal = Some(Modal::Missions);
     run_game_frame(&mut game, &input);
     next_frame().await;
     game.active_missions = saved_missions;
@@ -874,7 +939,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         skill: 2,
         wage: 900.0,
     });
-    game.ui_panel = Some(UiPanel::Crew);
+    game.active_modal = Some(Modal::Crew);
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_crew");
     next_frame().await;
@@ -885,7 +950,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     let fire_click = InputState::empty(0.016)
         .with_mouse_pos(px + 360.0, 272.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    game.ui_panel = Some(UiPanel::Crew);
+    game.active_modal = Some(Modal::Crew);
     run_game_frame(&mut game, &fire_click);
     next_frame().await;
 
@@ -899,7 +964,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         skill: 2,
         wage: 500.0,
     }];
-    game.ui_panel = Some(UiPanel::Crew);
+    game.active_modal = Some(Modal::Crew);
     // draw_crew_panel(y=202): +25 header = 227
     // Crew count(26+4) = 257
     // 0 members → skip member list
@@ -920,14 +985,14 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         skill: 2,
         wage: 500.0,
     }];
-    game.ui_panel = Some(UiPanel::Crew);
+    game.active_modal = Some(Modal::Crew);
     run_game_frame(&mut game, &hire_click);
     next_frame().await;
 
     // --- Crew hire: empty recruits (covers "No recruits available" text) ---
     game.available_crew.clear();
     game.crew.members.clear(); // still not at capacity with Freighter
-    game.ui_panel = Some(UiPanel::Crew);
+    game.active_modal = Some(Modal::Crew);
     run_game_frame(&mut game, &input);
     next_frame().await;
     // Restore ship class
@@ -970,7 +1035,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
             posted_at: 0.0,
         },
     ];
-    game.ui_panel = Some(UiPanel::Contracts);
+    game.active_modal = Some(Modal::Contracts);
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_contracts");
     next_frame().await;
@@ -990,7 +1055,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         min_reputation: 0.0,
         posted_at: 0.0,
     }];
-    game.ui_panel = Some(UiPanel::Contracts);
+    game.active_modal = Some(Modal::Contracts);
     let accept_contract_click = InputState::empty(0.016)
         .with_mouse_pos(px + 355.0, 264.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -1020,7 +1085,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
             expires_at: 30.0f64.mul_add(86_400.0, game.time),
         },
     ];
-    game.ui_panel = Some(UiPanel::Reputation);
+    game.active_modal = Some(Modal::Stats);
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_reputation");
     next_frame().await;
@@ -1035,7 +1100,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         vec![Anomaly { anomaly_type: AnomalyType::DerelictShip, body_idx: 2, explored: false }];
     game.anomalies.total_explored = 0;
     game.insurance.policies.clear();
-    game.ui_panel = Some(UiPanel::Reputation);
+    game.active_modal = Some(Modal::Stats);
     run_game_frame(&mut game, &input);
     next_frame().await;
     let explore_btn_y = 425.0_f32;
@@ -1046,7 +1111,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     game.anomalies.anomalies =
         vec![Anomaly { anomaly_type: AnomalyType::DerelictShip, body_idx: 2, explored: false }];
     game.anomalies.total_explored = 0;
-    game.ui_panel = Some(UiPanel::Reputation);
+    game.active_modal = Some(Modal::Stats);
     run_game_frame(&mut game, &explore_click);
     next_frame().await;
     game.docked_at = saved_docked_for_anomaly;
@@ -1059,7 +1124,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     game.anomalies.anomalies.clear();
     game.insurance.policies.clear();
     game.ship.credits = 100_000.0;
-    game.ui_panel = Some(UiPanel::Reputation);
+    game.active_modal = Some(Modal::Stats);
     run_game_frame(&mut game, &input);
     next_frame().await;
     let buy_cargo_btn_y = 481.0_f32;
@@ -1067,7 +1132,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         .with_mouse_pos(px + 360.0, buy_cargo_btn_y + 5.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     game.insurance.policies.clear();
-    game.ui_panel = Some(UiPanel::Reputation);
+    game.active_modal = Some(Modal::Stats);
     run_game_frame(&mut game, &buy_cargo_click);
     next_frame().await;
     // Hull button — now fits on screen with compact reputation layout
@@ -1076,7 +1141,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         .with_mouse_pos(px + 360.0, buy_hull_btn_y + 5.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     game.insurance.policies.clear();
-    game.ui_panel = Some(UiPanel::Reputation);
+    game.active_modal = Some(Modal::Stats);
     run_game_frame(&mut game, &buy_hull_click);
     next_frame().await;
 
@@ -1087,7 +1152,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
 
     // --- Paused state → draw_hud paused branch ---
     game.paused = true;
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_paused");
     next_frame().await;
@@ -1285,7 +1350,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     let saved_docked = game.docked_at;
     game.docked_at = None;
     game.state = GameState::Docked;
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &input);
     next_frame().await;
     game.docked_at = saved_docked;
@@ -1359,6 +1424,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     game.planned_route = None;
 
     // --- Escape while docked → SaveAndMenu ---
+    game.active_modal = None;
     game.show_suggestions = false;
     game.state = GameState::Docked;
     let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
@@ -1367,7 +1433,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // --- Highlight event destination ---
-    game.ui_panel = Some(UiPanel::Events);
+    game.active_modal = Some(Modal::Missions);
     if game.available_events.is_empty() {
         game.available_events.push(Event {
             description: "Go somewhere".to_string(),
@@ -1381,7 +1447,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     game.clear_highlight();
 
     // --- Highlight mission destination ---
-    game.ui_panel = Some(UiPanel::Missions);
+    game.active_modal = Some(Modal::Missions);
     if game.active_missions.is_empty() {
         game.active_missions.push(Mission {
             description: "Deliver stuff".to_string(),
@@ -1474,7 +1540,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // --- C key toggle compare mode ---
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     let c_on = InputState::empty(0.016).with_key_pressed(KeyCode::C);
     run_game_frame(&mut game, &c_on);
     assert!(game.compare_mode);
@@ -1484,14 +1550,28 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     assert!(!game.compare_mode);
     next_frame().await;
 
-    // --- Tab cycle through all 12 panels (resets compare_mode) ---
-    game.compare_mode = true;
-    for _ in 0..12 {
-        let tab_input = InputState::empty(0.016).with_key_pressed(KeyCode::Tab);
-        run_game_frame(&mut game, &tab_input);
+    // --- Cycle through all modals (covers each modal render path) ---
+    let modals = [
+        Modal::Market,
+        Modal::Missions,
+        Modal::Ship,
+        Modal::Crew,
+        Modal::Contracts,
+        Modal::Tech,
+        Modal::News,
+        Modal::Stats,
+        Modal::ScenarioBriefing,
+    ];
+    for modal in &modals {
+        game.active_modal = Some(modal.clone());
+        run_game_frame(&mut game, &InputState::empty(0.016));
         next_frame().await;
     }
-    assert!(!game.compare_mode);
+    // Close modal with Escape
+    game.active_modal = Some(Modal::Market);
+    let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
+    run_game_frame(&mut game, &esc_input);
+    assert!(game.active_modal.is_none());
 
     // --- R to refuel ---
     let r_input = InputState::empty(0.016).with_key_pressed(KeyCode::R);
@@ -1520,7 +1600,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
 
     // --- Unaffordable upgrade display ---
     game.ship.credits = 0.0;
-    game.ui_panel = Some(UiPanel::Upgrades);
+    game.active_modal = Some(Modal::Ship);
     run_game_frame(&mut game, &input);
     next_frame().await;
     game.ship.credits = 15_000.0;
@@ -1567,13 +1647,13 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     let capacity = game.ship.cargo_capacity;
     game.ship.cargo.clear();
     game.ship.add_cargo(Resource::Water, capacity * 0.97); // only 3% free → DANGER
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &input);
     next_frame().await;
     // WARNING color (< 20% remaining)
     game.ship.cargo.clear();
     game.ship.add_cargo(Resource::Water, capacity * 0.85); // 15% free → WARNING
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &input);
     next_frame().await;
     game.ship.cargo = orig_cargo;
@@ -1588,7 +1668,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
             }
         }
     }
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &input);
     next_frame().await;
     // Also test "v" trend: set last_prices higher than current
@@ -1599,7 +1679,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
             }
         }
     }
-    game.ui_panel = Some(UiPanel::Market);
+    game.active_modal = Some(Modal::Market);
     run_game_frame(&mut game, &input);
     next_frame().await;
     // Clear trends
@@ -1625,7 +1705,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         description: "Quick passenger job".to_string(),
         event_type: EventType::Passenger { destination: 2, reward: 500.0 },
     }];
-    game.ui_panel = Some(UiPanel::Events);
+    game.active_modal = Some(Modal::Missions);
     // Accept button: x = px + PANEL_W - 65 = px + 335, w=55, h=24
     let event_accept_click = InputState::empty(0.016)
         .with_mouse_pos(px + 360.0, event_accept_y + 12.0)
@@ -1643,7 +1723,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
             reward: 1000.0,
         },
     }];
-    game.ui_panel = Some(UiPanel::Events);
+    game.active_modal = Some(Modal::Missions);
     let event_text_y = tabs_end_y + 25.0; // 178
     let event_highlight_click = InputState::empty(0.016)
         .with_mouse_pos(px + 100.0, event_text_y + 10.0)
@@ -1658,7 +1738,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     // Button: x = px + PANEL_W - 80 = px + 320, w=70, h=24
     game.ship.credits = 50_000.0;
     game.ship.engine_level = 1;
-    game.ui_panel = Some(UiPanel::Upgrades);
+    game.active_modal = Some(Modal::Ship);
     let upgrade_buy_y = tabs_end_y + 25.0 + 26.0 + 26.0; // 230
     let upgrade_buy_click = InputState::empty(0.016)
         .with_mouse_pos(px + 355.0, upgrade_buy_y + 12.0)
@@ -1672,7 +1752,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         event_type: EventType::Passenger { destination: 2, reward: 500.0 },
         accepted_time: 0.0,
     }];
-    game.ui_panel = Some(UiPanel::Missions);
+    game.active_modal = Some(Modal::Missions);
     let mission_text_y = tabs_end_y + 25.0; // 178
     let mission_highlight_click = InputState::empty(0.016)
         .with_mouse_pos(px + 100.0, mission_text_y + 10.0)
@@ -1710,7 +1790,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         game.system.bodies[idx].settlement = Some(SettlementType::TechHub);
     }
     game.ship.credits = 100_000.0;
-    game.ui_panel = Some(UiPanel::Tech);
+    game.active_modal = Some(Modal::Tech);
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_tech");
     next_frame().await;
@@ -1723,7 +1803,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     let tech_click = InputState::empty(0.016)
         .with_mouse_pos(px + 355.0, tech_research_y + 11.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    game.ui_panel = Some(UiPanel::Tech);
+    game.active_modal = Some(Modal::Tech);
     run_game_frame(&mut game, &tech_click);
     next_frame().await;
 
@@ -1735,7 +1815,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     // --- Tech panel at wrong station (covers "wrong station" text) ---
     // Reset tech since AdvancedPropulsion was just researched
     game.tech = TechState::new();
-    game.ui_panel = Some(UiPanel::Tech);
+    game.active_modal = Some(Modal::Tech);
     run_game_frame(&mut game, &input);
     next_frame().await;
 
@@ -1744,7 +1824,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     if let Some(idx) = game.docked_at {
         game.system.bodies[idx].settlement = Some(SettlementType::TechHub);
     }
-    game.ui_panel = Some(UiPanel::Tech);
+    game.active_modal = Some(Modal::Tech);
     run_game_frame(&mut game, &input);
     next_frame().await;
 
@@ -1770,7 +1850,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         game.system.bodies[idx].settlement = Some(SettlementType::TradeStation);
     }
     game.ship.credits = 500_000.0;
-    game.ui_panel = Some(UiPanel::Ships);
+    game.active_modal = Some(Modal::Ship);
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_ships");
     next_frame().await;
@@ -1784,7 +1864,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     let ship_buy_click = InputState::empty(0.016)
         .with_mouse_pos(px + 355.0, ship_buy_y + 11.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    game.ui_panel = Some(UiPanel::Ships);
+    game.active_modal = Some(Modal::Ship);
     run_game_frame(&mut game, &ship_buy_click);
     next_frame().await;
 
@@ -1794,13 +1874,13 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     }
 
     // --- Ships panel at wrong station (covers "no ships" message) ---
-    game.ui_panel = Some(UiPanel::Ships);
+    game.active_modal = Some(Modal::Ship);
     run_game_frame(&mut game, &input);
     next_frame().await;
 
     // --- Modules panel (covers draw_modules_panel) ---
     // Need tech unlocked for modules. AdvancedPropulsion was researched above.
-    game.ui_panel = Some(UiPanel::Modules);
+    game.active_modal = Some(Modal::Ship);
     game.ship.credits = 100_000.0;
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_modules");
@@ -1814,7 +1894,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     let module_click = InputState::empty(0.016)
         .with_mouse_pos(px + 355.0, module_install_y + 11.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    game.ui_panel = Some(UiPanel::Modules);
+    game.active_modal = Some(Modal::Ship);
     run_game_frame(&mut game, &module_click);
     next_frame().await;
 
@@ -1835,14 +1915,14 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         game.ship.install_module(fill_types[i % fill_types.len()], 1);
     }
     game.ship.credits = 100_000.0;
-    game.ui_panel = Some(UiPanel::Modules);
+    game.active_modal = Some(Modal::Ship);
     run_game_frame(&mut game, &input);
     next_frame().await;
 
     // --- Modules panel: can't afford (covers cost in DANGER) ---
     game.ship.modules.clear();
     game.ship.credits = 0.0;
-    game.ui_panel = Some(UiPanel::Modules);
+    game.active_modal = Some(Modal::Ship);
     run_game_frame(&mut game, &input);
     next_frame().await;
     game.ship.credits = 100_000.0;
@@ -1851,7 +1931,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     // Install PassengerBerth at max level (3)
     game.ship.modules.clear();
     game.ship.install_module(ModuleType::PassengerBerth, 3);
-    game.ui_panel = Some(UiPanel::Modules);
+    game.active_modal = Some(Modal::Ship);
     run_game_frame(&mut game, &input);
     next_frame().await;
     game.ship.modules = saved_modules;
@@ -1860,7 +1940,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     // Reset all tech except BasicTrading
     let saved_tech = game.tech.clone();
     game.tech = TechState::new();
-    game.ui_panel = Some(UiPanel::Modules);
+    game.active_modal = Some(Modal::Ship);
     run_game_frame(&mut game, &input);
     next_frame().await;
     game.tech = saved_tech;
@@ -1880,14 +1960,14 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
             effect: None,
         },
     ];
-    game.ui_panel = Some(UiPanel::News);
+    game.active_modal = Some(Modal::News);
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_news");
     next_frame().await;
 
     // --- News panel empty (covers "No news" message) ---
     game.news_feed.clear();
-    game.ui_panel = Some(UiPanel::News);
+    game.active_modal = Some(Modal::News);
     run_game_frame(&mut game, &input);
     next_frame().await;
 
@@ -1897,7 +1977,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         bio_seconds: 40.0 * 365.25 * 86400.0,
         chrono_seconds: 45.0 * 365.25 * 86400.0,
     };
-    game.ui_panel = Some(UiPanel::Stats);
+    game.active_modal = Some(Modal::Stats);
     run_game_frame(&mut game, &input);
     next_frame().await;
     game.player_age = PlayerAge::default();
@@ -1910,10 +1990,721 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     game.ship.fuel_tank_level = 10;
     game.ship.cargo_level = 10;
     game.ship.nav_level = 10;
-    game.ui_panel = Some(UiPanel::Stats);
+    game.active_modal = Some(Modal::Stats);
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_stats_complete");
     next_frame().await;
+
+    // === Additional coverage for render.rs uncovered paths ===
+
+    // --- Modal keyboard shortcuts: R key refueling while modal open (covers line 605) ---
+    game.state = GameState::Docked;
+    game.active_modal = Some(Modal::Market);
+    game.ship.fuel = 0.0;
+    let r_key_input = InputState::empty(0.016).with_key_pressed(KeyCode::R);
+    run_game_frame(&mut game, &r_key_input);
+    next_frame().await;
+
+    // --- Modal keyboard shortcuts: Key2/3/4 trade amounts while modal open (covers lines 610-617) ---
+    game.active_modal = Some(Modal::Market);
+    let key2_input = InputState::empty(0.016).with_key_pressed(KeyCode::Key2);
+    run_game_frame(&mut game, &key2_input);
+    next_frame().await;
+    let key3_input = InputState::empty(0.016).with_key_pressed(KeyCode::Key3);
+    run_game_frame(&mut game, &key3_input);
+    next_frame().await;
+    let key4_input = InputState::empty(0.016).with_key_pressed(KeyCode::Key4);
+    run_game_frame(&mut game, &key4_input);
+    next_frame().await;
+
+    // --- Scroll zoom (covers lines 627-630) ---
+    game.active_modal = None;
+    let scroll_up_input = InputState::empty(0.016).with_scroll_y(1.0);
+    run_game_frame(&mut game, &scroll_up_input);
+    next_frame().await;
+    let scroll_down_input = InputState::empty(0.016).with_scroll_y(-1.0);
+    run_game_frame(&mut game, &scroll_down_input);
+    next_frame().await;
+
+    // --- Mouse drag pan with right button (covers lines 635-636) ---
+    let drag_start_input = InputState::empty(0.016)
+        .with_mouse_pos(300.0, 300.0)
+        .with_mouse_btn_down(MouseButton::Right);
+    run_game_frame(&mut game, &drag_start_input);
+    next_frame().await;
+    let drag_move_input = InputState::empty(0.016)
+        .with_mouse_pos(350.0, 350.0)
+        .with_mouse_btn_down(MouseButton::Right);
+    run_game_frame(&mut game, &drag_move_input);
+    next_frame().await;
+
+    // --- Mouse drag with left button (covers lines 704, 707-708) ---
+    // Need to press, move >5px, then continue dragging
+    let left_press = InputState::empty(0.016)
+        .with_mouse_pos(400.0, 400.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &left_press);
+    next_frame().await;
+    // Move more than 5 pixels while holding down
+    let left_drag = InputState::empty(0.016)
+        .with_mouse_pos(450.0, 450.0)
+        .with_mouse_btn_down(MouseButton::Left);
+    run_game_frame(&mut game, &left_drag);
+    next_frame().await;
+    // Release
+    let left_release = InputState::empty(0.016)
+        .with_mouse_pos(450.0, 450.0)
+        .with_mouse_btn_released(MouseButton::Left);
+    run_game_frame(&mut game, &left_release);
+    next_frame().await;
+
+    // --- WASD pan (covers lines 646-657) ---
+    let w_input = InputState::empty(0.016).with_key_down(KeyCode::W);
+    run_game_frame(&mut game, &w_input);
+    next_frame().await;
+    let a_input = InputState::empty(0.016).with_key_down(KeyCode::A);
+    run_game_frame(&mut game, &a_input);
+    next_frame().await;
+    let s_input = InputState::empty(0.016).with_key_down(KeyCode::S);
+    run_game_frame(&mut game, &s_input);
+    next_frame().await;
+    let d_input = InputState::empty(0.016).with_key_down(KeyCode::D);
+    run_game_frame(&mut game, &d_input);
+    next_frame().await;
+
+    // --- Space pause toggle (covers lines 646-657) ---
+    let space_input = InputState::empty(0.016).with_key_pressed(KeyCode::Space);
+    run_game_frame(&mut game, &space_input);
+    next_frame().await;
+    let space_input2 = InputState::empty(0.016).with_key_pressed(KeyCode::Space);
+    run_game_frame(&mut game, &space_input2);
+    next_frame().await;
+
+    // --- Time warp down with Minus key (covers line 663) ---
+    game.active_modal = None;
+    game.time_warp = 10.0;
+    let minus_input = InputState::empty(0.016).with_key_pressed(KeyCode::Minus);
+    run_game_frame(&mut game, &minus_input);
+    next_frame().await;
+
+    // --- C key compare toggle without modal (covers line 673) ---
+    game.active_modal = None;
+    let c_key_input = InputState::empty(0.016).with_key_pressed(KeyCode::C);
+    run_game_frame(&mut game, &c_key_input);
+    next_frame().await;
+    let c_key_input2 = InputState::empty(0.016).with_key_pressed(KeyCode::C);
+    run_game_frame(&mut game, &c_key_input2);
+    next_frame().await;
+
+    // --- Click on empty space (covers lines 774-776) ---
+    // Click far from any bodies to trigger empty space handler
+    game.state = GameState::Docked;
+    game.selected_body = Some(2);
+    game.camera.center = glam::DVec2::new(1e15, 1e15); // Far from bodies
+    let empty_click = InputState::empty(0.016)
+        .with_mouse_pos(100.0, 100.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &empty_click);
+    next_frame().await;
+
+    // --- Highlight trajectory (covers line 913) ---
+    game.state = GameState::Docked;
+    game.camera.center = glam::DVec2::ZERO;
+    game.selected_body = Some(2);
+    // Populate highlight_trajectory with a simple trajectory
+    game.highlight_trajectory =
+        vec![glam::DVec2::ZERO, glam::DVec2::new(1e11, 0.0), glam::DVec2::new(2e11, 1e11)];
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_highlighted_trajectory");
+    next_frame().await;
+    game.highlight_trajectory.clear();
+
+    // --- Action bar button toggle (covers lines 1146-1150, 1170) ---
+    // Click Market button when Market is already open (toggle off)
+    game.active_modal = Some(Modal::Market);
+    let sh = screen_height();
+    let bar_y = sh - 42.0;
+    let market_btn_click = InputState::empty(0.016)
+        .with_mouse_pos(50.0, bar_y + 15.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &market_btn_click);
+    next_frame().await;
+    // Click Market button when it's inactive (open new modal)
+    game.active_modal = None;
+    run_game_frame(&mut game, &market_btn_click);
+    next_frame().await;
+
+    // --- Market modal: REFUEL button (covers lines 1242-1245) ---
+    game.active_modal = Some(Modal::Market);
+    game.ship.fuel = 0.0;
+    let refuel_click2 = InputState::empty(0.016)
+        .with_mouse_pos(px + 360.0, refuel_btn_y + 10.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &refuel_click2);
+    next_frame().await;
+
+    // --- Market modal: compare toggle button (covers lines 1242-1245) ---
+    game.active_modal = Some(Modal::Market);
+    game.compare_mode = false;
+    // Compare button is next to REFUEL in market panel
+    let compare_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 260.0, refuel_btn_y + 10.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &compare_click);
+    next_frame().await;
+
+    // --- Market modal: BUY/SELL/BUY MAX/SELL ALL buttons (covers lines 1335-1344) ---
+    game.active_modal = Some(Modal::Market);
+    game.ship.credits = 100_000.0;
+    // These are already covered above at lines 670-702, no additional needed
+
+    // --- Panel overflow breaks (covers lines 1272, 1359, 1389) ---
+    // These are layout breaks that happen when panel overflows, tested by truncate above
+
+    // --- Processing recipe button (covers line 1373) ---
+    // Already covered at lines 609-618
+
+    // --- Black market buy/sell contraband (covers lines 1406-1409) ---
+    // Already covered at lines 564-580
+
+    // --- Transaction staging area (covers lines 1426-1460+) ---
+    // Add pending transactions and test confirm/clear
+    game.active_modal = Some(Modal::Market);
+    game.pending_trades.clear();
+    game.pending_trades.push(PendingTrade {
+        resource: Resource::Water,
+        amount_kg: 50.0,
+        is_buy: true,
+        unit_price: 10.0,
+    });
+    game.pending_trades.push(PendingTrade {
+        resource: Resource::Metals,
+        amount_kg: 30.0,
+        is_buy: false,
+        unit_price: 25.0,
+    });
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_pending_transactions");
+    next_frame().await;
+
+    // Click CLEAR button in staging area
+    // Staging area is at bottom of market panel. Clear button is on right side.
+    let staging_y = tabs_end_y + 25.0 + 22.0 + 20.0 + 300.0; // Below market entries
+    let clear_btn_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 350.0, staging_y + 10.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.active_modal = Some(Modal::Market);
+    run_game_frame(&mut game, &clear_btn_click);
+    next_frame().await;
+
+    // Add transactions again and click CONFIRM
+    game.pending_trades.push(PendingTrade {
+        resource: Resource::Water,
+        amount_kg: 50.0,
+        is_buy: true,
+        unit_price: 10.0,
+    });
+    game.active_modal = Some(Modal::Market);
+    run_game_frame(&mut game, &input);
+    next_frame().await;
+    let confirm_btn_click = InputState::empty(0.016)
+        .with_mouse_pos(px + 250.0, staging_y + 10.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &confirm_btn_click);
+    next_frame().await;
+
+    // --- Mid-transit course change (covers lines 2584-2594) ---
+    // Launch a transfer and test course change button
+    game.state = GameState::Docked;
+    game.ship.nav_level = 1;
+    let inhabited = game.system.inhabited_indices();
+    let dest_for_transit = *inhabited.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
+    game.ship.fuel = game.ship.fuel_capacity;
+    game.select_destination(dest_for_transit);
+    let launch_input = InputState::empty(0.016).with_key_pressed(KeyCode::Enter);
+    run_game_frame(&mut game, &launch_input);
+    next_frame().await;
+
+    if matches!(game.state, GameState::InTransit { .. }) {
+        // In transit: click "Change Destination" button
+        // Button is in the transit panel on right side of screen
+        // Panel position: px = sw - 400 - 5, button at px + 8, y increments down panel
+        // The button appears after several info lines, approximately at y = 150
+        let btn_y = 150.0;
+        let change_dest_click = InputState::empty(0.016)
+            .with_mouse_pos(px + 200.0, btn_y)
+            .with_mouse_btn_pressed(MouseButton::Left);
+        run_game_frame(&mut game, &change_dest_click);
+        capture_screenshot(screenshots, "game_mid_transit_change");
+        next_frame().await;
+
+        // Wait for arrival to restore to Docked state
+        for _ in 0..600 {
+            let fast_input = InputState::empty(10.0);
+            run_game_frame(&mut game, &fast_input);
+            next_frame().await;
+            if matches!(game.state, GameState::Docked) {
+                break;
+            }
+        }
+    }
+
+    // --- Station info modal with distance and GO button (covers lines 2283-2311) ---
+    game.state = GameState::Docked;
+    game.active_modal = Some(Modal::StationInfo(2));
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "game_station_info");
+    next_frame().await;
+
+    // Click GO button in station info modal
+    let go_btn_y = sh / 2.0 + 100.0;
+    let go_btn_click = InputState::empty(0.016)
+        .with_mouse_pos(sw / 2.0, go_btn_y)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.active_modal = Some(Modal::StationInfo(2));
+    run_game_frame(&mut game, &go_btn_click);
+    next_frame().await;
+
+    // --- Scenario briefing with victory conditions (covers lines 2211-2247) ---
+    // Get the first scenario from the list and set it as active
+    let scenarios = get_scenarios();
+    if let Some(first_scenario) = scenarios.first() {
+        game.scenario_progress = Some(ScenarioProgress::new(first_scenario, &game));
+        game.scenario_won = false;
+        game.active_modal = Some(Modal::ScenarioBriefing);
+        run_game_frame(&mut game, &input);
+        capture_screenshot(screenshots, "game_scenario_briefing");
+        next_frame().await;
+
+        // Scenario briefing with won state
+        game.scenario_won = true;
+        game.active_modal = Some(Modal::ScenarioBriefing);
+        run_game_frame(&mut game, &input);
+        capture_screenshot(screenshots, "game_scenario_won");
+        next_frame().await;
+        game.scenario_progress = None;
+        game.scenario_won = false;
+    }
+
+    // --- NewGameConfig modal handler (covers line 1199) ---
+    // The NewGameConfig modal is handled in draw_main_menu, not in game rendering
+    // We already covered it in phase_main_menu at lines 166-172
+
+    // =====================================================================
+    // Additional modal-coordinate coverage for button click handlers
+    // =====================================================================
+    // Modal coordinates at 800x600: mx=40, my=30, content_y=68, mw=720, mh=502, bottom=570
+    // Action bar: bar_y = 600 - 28 - 42 = 530, btn_y = 530 + 6 = 536
+    // Buttons at start_x=200, btn_w=80, gap=4 → Market=200, Missions=284, Ship=368, etc.
+
+    // --- 1. Action bar button open (covers lines 1156-1157) ---
+    // Click Market button with no modal open
+    game.state = GameState::Docked;
+    game.active_modal = None;
+    // Market button center: (200 + 40, 536 + 15) = (240, 551)
+    let action_click = InputState::empty(0.016)
+        .with_mouse_pos(240.0, 551.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &action_click);
+    next_frame().await;
+    assert!(game.active_modal == Some(Modal::Market), "action bar should have opened Market modal");
+    game.active_modal = None;
+
+    // --- 2. Market modal REFUEL button (covers line 1242) ---
+    // REFUEL at (mx + mw - 150, content_y - 4, 60, 20) = (610, 64, 60, 20)
+    game.active_modal = Some(Modal::Market);
+    game.ship.fuel = 0.0;
+    game.ship.credits = 100_000.0;
+    let modal_refuel = InputState::empty(0.016)
+        .with_mouse_pos(640.0, 74.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &modal_refuel);
+    next_frame().await;
+
+    // --- 2b. Market modal Compare toggle (covers line 1245) ---
+    // Compare at (mx + mw - 80, content_y - 4, 70, 20) = (680, 64, 70, 20)
+    game.active_modal = Some(Modal::Market);
+    game.compare_mode = false;
+    let modal_compare = InputState::empty(0.016)
+        .with_mouse_pos(715.0, 74.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &modal_compare);
+    next_frame().await;
+    game.compare_mode = false;
+
+    // --- 2c. Market modal B/+/S/- buttons (covers lines 1334-1344) ---
+    // Content y = 68, +14 info text, REFUEL/compare line. After compact line (+20) → y=88.
+    // Column headers (+18) → y=106. First resource row starts at y=106.
+    // B at (mx + 360, y - 2, 22, 20) = (400, 104, 22, 20), center (411, 114)
+    // + at (mx + 384, y - 2, 22, 20) = (424, 104, 22, 20), center (435, 114)
+    // S at (mx + 408, y - 2, 22, 20) = (448, 104, 22, 20), center (459, 114)
+    // - at (mx + 432, y - 2, 22, 20) = (472, 104, 22, 20), center (483, 114)
+    game.active_modal = Some(Modal::Market);
+    game.ship.credits = 100_000.0;
+    let buy_b_click = InputState::empty(0.016)
+        .with_mouse_pos(411.0, 114.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &buy_b_click);
+    next_frame().await;
+    game.active_modal = Some(Modal::Market);
+    let buy_plus_click = InputState::empty(0.016)
+        .with_mouse_pos(435.0, 114.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &buy_plus_click);
+    next_frame().await;
+    game.active_modal = Some(Modal::Market);
+    let sell_s_click = InputState::empty(0.016)
+        .with_mouse_pos(459.0, 114.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &sell_s_click);
+    next_frame().await;
+    game.active_modal = Some(Modal::Market);
+    let sell_minus_click = InputState::empty(0.016)
+        .with_mouse_pos(483.0, 114.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &sell_minus_click);
+    next_frame().await;
+
+    // --- 3. Staging area CONFIRM and CLEAR (covers lines 1467, 1470) ---
+    // Stage a buy trade, then click CLEAR
+    game.pending_trades.clear();
+    game.pending_trades.push(PendingTrade {
+        resource: Resource::Water,
+        amount_kg: 10.0,
+        is_buy: true,
+        unit_price: 5.0,
+    });
+    game.active_modal = Some(Modal::Market);
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    next_frame().await;
+    // CLEAR at (mx + mw - 80, bottom - 28, 70, 24) = (680, 542, 70, 24), center (715, 554)
+    let modal_clear = InputState::empty(0.016)
+        .with_mouse_pos(715.0, 554.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.active_modal = Some(Modal::Market);
+    assert!(
+        !game.pending_trades.is_empty(),
+        "pending_trades should be non-empty before CLEAR click"
+    );
+    run_game_frame(&mut game, &modal_clear);
+    next_frame().await;
+    assert!(game.pending_trades.is_empty(), "CLEAR click should have cleared pending_trades");
+    // Stage again and click CONFIRM
+    game.pending_trades.push(PendingTrade {
+        resource: Resource::Water,
+        amount_kg: 10.0,
+        is_buy: true,
+        unit_price: 5.0,
+    });
+    game.active_modal = Some(Modal::Market);
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    next_frame().await;
+    // CONFIRM at (mx + mw - 170, bottom - 28, 80, 24) = (590, 542, 80, 24), center (630, 554)
+    let modal_confirm = InputState::empty(0.016)
+        .with_mouse_pos(630.0, 554.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    game.active_modal = Some(Modal::Market);
+    assert!(
+        !game.pending_trades.is_empty(),
+        "pending_trades should be non-empty before CONFIRM click"
+    );
+    run_game_frame(&mut game, &modal_confirm);
+    next_frame().await;
+    assert!(
+        game.pending_trades.is_empty(),
+        "CONFIRM should have executed and cleared pending_trades"
+    );
+
+    // --- 4. Missions modal Accept event (covers lines 1574, 1586) ---
+    // Content y = 68. "AVAILABLE" header (+22) → y=90. Event text starts at 90.
+    // Accept button at (mx + mw - 75, event_start_y, 60, 22) = (685, 90, 60, 22), center (715, 101)
+    game.available_events = vec![Event {
+        description: "Quick modal passenger job".to_string(),
+        event_type: EventType::Passenger { destination: 2, reward: 500.0 },
+    }];
+    game.active_modal = Some(Modal::Missions);
+    let modal_accept_event = InputState::empty(0.016)
+        .with_mouse_pos(715.0, 101.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &modal_accept_event);
+    next_frame().await;
+
+    // --- 5a. Ship modal upgrade BUY (covers line 1687) ---
+    // Content y = 68. Ship stats (+16 name, +18 fuel line, +44 total offset) → y=112.
+    // "UPGRADES" header (+22) → y=134. First upgrade row at y=134.
+    // BUY at (mx + 300, y - 2, 60, 20) = (340, 132, 60, 20), center (370, 142)
+    game.ship.credits = 50_000.0;
+    game.ship.engine_level = 1;
+    game.active_modal = Some(Modal::Ship);
+    let modal_upgrade_buy = InputState::empty(0.016)
+        .with_mouse_pos(370.0, 142.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &modal_upgrade_buy);
+    next_frame().await;
+
+    // --- 5b. Ship modal module Install (covers lines 1737-1762) ---
+    // After UPGRADES section: 4 upgrades * 22 = 88 → y=134+88=222. +6 gap + divider + 4 gap = 232.
+    // "MODULES" header (+22) → y=254. First module row at y=254.
+    // Install at (mx + 300, y - 2, 80, 20) = (340, 252, 80, 20), center (380, 262)
+    game.ship.modules.clear();
+    game.ship.credits = 100_000.0;
+    game.active_modal = Some(Modal::Ship);
+    let modal_module_install = InputState::empty(0.016)
+        .with_mouse_pos(380.0, 262.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &modal_module_install);
+    next_frame().await;
+
+    // --- 5c. Ship modal Buy ship (covers lines 1809, 1815) ---
+    // After modules section. Set station to TradeStation for ship market.
+    // Must unlock a ship tech so a non-current ship appears.
+    let saved_settlement_for_ship_modal =
+        game.docked_at.and_then(|idx| game.system.bodies[idx].settlement);
+    let saved_tech_for_ship = game.tech.clone();
+    if let Some(idx) = game.docked_at {
+        game.system.bodies[idx].settlement = Some(SettlementType::TradeStation);
+    }
+    game.tech.research(Tech::StructuralEngineering);
+    game.tech.research(Tech::HeavyHulls);
+    game.ship.credits = 500_000.0;
+    game.active_modal = Some(Modal::Ship);
+    // y layout: content=68, ship stats(+44)=112, UPGRADES(+22)=134, 4 upgrades(4*22=88)=222,
+    // modules separator(+10)=232, MODULES header(+22)=254, 5 module types(5*20=100)=354,
+    // ship market separator(+10)=364, SHIP MARKET header(+22)=386, trade-in(+20)=406.
+    // Shuttle (current) at y=406 → no buy, +22=428. Freighter at y=428.
+    // Buy at (mx+520, 426, 50, 20) = (560, 426, 50, 20), center (585, 436)
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    next_frame().await;
+    // y layout: content=68, ship stats(+44)=112, UPGRADES(+22)=134,
+    // 4 upgrades(4*22=88)=222, separator(+10)=232, MODULES(+22)=254,
+    // 7 module types(7*20=140)=394, separator(+10)=404, SHIP MARKET(+22)=426,
+    // trade-in(+20)=446, Shuttle(current +22)=468.
+    // Freighter Buy at (mx+520, 466, 50, 20) = (560, 466, 50, 20), center (585, 476)
+    game.active_modal = Some(Modal::Ship);
+    let modal_ship_buy = InputState::empty(0.016)
+        .with_mouse_pos(585.0, 476.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &modal_ship_buy);
+    next_frame().await;
+    game.tech = saved_tech_for_ship;
+    if let Some(idx) = game.docked_at {
+        game.system.bodies[idx].settlement = saved_settlement_for_ship_modal;
+    }
+
+    // --- 6. Stats modal with scenario progress (covers lines 1860-1890, 1946-1947) ---
+    // Use a scenario with VictoryCondition::All to cover the recursive draw_victory_progress.
+    // Scenario id=11 "Supply Chain" has All(CompleteTrades, VisitStations).
+    let scenarios_for_stats = get_scenarios();
+    let all_scen = scenarios_for_stats.iter().find(|s| s.id == 11);
+    if let Some(scen) = all_scen {
+        let mut scenario_game = Game::new_from_scenario(scen, 42);
+        scenario_game.active_modal = Some(Modal::Stats);
+        run_game_frame(&mut scenario_game, &InputState::empty(0.016));
+        next_frame().await;
+        // Click "View Briefing" button (covers line 1890)
+        // y depends on content. Sweep y values to find the button.
+        for try_y in [350.0, 370.0, 390.0, 410.0, 330.0, 310.0] {
+            scenario_game.active_modal = Some(Modal::Stats);
+            let briefing_click = InputState::empty(0.016)
+                .with_mouse_pos(108.0, try_y)
+                .with_mouse_btn_pressed(MouseButton::Left);
+            run_game_frame(&mut scenario_game, &briefing_click);
+            next_frame().await;
+            if scenario_game.active_modal == Some(Modal::ScenarioBriefing) {
+                break;
+            }
+        }
+        // Also test with scenario_won = true
+        scenario_game.scenario_won = true;
+        scenario_game.active_modal = Some(Modal::Stats);
+        run_game_frame(&mut scenario_game, &InputState::empty(0.016));
+        next_frame().await;
+    }
+
+    // --- 7. Crew modal dismiss/hire with modal coordinates (covers lines 2004-2009, 2043-2049) ---
+    // Content y = 68. Crew count/wages (+24) → y=92. Bonuses may add more.
+    // First crew member starts around y=92 if no bonuses, or y=112 with bonuses.
+    // Fire at (mx + mw - 70, y - 2, 60, 20) = (690, y-2, 60, 20)
+    game.crew.members = vec![CrewMember {
+        name: "Modal Test Crew".to_string(),
+        role: CrewRole::Pilot,
+        skill: 2,
+        wage: 500.0,
+    }];
+    game.active_modal = Some(Modal::Crew);
+    // With 1 Pilot crew: fuel bonus present (+20), no trade/aging bonuses.
+    // y = 92 + 20 (bonuses) = 112. First member at y=112.
+    // Fire button center: (690 + 30, 112 - 2 + 10) = (720, 120)
+    let modal_fire = InputState::empty(0.016)
+        .with_mouse_pos(720.0, 120.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &modal_fire);
+    next_frame().await;
+
+    // Hire: need available_crew and not at capacity
+    game.ship.ship_class = gravity_game::test_harness::ShipClass::Freighter;
+    game.crew.members.clear();
+    game.available_crew = vec![CrewMember {
+        name: "Modal Hire Test".to_string(),
+        role: CrewRole::Engineer,
+        skill: 3,
+        wage: 800.0,
+    }];
+    game.ship.credits = 100_000.0;
+    game.active_modal = Some(Modal::Crew);
+    // No members → no member list, no bonuses. y = 92.
+    // +8 divider +6 gap = 106. "AVAILABLE RECRUITS" header (+22) → y=128.
+    // First recruit at y=128. Hire at (690, 126, 60, 20), center (720, 136)
+    let crew_recruit_click = InputState::empty(0.016)
+        .with_mouse_pos(720.0, 136.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &crew_recruit_click);
+    next_frame().await;
+    game.ship.ship_class = gravity_game::test_harness::ShipClass::Shuttle;
+
+    // --- 8. Contracts empty + accept (covers lines 2059-2060, 2100-2105) ---
+    // Empty contracts
+    game.contract_board.contracts.clear();
+    game.active_modal = Some(Modal::Contracts);
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    next_frame().await;
+    // With contracts: accept button
+    // Content y = 68. First contract: type label (+22) → y=90. Amount/dest line (+22) → y=112.
+    // Accept at (mx + mw - 80, y - 4, 70, 22) = (680, 108, 70, 22) where y=112 for amount line
+    // Actually: type label drawn at y=68 (+16 text), then y += 22 → 90.
+    // Amount drawn at y=90 (+14 text). Accept button at (680, 90 - 4, 70, 22) = (680, 86, 70, 22).
+    // center (715, 97)
+    game.contract_board.contracts = vec![Contract {
+        contract_type: ContractType::Hauling {
+            destination: 2,
+            resource: Resource::Water,
+            amount_kg: 150.0,
+            reward: 3000.0,
+        },
+        description: "Modal test hauling".to_string(),
+        min_reputation: 0.0,
+        posted_at: 0.0,
+    }];
+    game.active_modal = Some(Modal::Contracts);
+    let modal_accept_contract = InputState::empty(0.016)
+        .with_mouse_pos(715.0, 97.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &modal_accept_contract);
+    next_frame().await;
+
+    // --- 9. Tech modal research (covers lines 2142-2162) ---
+    // Content y = 68. First tech row at y=68.
+    // Research button at (mx + mw - 100, y - 2, 90, 20) = (660, 66, 90, 20), center (705, 76)
+    // Need: unresearched tech, can_research, at correct station type, can afford
+    let saved_tech_modal = game.tech.clone();
+    game.tech = TechState::new(); // Only BasicTrading researched
+    let saved_settlement_for_tech_modal =
+        game.docked_at.and_then(|idx| game.system.bodies[idx].settlement);
+    if let Some(idx) = game.docked_at {
+        game.system.bodies[idx].settlement = Some(SettlementType::TechHub);
+    }
+    game.ship.credits = 100_000.0;
+    game.active_modal = Some(Modal::Tech);
+    // BasicTrading is already researched → first row shows [x] BasicTrading at y=68, y += 22 → 90.
+    // AdvancedPropulsion (researchable, at TechHub): y=90, button at (660, 88, 90, 20), center (705, 98)
+    let modal_tech_research = InputState::empty(0.016)
+        .with_mouse_pos(705.0, 98.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &modal_tech_research);
+    next_frame().await;
+    game.tech = saved_tech_modal;
+    if let Some(idx) = game.docked_at {
+        game.system.bodies[idx].settlement = saved_settlement_for_tech_modal;
+    }
+
+    // --- 10. Scenario briefing dismiss with OK button (covers line 2247) ---
+    // OK at (mx + mw - 80, bottom - 30, 70, 24) = (680, 540, 70, 24), center (715, 552)
+    let scenarios_for_briefing = get_scenarios();
+    if let Some(first_scen) = scenarios_for_briefing.first() {
+        game.scenario_progress = Some(ScenarioProgress::new(first_scen, &game));
+        game.active_modal = Some(Modal::ScenarioBriefing);
+        let modal_ok = InputState::empty(0.016)
+            .with_mouse_pos(715.0, 552.0)
+            .with_mouse_btn_pressed(MouseButton::Left);
+        run_game_frame(&mut game, &modal_ok);
+        next_frame().await;
+        game.scenario_progress = None;
+    }
+
+    // --- 11. Station info GO button (covers lines 2309-2311) ---
+    // StationInfo modal: mw=400, mh=300, mx=(800-400)/2=200, my=(600-300)/2=150
+    // GO at (mx + mw/2 - 60, my + mh - 40, 120, 30) = (340, 410, 120, 30), center (400, 425)
+    game.state = GameState::Docked;
+    game.active_modal = Some(Modal::StationInfo(2));
+    let modal_go = InputState::empty(0.016)
+        .with_mouse_pos(400.0, 425.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &modal_go);
+    next_frame().await;
+
+    // --- 12. Mid-transit course change (covers lines 2584-2594) ---
+    // Transit panel y layout: 5 + 34(header) + 26(progress) + 26(ETA) + 26(warp) + 26(fuel) + 26(age)
+    // = 169. Button at (px + 8, 169, PANEL_W - 16, 26), center (px + 200, 182)
+    game.state = GameState::Docked;
+    game.ship.nav_level = 1;
+    game.ship.fuel = game.ship.fuel_capacity;
+    let inhabited_for_transit = game.system.inhabited_indices();
+    let transit_dest = *inhabited_for_transit.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
+    game.select_destination(transit_dest);
+    let enter_launch = InputState::empty(0.016).with_key_pressed(KeyCode::Enter);
+    run_game_frame(&mut game, &enter_launch);
+    next_frame().await;
+    if matches!(game.state, GameState::InTransit { .. }) {
+        // Click Change Destination button at correct y
+        let transit_px = sw - 400.0 - 5.0;
+        let course_change_click = InputState::empty(0.016)
+            .with_mouse_pos(transit_px + 200.0, 182.0)
+            .with_mouse_btn_pressed(MouseButton::Left);
+        run_game_frame(&mut game, &course_change_click);
+        next_frame().await;
+        // Wait for docked state recovery
+        for _ in 0..600 {
+            if matches!(game.state, GameState::Docked) {
+                break;
+            }
+            run_game_frame(&mut game, &InputState::empty(10.0));
+            next_frame().await;
+        }
+    }
+
+    // --- 13. Game over / dead (covers lines 1836-1837) ---
+    game.state = GameState::Docked;
+    game.player_age = PlayerAge {
+        start_age: 25.0,
+        bio_seconds: 61.0 * 365.25 * 86400.0, // bio age = 86 years (dead)
+        chrono_seconds: 65.0 * 365.25 * 86400.0,
+    };
+    game.active_modal = Some(Modal::Stats);
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    next_frame().await;
+    game.player_age = PlayerAge::default();
+
+    // --- 14. NewGameConfig modal handler (covers line 1199) ---
+    game.active_modal = Some(Modal::NewGameConfig);
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    next_frame().await;
+
+    // --- 15. Click on empty space — no body hit (covers lines 774-776) ---
+    game.active_modal = None;
+    game.state = GameState::Docked;
+    game.selected_body = Some(2);
+    game.camera.center = glam::DVec2::new(1e15, 1e15);
+    let empty_space_click = InputState::empty(0.016)
+        .with_mouse_pos(100.0, 100.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    run_game_frame(&mut game, &empty_space_click);
+    next_frame().await;
+    let empty_space_release = InputState::empty(0.016)
+        .with_mouse_pos(100.0, 100.0)
+        .with_mouse_btn_released(MouseButton::Left);
+    run_game_frame(&mut game, &empty_space_release);
+    next_frame().await;
+    game.camera.center = glam::DVec2::ZERO;
 }
 
 // === Phase D: Scenario browser ===
