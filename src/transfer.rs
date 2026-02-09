@@ -713,7 +713,7 @@ mod tests {
             })
             .unwrap();
         let dv = escape_delta_v(&system, moon_idx);
-        assert!(dv > 0.0, "moon should have escape delta-v");
+        assert!(dv > 0.0);
     }
 
     /// Helper: set up a Hohmann-like circular departure for simulation tests.
@@ -782,8 +782,8 @@ mod tests {
         let waypoints = simulate_transfer(star_mass, pos, vel, travel_time);
         for wp in &waypoints {
             let r = wp.length();
-            assert!(r >= r1 * 0.98, "waypoint at r={r} below r1={r1}");
-            assert!(r <= r2 * 1.02, "waypoint at r={r} above r2={r2}");
+            assert!(r >= r1 * 0.98);
+            assert!(r <= r2 * 1.02);
         }
     }
 
@@ -932,7 +932,7 @@ mod tests {
             solve_lambert(star_mass, from_pos, to_pos, travel_time, orbital_vel, VERLET_STEPS);
         let endpoint = integrate_endpoint(star_mass, from_pos, dep_vel, travel_time, VERLET_STEPS);
         let error = endpoint.distance(to_pos) / AU;
-        assert!(error < 0.01, "Lambert error: {error} AU");
+        assert!(error < 0.01);
     }
 
     #[test]
@@ -950,7 +950,7 @@ mod tests {
             solve_lambert(star_mass, from_pos, to_pos, travel_time, orbital_vel, VERLET_STEPS);
         let endpoint = integrate_endpoint(star_mass, from_pos, dep_vel, travel_time, VERLET_STEPS);
         let error = endpoint.distance(to_pos) / AU;
-        assert!(error < 0.01, "Lambert error: {error} AU");
+        assert!(error < 0.01);
     }
 
     #[test]
@@ -976,7 +976,7 @@ mod tests {
             let last = *opt.waypoints.last().unwrap();
             let arrival_pos = system.body_position(2, opt.travel_time);
             let error = last.distance(arrival_pos) / AU;
-            assert!(error < 0.02, "trajectory endpoint error: {error} AU");
+            assert!(error < 0.02);
         }
     }
 
@@ -1023,7 +1023,7 @@ mod tests {
         );
         let hoh_dv = (hoh_vel - orbital_vel).length();
         // Allow 1% tolerance since coarse search resolution may miss the exact minimum
-        assert!(opt_dv <= hoh_dv * 1.01, "optimal dv {opt_dv} should be <= Hohmann dv {hoh_dv}");
+        assert!(opt_dv <= hoh_dv * 1.01);
     }
 
     #[test]

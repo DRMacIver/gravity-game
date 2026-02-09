@@ -349,7 +349,7 @@ fn settlement_type_from_str(s: &str) -> Option<SettlementType> {
 }
 
 /// Save the current game state to a `SQLite` database.
-#[allow(clippy::cast_possible_wrap)]
+#[allow(clippy::cast_possible_wrap, clippy::missing_errors_doc)]
 pub fn save_game(game: &mut Game, path: &Path) -> Result<(), SaveError> {
     debug!("Saving game to {}", path.display());
     let conn = Connection::open(path)?;
@@ -1571,7 +1571,7 @@ mod tests {
         assert_eq!(m.description, "Distress signal received");
         assert!((m.accepted_time - 750.0).abs() < 0.01);
         let EventType::Distress { destination, reward, deadline } = &m.event_type else {
-            panic!("expected Distress");
+            unreachable!()
         };
         assert_eq!(*destination, 7);
         assert!((*reward - 8000.0).abs() < 0.01);
@@ -1607,7 +1607,7 @@ mod tests {
         let EventType::Smuggle { destination, resource, amount_kg, reward, fine_chance } =
             &m.event_type
         else {
-            panic!("expected Smuggle");
+            unreachable!()
         };
         assert_eq!(*destination, 9);
         assert_eq!(*resource, Resource::Electronics);
@@ -1636,9 +1636,7 @@ mod tests {
         let m = &loaded.active_missions[0];
         assert_eq!(m.description, "Survey remote body");
         assert!((m.accepted_time - 300.0).abs() < 0.01);
-        let EventType::Survey { destination, reward } = &m.event_type else {
-            panic!("expected Survey");
-        };
+        let EventType::Survey { destination, reward } = &m.event_type else { unreachable!() };
         assert_eq!(*destination, 12);
         assert!((*reward - 4000.0).abs() < 0.01);
 

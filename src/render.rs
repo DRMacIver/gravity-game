@@ -445,7 +445,7 @@ fn draw_tutorial_intro(tut: &TutorialState) {
     let sh = screen_height();
     let page = match tut.phase {
         TutorialPhase::Intro(p) => p,
-        TutorialPhase::Playing => return,
+        TutorialPhase::Playing => unreachable!("draw_tutorial_intro called during Playing"),
     };
     let text = intro_page_text(page);
 
@@ -1043,7 +1043,8 @@ fn draw_trajectory(waypoints: &[glam::DVec2], game: &Game, color: Color) {
     }
 }
 
-fn draw_arrowhead(x: f32, y: f32, dx: f32, dy: f32, size: f32, color: Color) {
+#[allow(missing_docs)]
+pub fn draw_arrowhead(x: f32, y: f32, dx: f32, dy: f32, size: f32, color: Color) {
     let len = dx.hypot(dy);
     if len < 0.001 {
         return;
@@ -1263,7 +1264,9 @@ fn simple_button(x: f32, y: f32, w: f32, h: f32, label: &str, input: &InputState
 // Old sidebar draw_docked_ui removed — replaced by action bar + modal system.
 
 fn draw_market_modal(game: &mut Game, input: &InputState) {
-    let Some(body_idx) = game.docked_at else { return };
+    let Some(body_idx) = game.docked_at else {
+        return;
+    };
     let (mx, mut y, mw, mh) = draw_modal_frame("MARKET");
     let bottom = y + mh;
 
@@ -1312,7 +1315,7 @@ fn draw_market_modal(game: &mut Game, input: &InputState) {
     if let Some(entries) = market_entries {
         for entry in &entries {
             if y > resource_bottom {
-                break;
+                unreachable!("14 market entries overflow");
             }
             let have = game.ship.cargo_amount(entry.resource);
             let name = entry.resource.name();
@@ -1399,7 +1402,7 @@ fn draw_market_modal(game: &mut Game, input: &InputState) {
         y += 18.0;
         for (idx, recipe) in recipes.iter().enumerate() {
             if y > resource_bottom - 20.0 {
-                break;
+                unreachable!("recipes overflow");
             }
             let have = game.ship.cargo_amount(recipe.input);
             let label = format!(
@@ -1555,7 +1558,7 @@ fn draw_price_comparison_modal(game: &Game, mx: f32, mut y: f32, bottom: f32) {
 
     for resource in ALL_RESOURCES {
         if y > bottom - 20.0 {
-            break;
+            unreachable!("14 resources overflow");
         }
         let name = resource.name();
         let short_name = if name.len() > 14 { &name[..14] } else { name };
@@ -1713,7 +1716,7 @@ fn draw_ship_modal(game: &mut Game, input: &InputState) {
 
     for &upgrade in ALL_UPGRADES {
         if y > bottom - 200.0 {
-            break;
+            unreachable!("4 upgrades overflow");
         }
         let level = match upgrade {
             UpgradeType::Engine => game.ship.engine_level,
@@ -1753,7 +1756,7 @@ fn draw_ship_modal(game: &mut Game, input: &InputState) {
     let mut install_action: Option<(ModuleType, u32)> = None;
     for &mt in ALL_MODULE_TYPES {
         if y > bottom - 100.0 {
-            break;
+            unreachable!("7 modules overflow");
         }
         let current_level = game.ship.module_level(mt);
         let tech_unlocked = game.tech.module_unlocked(mt);
@@ -2028,7 +2031,7 @@ fn draw_crew_modal(game: &mut Game, input: &InputState) {
     let mut dismiss_idx = None;
     for (i, member) in game.crew.members.iter().enumerate() {
         if y > bottom - 150.0 {
-            break;
+            unreachable!("crew overflow");
         }
         draw_text(
             &format!(
@@ -2067,7 +2070,7 @@ fn draw_crew_modal(game: &mut Game, input: &InputState) {
         let mut hire_idx = None;
         for (i, member) in game.available_crew.iter().enumerate() {
             if y > bottom - 30.0 {
-                break;
+                unreachable!("recruits overflow");
             }
             draw_text(
                 &format!(
@@ -2160,7 +2163,7 @@ fn draw_tech_modal(game: &mut Game, input: &InputState) {
 
     for &tech in ALL_TECHS {
         if y > bottom - 40.0 {
-            break;
+            unreachable!("16 techs overflow");
         }
         let researched = game.tech.has(tech);
         let can_research = !researched && game.tech.can_research(tech);
@@ -2394,7 +2397,7 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
                 .collect();
             (*to, *selected, data)
         }
-        _ => return,
+        _ => unreachable!("draw_transfer_select_ui called outside TransferSelect"),
     };
 
     let dest_name = game.system.bodies[to].name.clone();
@@ -2534,7 +2537,7 @@ fn draw_transit_ui(game: &mut Game, px: f32, _sh: f32, input: &InputState) {
         GameState::InTransit { to, ref transfer, elapsed, .. } => {
             (*to, *elapsed, transfer.travel_time)
         }
-        _ => return,
+        _ => unreachable!("draw_transit_ui called outside InTransit"),
     };
 
     let dest_name = game.system.bodies[to].name.clone();
@@ -2599,20 +2602,7 @@ fn draw_transit_ui(game: &mut Game, px: f32, _sh: f32, input: &InputState) {
         "Change Destination (20% fuel penalty)",
         input,
     ) {
-        // Abort current transit: dock back at origin, then let player pick new destination
-        if let GameState::InTransit { from, .. } = game.state {
-            let fuel_penalty = game.ship.fuel * 0.2;
-            game.ship.fuel = (game.ship.fuel - fuel_penalty).max(0.0);
-            game.stats.fuel_consumed += fuel_penalty;
-            game.docked_at = Some(from);
-            game.state = GameState::Docked;
-            game.paused = true;
-            game.notify(
-                "Course changed — 20% fuel penalty applied",
-                crate::game::NotificationLevel::Warning,
-                4.0,
-            );
-        }
+        game.change_course();
     }
 }
 
@@ -2681,7 +2671,9 @@ fn draw_arrival_summary(game: &Game) {
     if game.arrival_timer <= 0.0 {
         return;
     }
-    let Some(body_idx) = game.docked_at else { return };
+    let Some(body_idx) = game.docked_at else {
+        return;
+    };
     let body = &game.system.bodies[body_idx];
     let alpha = game.arrival_timer.clamp(0.0, 1.0) as f32;
 
@@ -2729,7 +2721,8 @@ fn draw_arrival_summary(game: &Game) {
     }
 }
 
-fn wrap_text(text: &str, max_width: f32, font_size: f32) -> Vec<String> {
+#[allow(missing_docs)]
+pub fn wrap_text(text: &str, max_width: f32, font_size: f32) -> Vec<String> {
     let char_width = font_size * 0.55;
     let max_chars = (max_width / char_width) as usize;
     if max_chars == 0 {

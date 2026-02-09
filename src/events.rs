@@ -564,7 +564,7 @@ mod tests {
             let mut rng = Rng::new(seed);
             total_events += generate_events(&system, inhabited[0], 0.0, &mut rng).len();
         }
-        assert!(total_events > 0, "should generate some events across multiple seeds");
+        assert!(total_events > 0);
     }
 
     #[test]
@@ -1004,7 +1004,7 @@ mod tests {
             let mut rng = Rng::new(seed);
             let events = generate_tutorial_events(&system, start, 0.0, &mut rng);
             let has_mission = events.iter().any(|e| e.event_type.is_mission());
-            assert!(has_mission, "seed {seed} should generate at least one mission");
+            assert!(has_mission);
         }
     }
 
@@ -1035,8 +1035,8 @@ mod tests {
         for seed in 0..100 {
             let mut rng = Rng::new(seed);
             let resource = pick_non_produced_resource(&mut rng, settlement);
-            assert_ne!(resource, Resource::Organics, "seed {seed}");
-            assert_ne!(resource, Resource::Carbon, "seed {seed}");
+            assert_ne!(resource, Resource::Organics);
+            assert_ne!(resource, Resource::Carbon);
         }
     }
 
@@ -1066,7 +1066,7 @@ mod tests {
                 break;
             }
         }
-        assert!(fallback_needed, "should find a seed where fallback is needed");
+        assert!(fallback_needed);
     }
 
     #[test]
@@ -1081,7 +1081,7 @@ mod tests {
                 none_count += 1;
             }
         }
-        assert!(none_count > 50, "most transit checks should miss");
+        assert!(none_count > 50);
     }
 
     #[test]
@@ -1110,12 +1110,12 @@ mod tests {
                 assert!(!event.description.is_empty());
             }
         }
-        assert!(found_distress, "should generate distress signal");
-        assert!(found_fuel_leak, "should generate fuel leak");
-        assert!(found_salvage, "should generate salvage");
-        assert!(found_hazard, "should generate navigation hazard");
-        assert!(found_pirate, "should generate pirate ambush");
-        assert!(found_anomaly, "should generate anomaly discovery");
+        assert!(found_distress);
+        assert!(found_fuel_leak);
+        assert!(found_salvage);
+        assert!(found_hazard);
+        assert!(found_pirate);
+        assert!(found_anomaly);
     }
 
     #[test]

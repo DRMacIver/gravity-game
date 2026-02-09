@@ -59,31 +59,16 @@ const CHECKED_BUTTONS: &[MouseButton] = &[MouseButton::Left, MouseButton::Right]
 impl InputState {
     /// Capture real input from macroquad (production path).
     pub fn capture() -> Self {
-        let mut keys_pressed = HashSet::new();
-        let mut keys_down = HashSet::new();
-        for &key in CHECKED_KEYS {
-            if is_key_pressed(key) {
-                keys_pressed.insert(key);
-            }
-            if is_key_down(key) {
-                keys_down.insert(key);
-            }
-        }
-
-        let mut mouse_btn_pressed = HashSet::new();
-        let mut mouse_btn_down = HashSet::new();
-        let mut mouse_btn_released = HashSet::new();
-        for &btn in CHECKED_BUTTONS {
-            if is_mouse_button_pressed(btn) {
-                mouse_btn_pressed.insert(btn);
-            }
-            if is_mouse_button_down(btn) {
-                mouse_btn_down.insert(btn);
-            }
-            if is_mouse_button_released(btn) {
-                mouse_btn_released.insert(btn);
-            }
-        }
+        let keys_pressed: HashSet<KeyCode> =
+            CHECKED_KEYS.iter().copied().filter(|&k| is_key_pressed(k)).collect();
+        let keys_down: HashSet<KeyCode> =
+            CHECKED_KEYS.iter().copied().filter(|&k| is_key_down(k)).collect();
+        let mouse_btn_pressed: HashSet<MouseButton> =
+            CHECKED_BUTTONS.iter().copied().filter(|&b| is_mouse_button_pressed(b)).collect();
+        let mouse_btn_down: HashSet<MouseButton> =
+            CHECKED_BUTTONS.iter().copied().filter(|&b| is_mouse_button_down(b)).collect();
+        let mouse_btn_released: HashSet<MouseButton> =
+            CHECKED_BUTTONS.iter().copied().filter(|&b| is_mouse_button_released(b)).collect();
 
         Self {
             keys_pressed,

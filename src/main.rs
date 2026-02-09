@@ -1,9 +1,7 @@
 //! Gravity Game binary entry point.
 
-use macroquad::prelude::*;
-
-fn window_conf() -> Conf {
-    Conf { window_title: "Gravity Game".to_string(), fullscreen: true, ..Default::default() }
+fn window_conf() -> macroquad::prelude::Conf {
+    gravity_game::window_conf()
 }
 
 #[macroquad::main(window_conf)]

@@ -1213,6 +1213,23 @@ impl Game {
         }
     }
 
+    /// Abort current transit: dock back at origin with a 20% fuel penalty.
+    pub fn change_course(&mut self) {
+        if let GameState::InTransit { from, .. } = self.state {
+            let fuel_penalty = self.ship.fuel * 0.2;
+            self.ship.fuel = (self.ship.fuel - fuel_penalty).max(0.0);
+            self.stats.fuel_consumed += fuel_penalty;
+            self.docked_at = Some(from);
+            self.state = GameState::Docked;
+            self.paused = true;
+            self.notify(
+                "Course changed — 20% fuel penalty applied",
+                NotificationLevel::Warning,
+                4.0,
+            );
+        }
+    }
+
     pub fn buy_resource(&mut self, resource: Resource) {
         let amount = self.trade_amount;
         if let Some(body_idx) = self.docked_at {
@@ -2153,6 +2170,27 @@ mod tests {
     }
 
     #[test]
+    fn test_change_course() {
+        let mut game = Game::new_tutorial();
+        game.select_destination(2);
+        game.launch_transfer();
+        assert!(matches!(game.state, GameState::InTransit { .. }));
+        let fuel_before = game.ship.fuel;
+        game.change_course();
+        assert!(matches!(game.state, GameState::Docked));
+        assert!(game.paused);
+        assert!(game.ship.fuel < fuel_before);
+        assert!(game.docked_at.is_some());
+    }
+
+    #[test]
+    fn test_change_course_noop_when_docked() {
+        let mut game = Game::new_tutorial();
+        game.change_course();
+        assert!(matches!(game.state, GameState::Docked));
+    }
+
+    #[test]
     fn test_buy_sell_resource() {
         let mut game = Game::new(42);
         let start_credits = game.ship.credits;
@@ -2654,7 +2692,7 @@ mod tests {
 
         // Get the initial computed_at
         let GameState::TransferSelect { computed_at: initial_computed_at, .. } = game.state else {
-            panic!("not in TransferSelect");
+            unreachable!()
         };
 
         // Advance time far beyond the recompute threshold (> 864,000s = 10 days)
@@ -2662,11 +2700,8 @@ mod tests {
         game.update(0.001); // tiny dt, but time already jumped
 
         // computed_at should have been updated
-        if let GameState::TransferSelect { computed_at, .. } = game.state {
-            assert!(computed_at > initial_computed_at);
-        } else {
-            panic!("should still be in TransferSelect");
-        }
+        let GameState::TransferSelect { computed_at, .. } = game.state else { unreachable!() };
+        assert!(computed_at > initial_computed_at);
     }
 
     #[test]
@@ -3783,11 +3818,8 @@ mod tests {
         };
         let diverted = game.divert_transit(inhabited[2]);
         if diverted {
-            if let GameState::InTransit { to, .. } = game.state {
-                assert_eq!(to, inhabited[2]);
-            } else {
-                panic!("should still be in transit after divert");
-            }
+            let GameState::InTransit { to, .. } = game.state else { unreachable!() };
+            assert_eq!(to, inhabited[2]);
         }
         // If not diverted, it means no affordable route was found (geometry dependent)
     }
@@ -4363,7 +4395,7 @@ mod tests {
                 break;
             }
         }
-        assert!(found, "Expected at least one anomaly discovery across 50 seeds");
+        assert!(found);
     }
 
     // --- Black market tests ---
@@ -4498,7 +4530,7 @@ mod tests {
                 break;
             }
         }
-        assert!(detected, "Expected detection in 100 attempts at 30% chance");
+        assert!(detected);
     }
 
     #[test]
@@ -4520,7 +4552,7 @@ mod tests {
                 break;
             }
         }
-        assert!(passed, "Expected passed inspection in 200 attempts at 70% chance");
+        assert!(passed);
     }
 
     #[test]

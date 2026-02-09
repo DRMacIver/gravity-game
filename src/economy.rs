@@ -481,7 +481,7 @@ mod tests {
         let iron_buy = market.buy_price(Resource::IronOre).unwrap();
         let iron_base = Resource::IronOre.base_price();
         // Producers start with high supply, so effective price should be lower
-        assert!(iron_buy < iron_base * 1.1, "producer should have lower prices");
+        assert!(iron_buy < iron_base * 1.1);
     }
 
     #[test]
@@ -490,7 +490,7 @@ mod tests {
         let market = Market::generate(SettlementType::MiningOutpost, &mut rng);
         let water_buy = market.buy_price(Resource::Water).unwrap();
         let water_base = Resource::Water.base_price();
-        assert!(water_buy > water_base * 0.5, "consumer should have meaningful prices");
+        assert!(water_buy > water_base * 0.5);
     }
 
     #[test]

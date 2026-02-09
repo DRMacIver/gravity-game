@@ -388,7 +388,7 @@ mod tests {
         let options = compute_transfers(&system, &ship, 1, 2, 0.0);
         let fastest = options.iter().map(|o| o.travel_time).fold(f64::INFINITY, f64::min);
         let h = heuristic(&system, 1, 2, 0.0);
-        assert!(h <= fastest, "heuristic {h} > fastest {fastest}");
+        assert!(h <= fastest);
     }
 
     #[test]

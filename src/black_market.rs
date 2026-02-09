@@ -373,8 +373,8 @@ mod tests {
         }
         let ratio = f64::from(detected) / f64::from(n);
         // Should be around 30% with no smuggler hold
-        assert!(ratio > 0.25, "detection rate too low: {ratio}");
-        assert!(ratio < 0.35, "detection rate too high: {ratio}");
+        assert!(ratio > 0.25);
+        assert!(ratio < 0.35);
     }
 
     #[test]

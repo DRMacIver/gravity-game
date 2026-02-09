@@ -65,7 +65,7 @@ fn dump_scenario(name: &str, game: &Game, from_idx: usize, to_idx: usize, time: 
         let semi_major_au = if dep_energy.abs() > 1e-10 {
             (-G * system.star_mass / (2.0 * dep_energy)) / AU
         } else {
-            f64::INFINITY
+            unreachable!("parabolic trajectory with zero energy")
         };
 
         println!("      {{");
