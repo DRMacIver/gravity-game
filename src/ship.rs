@@ -56,6 +56,9 @@ impl ModuleType {
     }
 
     pub const fn mass(self, level: u32) -> f64 {
+        if level == 0 || level > self.max_level() {
+            return 0.0;
+        }
         match self {
             Self::PassengerBerth => [200.0, 500.0, 1000.0][level as usize - 1],
             Self::Cryopod => [300.0, 600.0, 1200.0][level as usize - 1],
@@ -68,6 +71,9 @@ impl ModuleType {
     }
 
     pub const fn cost(self, level: u32) -> f64 {
+        if level == 0 || level > self.max_level() {
+            return 0.0;
+        }
         match self {
             Self::PassengerBerth => [8_000.0, 25_000.0, 80_000.0][level as usize - 1],
             Self::Cryopod => [15_000.0, 50_000.0, 150_000.0][level as usize - 1],
@@ -627,7 +633,7 @@ impl UpgradeType {
     }
 
     pub fn cost_for_level(self, level: u32) -> Option<f64> {
-        if level > self.max_level() {
+        if level == 0 || level > self.max_level() {
             return None;
         }
         let costs = match self {
@@ -1241,6 +1247,87 @@ mod tests {
         // Verify: dv = ve * ln(m0/payload)
         let computed_dv = ship.exhaust_velocity * (m0 / payload).ln();
         assert!((computed_dv - dv).abs() < 1e-6, "dv roundtrip: {computed_dv} vs {dv}");
+    }
+
+    // --- Level-0 boundary tests (regression: underflow in mass/cost/cost_for_level) ---
+
+    #[test]
+    fn test_module_mass_level_zero() {
+        for &mt in ALL_MODULE_TYPES {
+            assert_eq!(mt.mass(0), 0.0);
+        }
+    }
+
+    #[test]
+    fn test_module_cost_level_zero() {
+        for &mt in ALL_MODULE_TYPES {
+            assert_eq!(mt.cost(0), 0.0);
+        }
+    }
+
+    #[test]
+    fn test_module_mass_level_above_max() {
+        for &mt in ALL_MODULE_TYPES {
+            assert_eq!(mt.mass(mt.max_level() + 1), 0.0);
+            assert_eq!(mt.mass(99), 0.0);
+        }
+    }
+
+    #[test]
+    fn test_module_cost_level_above_max() {
+        for &mt in ALL_MODULE_TYPES {
+            assert_eq!(mt.cost(mt.max_level() + 1), 0.0);
+            assert_eq!(mt.cost(99), 0.0);
+        }
+    }
+
+    #[test]
+    fn test_upgrade_cost_for_level_zero() {
+        for &u in ALL_UPGRADES {
+            assert!(u.cost_for_level(0).is_none());
+        }
+    }
+
+    #[test]
+    fn test_module_mass_increases_with_level() {
+        for &mt in ALL_MODULE_TYPES {
+            let max = mt.max_level();
+            for level in 2..=max {
+                assert!(mt.mass(level) >= mt.mass(level - 1));
+            }
+        }
+    }
+
+    #[test]
+    fn test_module_cost_increases_with_level() {
+        for &mt in ALL_MODULE_TYPES {
+            let max = mt.max_level();
+            for level in 2..=max {
+                assert!(mt.cost(level) >= mt.cost(level - 1));
+            }
+        }
+    }
+
+    #[test]
+    fn test_upgrade_cost_increases_with_level() {
+        for &u in ALL_UPGRADES {
+            let max = u.max_level();
+            for level in 2..=max {
+                let c_prev = u.cost_for_level(level - 1).unwrap();
+                let c_curr = u.cost_for_level(level).unwrap();
+                assert!(c_curr >= c_prev);
+            }
+        }
+    }
+
+    #[test]
+    fn test_upgrade_description_all_levels() {
+        for &u in ALL_UPGRADES {
+            for level in 1..=u.max_level() {
+                let desc = u.description(level);
+                assert!(!desc.is_empty());
+            }
+        }
     }
 }
 

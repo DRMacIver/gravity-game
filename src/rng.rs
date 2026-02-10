@@ -114,4 +114,60 @@ mod tests {
         let s2 = rng.snapshot_seed();
         assert_ne!(s1, s2);
     }
+
+    #[test]
+    fn test_gen_bool_extremes() {
+        let mut rng = Rng::new(42);
+        // probability 0.0 should always be false
+        for _ in 0..100 {
+            assert!(!rng.gen_bool(0.0));
+        }
+        // probability 1.0 should always be true
+        for _ in 0..100 {
+            assert!(rng.gen_bool(1.0));
+        }
+    }
+
+    #[test]
+    fn test_gen_bool_clamps_out_of_range() {
+        let mut rng = Rng::new(42);
+        // Negative probability clamped to 0.0 — always false
+        for _ in 0..100 {
+            assert!(!rng.gen_bool(-0.5));
+        }
+        // Probability > 1.0 clamped to 1.0 — always true
+        for _ in 0..100 {
+            assert!(rng.gen_bool(1.5));
+        }
+    }
+
+    #[test]
+    fn test_gen_usize_reversed_range() {
+        let mut rng = Rng::new(42);
+        // min > max should return min
+        assert_eq!(rng.gen_usize(10, 5), 10);
+    }
+
+    #[test]
+    fn test_pick_single_element() {
+        let mut rng = Rng::new(42);
+        let items = [42];
+        for _ in 0..100 {
+            assert_eq!(*rng.pick(&items), 42);
+        }
+    }
+
+    #[test]
+    fn test_different_seeds_diverge() {
+        let mut a = Rng::new(1);
+        let mut b = Rng::new(2);
+        let mut different = false;
+        for _ in 0..10 {
+            if a.gen_range(0.0, 100.0).to_bits() != b.gen_range(0.0, 100.0).to_bits() {
+                different = true;
+                break;
+            }
+        }
+        assert!(different);
+    }
 }
