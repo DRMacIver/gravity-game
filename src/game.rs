@@ -6459,4 +6459,162 @@ mod tests {
         assert!((t1 - t2).abs() < 0.01);
         assert_eq!(v1, v2);
     }
+
+    /// Every seed must have at least one trade route with > 10% profit margin.
+    #[test]
+    fn test_profitable_trade_exists_per_seed() {
+        for seed in [0_u64, 1, 42, 100, 999] {
+            let game = Game::new(seed);
+            let inhabited = game.system.inhabited_indices();
+            let mut found_profit = false;
+            'outer: for &from in &inhabited {
+                if let Some(from_market) = &game.system.bodies[from].market {
+                    for &to in &inhabited {
+                        if from == to {
+                            continue;
+                        }
+                        if let Some(to_market) = &game.system.bodies[to].market {
+                            for from_entry in &from_market.entries {
+                                let buy = from_entry.buy_price();
+                                if let Some(sell) = to_market.sell_price(from_entry.resource) {
+                                    if sell > buy * 1.1 {
+                                        found_profit = true;
+                                        break 'outer;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(found_profit, "seed {seed}: no profitable trade route with >10% margin");
+        }
+    }
+
+    /// Market supply stays in [0, 5000] after many update ticks.
+    #[test]
+    fn test_update_market_supply_bounded() {
+        let mut game = Game::new_tutorial();
+        game.time_warp = 86_400.0 * 30.0; // 30 days per second
+                                          // Simulate 10 real-seconds of game time (300 game-days)
+        for _ in 0..100 {
+            game.update(0.1);
+        }
+        for body in &game.system.bodies {
+            if let Some(market) = &body.market {
+                for entry in &market.entries {
+                    assert!(
+                        (0.0..=5000.0).contains(&entry.supply),
+                        "supply out of bounds: {} at {}",
+                        entry.supply,
+                        body.name
+                    );
+                }
+            }
+        }
+    }
+
+    /// Price trend tracking: snapshot, mutate, measure trend.
+    #[test]
+    fn test_price_trend_tracking() {
+        let mut game = Game::new_tutorial();
+        let body_idx = game.docked_at.unwrap();
+        // Snapshot current prices
+        game.snapshot_prices(body_idx);
+
+        // Trend should be zero immediately after snapshot
+        let resource = game.system.bodies[body_idx].market.as_ref().unwrap().entries[0].resource;
+        let trend = game.price_trend(body_idx, resource);
+        assert!(trend.is_some());
+        assert!(trend.unwrap().abs() < 0.01);
+
+        // Now update markets to change prices, then check trend changed
+        let market = game.system.bodies[body_idx].market.as_mut().unwrap();
+        market.player_bought(resource, 500.0); // reduce supply → increase price
+        let trend = game.price_trend(body_idx, resource).unwrap();
+        assert!(trend > 0.0, "buying should increase price trend");
+    }
+
+    /// Notifications fade with time and get removed.
+    #[test]
+    fn test_notification_fade() {
+        let mut game = Game::new_tutorial();
+        game.notifications.clear();
+        game.notify("Test".to_string(), NotificationLevel::Info, 3.0);
+        assert_eq!(game.notifications.len(), 1);
+        // update with game paused — notifications still tick (dt not game_dt)
+        game.update(1.0);
+        assert_eq!(game.notifications.len(), 1);
+        assert!(game.notifications[0].remaining < 3.0);
+        // Drain remaining time so notification goes negative
+        game.update(3.0);
+        assert!(game.notifications[0].remaining < 0.0);
+        // Next update's retain pass removes it
+        game.update(0.001);
+        assert!(game.notifications.is_empty());
+    }
+
+    /// Player age advances during transit.
+    #[test]
+    fn test_player_age_advances_in_transit() {
+        let mut game = Game::new_tutorial();
+        let age_before = game.player_age.bio_age_years();
+        let inhabited = game.system.inhabited_indices();
+        game.select_destination(inhabited[1]);
+        game.launch_transfer();
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let t = transfer.travel_time;
+            game.update(t + 1.0);
+        }
+        assert!(game.player_age.bio_age_years() > age_before, "age should increase during transit");
+    }
+
+    /// Goals progress: visiting new bodies increases the visited count.
+    #[test]
+    fn test_goals_progress_increases() {
+        let mut game = Game::new_tutorial();
+        let progress_before = game.goals_progress();
+        let visited_before = progress_before[0].0;
+
+        let inhabited = game.system.inhabited_indices();
+        game.select_destination(inhabited[1]);
+        game.launch_transfer();
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let t = transfer.travel_time;
+            game.update(t + 1.0);
+        }
+        let progress_after = game.goals_progress();
+        let visited_after = progress_after[0].0;
+        assert!(visited_after > visited_before, "visited count should increase");
+    }
+
+    /// Default time warp matches orbital period / 60.
+    #[test]
+    fn test_default_time_warp_matches_orbit() {
+        let game = Game::new_tutorial();
+        let warp = game.default_time_warp();
+        assert!(warp > 0.0);
+        assert!(warp.is_finite());
+        if let Some(orbit) = &game.system.bodies[game.docked_at.unwrap()].orbit {
+            let expected = orbit.period / 60.0;
+            assert!((warp - expected).abs() < 0.01);
+        }
+    }
+
+    /// All station prices returns sorted results excluding current body.
+    #[test]
+    fn test_all_station_prices() {
+        let game = Game::new_tutorial();
+        let body_idx = game.docked_at.unwrap();
+        let resource = Resource::Water;
+        let prices = game.all_station_prices(resource);
+        // Should not include the docked body
+        for &(idx, _, _, _) in &prices {
+            assert_ne!(idx, body_idx);
+        }
+        // Should be sorted by sell price descending
+        for w in prices.windows(2) {
+            assert!(w[0].3 >= w[1].3);
+        }
+    }
 }
