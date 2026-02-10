@@ -9,6 +9,9 @@
 target/
 Cargo.lock
 
+# External dependencies
+external/
+
 # Build/test artifacts
 lcov.info
 screenshot.png
