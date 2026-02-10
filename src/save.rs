@@ -2954,4 +2954,177 @@ mod tests {
 
         let _ = fs::remove_file(&path);
     }
+
+    /// Comprehensive round-trip test: mutate many game fields, save, load, verify all preserved.
+    #[test]
+    fn test_save_load_comprehensive_round_trip() {
+        let path = temp_save_path("comprehensive_rt");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+
+        // Mutate scalar fields
+        game.time = 1_234_567.89;
+        game.ship.credits = 99_999.0;
+        game.ship.fuel = 123.45;
+        game.ship.engine_level = 3;
+        game.ship.fuel_tank_level = 2;
+        game.ship.cargo_level = 4;
+        game.ship.nav_level = 3;
+        game.is_tutorial = true;
+        game.transit_event_cooldown = 54321.0;
+
+        // Add cargo
+        game.ship.add_cargo(Resource::Water, 50.0);
+        game.ship.add_cargo(Resource::IronOre, 30.0);
+        game.ship.add_cargo(Resource::Electronics, 10.0);
+
+        // Add missions of various types
+        game.active_missions.push(Mission {
+            description: "Test passenger".to_string(),
+            event_type: EventType::Passenger { destination: 3, reward: 5000.0 },
+            accepted_time: 100.0,
+        });
+        game.active_missions.push(Mission {
+            description: "Test delivery".to_string(),
+            event_type: EventType::Delivery {
+                destination: 5,
+                resource: Resource::Pharmaceuticals,
+                amount_kg: 200.0,
+                reward: 8000.0,
+            },
+            accepted_time: 200.0,
+        });
+
+        // Add stats
+        game.stats.trades_completed = 15;
+        game.stats.missions_completed = 7;
+        game.stats.bodies_visited.insert(1);
+        game.stats.bodies_visited.insert(2);
+        game.stats.bodies_visited.insert(3);
+        game.stats.upgrades_purchased = 2;
+        game.stats.ships_bought = 1;
+
+        // Set a specific tech state (not all_unlocked)
+        game.tech = crate::tech::TechState::new(); // Only BasicTrading
+        game.tech.research(crate::tech::Tech::AdvancedPropulsion);
+        game.tech.research(crate::tech::Tech::StructuralEngineering);
+
+        // Add a pending transit event
+        game.pending_transit_event = Some(crate::events::TransitEvent {
+            description: "Salvage spotted".to_string(),
+            event_type: crate::events::TransitEventType::Salvage {
+                resource: Resource::Data,
+                amount_kg: 42.0,
+            },
+        });
+
+        // Add news
+        game.news_feed.push(crate::news::NewsItem {
+            headline: "Test headline".to_string(),
+            body: "Test body".to_string(),
+            timestamp: 1000.0,
+            effect: Some(crate::news::NewsEffect::PriceSurge {
+                body_idx: 1,
+                resource: Resource::Water,
+                multiplier: 1.5,
+            }),
+        });
+
+        // Set player age
+        game.player_age = PlayerAge::new(30.0);
+
+        // Save and load
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+
+        // Verify all fields
+        assert!((loaded.time - 1_234_567.89).abs() < 0.01);
+        assert!((loaded.ship.credits - 99_999.0).abs() < 0.01);
+        assert!((loaded.ship.fuel - 123.45).abs() < 0.01);
+        assert_eq!(loaded.ship.engine_level, 3);
+        assert_eq!(loaded.ship.fuel_tank_level, 2);
+        assert_eq!(loaded.ship.cargo_level, 4);
+        assert_eq!(loaded.ship.nav_level, 3);
+        assert!(loaded.is_tutorial);
+        assert!((loaded.transit_event_cooldown - 54321.0).abs() < 0.01);
+
+        // Verify cargo
+        assert!((loaded.ship.cargo_amount(Resource::Water) - 50.0).abs() < 0.01);
+        assert!((loaded.ship.cargo_amount(Resource::IronOre) - 30.0).abs() < 0.01);
+        assert!((loaded.ship.cargo_amount(Resource::Electronics) - 10.0).abs() < 0.01);
+
+        // Verify missions
+        assert_eq!(loaded.active_missions.len(), 2);
+        assert_eq!(loaded.active_missions[0].description, "Test passenger");
+        assert_eq!(loaded.active_missions[1].description, "Test delivery");
+
+        // Verify stats
+        assert_eq!(loaded.stats.trades_completed, 15);
+        assert_eq!(loaded.stats.missions_completed, 7);
+        // 3 explicitly added + starting body (already in set from Game::new)
+        assert!(loaded.stats.bodies_visited.len() >= 3);
+        assert_eq!(loaded.stats.upgrades_purchased, 2);
+        assert_eq!(loaded.stats.ships_bought, 1);
+
+        // Verify tech
+        assert!(loaded.tech.has(crate::tech::Tech::AdvancedPropulsion));
+        assert!(loaded.tech.has(crate::tech::Tech::StructuralEngineering));
+        assert!(!loaded.tech.has(crate::tech::Tech::LifeSupport));
+
+        // Verify pending transit event
+        assert!(loaded.pending_transit_event.is_some());
+        assert_eq!(loaded.pending_transit_event.as_ref().unwrap().description, "Salvage spotted");
+
+        // Verify news
+        assert!(!loaded.news_feed.is_empty());
+        assert_eq!(loaded.news_feed[0].headline, "Test headline");
+
+        // Verify player age
+        assert!((loaded.player_age.bio_age_years() - 30.0).abs() < 0.1);
+
+        // Now save the loaded game again and verify round-trip stability
+        let path2 = temp_save_path("comprehensive_rt2");
+        let _ = fs::remove_file(&path2);
+        let mut loaded_mut = loaded;
+        save_game(&mut loaded_mut, &path2).unwrap();
+        let loaded2 = load_game(&path2).unwrap();
+
+        // Key fields should be identical after double round-trip
+        assert!((loaded2.time - 1_234_567.89).abs() < 0.01);
+        assert!((loaded2.ship.credits - 99_999.0).abs() < 0.01);
+        assert_eq!(loaded2.active_missions.len(), 2);
+        assert_eq!(loaded2.stats.trades_completed, 15);
+        assert!(loaded2.tech.has(crate::tech::Tech::AdvancedPropulsion));
+        assert!(loaded2.is_tutorial);
+
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&path2);
+    }
+
+    /// Test save/load with multiple different seeds to catch seed-dependent issues.
+    #[test]
+    fn test_save_load_multiple_seeds() {
+        for seed in [1_u64, 42, 100, 999, 12345] {
+            let path = temp_save_path(&format!("seed_{seed}"));
+            let _ = fs::remove_file(&path);
+
+            let expected_credits = ((seed % 100) as f64).mul_add(100.0, 1000.0);
+            let mut game = Game::new(seed);
+            game.time = 50_000.0;
+            game.ship.credits = expected_credits;
+            game.ship.add_cargo(Resource::Water, 10.0);
+
+            save_game(&mut game, &path).unwrap();
+            let loaded = load_game(&path).unwrap();
+
+            assert_eq!(loaded.seed, seed);
+            assert!((loaded.time - 50_000.0).abs() < 0.01);
+            assert!((loaded.ship.credits - expected_credits).abs() < 0.01);
+            assert!((loaded.ship.cargo_amount(Resource::Water) - 10.0).abs() < 0.01);
+            assert_eq!(loaded.system.bodies.len(), game.system.bodies.len());
+
+            let _ = fs::remove_file(&path);
+        }
+    }
 }

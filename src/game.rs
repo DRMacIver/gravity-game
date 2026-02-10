@@ -5576,4 +5576,260 @@ mod tests {
         // Different seed → different systems (very unlikely to match)
         assert_ne!(game1.system.bodies.len(), game2.system.bodies.len());
     }
+
+    /// State machine invariants: exercise all state transitions and check constraints.
+    #[test]
+    fn test_state_machine_invariants_under_actions() {
+        fn check_invariants(game: &Game) {
+            assert!(game.ship.credits >= 0.0);
+            assert!(game.ship.fuel >= 0.0);
+            assert!(game.ship.fuel <= game.ship.fuel_capacity + 0.01);
+            assert!(game.time >= 0.0);
+            let total_cargo: f64 = game.ship.cargo.iter().map(|c| c.amount_kg).sum();
+            assert!(total_cargo <= game.ship.cargo_capacity + 0.01);
+            match game.state {
+                GameState::Docked => assert!(game.docked_at.is_some()),
+                GameState::InTransit { .. } => assert!(game.docked_at.is_none()),
+                GameState::TransferSelect { .. } => {}
+            }
+        }
+
+        let mut game = Game::new_tutorial();
+        check_invariants(&game);
+
+        // Buy and sell resources
+        game.trade_amount = 50.0;
+        game.buy_resource(crate::economy::Resource::Water);
+        check_invariants(&game);
+        game.trade_amount = 50.0;
+        game.sell_resource(crate::economy::Resource::Water);
+        check_invariants(&game);
+
+        // Accept an event if available
+        if !game.available_events.is_empty() {
+            game.accept_event(0);
+            check_invariants(&game);
+        }
+
+        // Select destination → TransferSelect
+        let inhabited = game.system.inhabited_indices();
+
+        // Generate and accept a contract
+        game.contract_board.contracts.push(crate::contract::Contract {
+            contract_type: crate::contract::ContractType::Hauling {
+                destination: inhabited[1],
+                resource: crate::economy::Resource::Water,
+                amount_kg: 100.0,
+                reward: 5000.0,
+            },
+            description: "Test hauling contract".to_string(),
+            min_reputation: 0.0,
+            posted_at: game.time,
+        });
+        let _ = game.accept_contract(0);
+        check_invariants(&game);
+        game.select_destination(inhabited[1]);
+        check_invariants(&game);
+
+        // Cancel → back to Docked
+        if matches!(game.state, GameState::TransferSelect { .. }) {
+            game.cancel_transfer();
+            check_invariants(&game);
+        }
+
+        // Select and launch → InTransit
+        game.select_destination(inhabited[1]);
+        if matches!(game.state, GameState::TransferSelect { .. }) {
+            game.launch_transfer();
+            check_invariants(&game);
+        }
+
+        // If in transit, complete it
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let t = transfer.travel_time;
+            game.update(t + 1.0);
+            check_invariants(&game);
+        }
+
+        // Should be docked again
+        assert!(matches!(game.state, GameState::Docked));
+        check_invariants(&game);
+
+        // Run many random update ticks
+        for _ in 0..50 {
+            game.update(100.0);
+            check_invariants(&game);
+        }
+    }
+
+    /// Verify that buying and selling resources are inverse operations (up to rounding).
+    #[test]
+    fn test_buy_sell_inverse() {
+        let mut game = Game::new_tutorial();
+        let start_credits = game.ship.credits;
+        let start_cargo: f64 = game.ship.cargo.iter().map(|c| c.amount_kg).sum();
+
+        game.trade_amount = 50.0;
+        game.buy_resource(Resource::Water);
+
+        let mid_credits = game.ship.credits;
+        let mid_cargo: f64 = game.ship.cargo.iter().map(|c| c.amount_kg).sum();
+
+        assert!(mid_credits < start_credits);
+        assert!(mid_cargo > start_cargo);
+
+        game.trade_amount = 50.0;
+        game.sell_resource(Resource::Water);
+
+        let end_cargo: f64 = game.ship.cargo.iter().map(|c| c.amount_kg).sum();
+        assert!((end_cargo - start_cargo).abs() < 0.01);
+    }
+
+    /// Verify economy equilibrium: every resource is available somewhere, prices bounded.
+    #[test]
+    fn test_economy_equilibrium_across_system() {
+        for seed in [42_u64, 1, 100, 9999] {
+            let game = Game::new(seed);
+            let inhabited = game.system.inhabited_indices();
+
+            for resource in crate::economy::ALL_RESOURCES {
+                let found = inhabited.iter().any(|&idx| {
+                    game.system.bodies[idx]
+                        .market
+                        .as_ref()
+                        .is_some_and(|m| m.entries.iter().any(|e| e.resource == *resource))
+                });
+                assert!(found, "Resource {} not in any market", resource.name());
+            }
+
+            for &idx in &inhabited {
+                if let Some(market) = &game.system.bodies[idx].market {
+                    for entry in &market.entries {
+                        assert!(entry.buy_price() > 0.0);
+                        assert!(entry.sell_price() > 0.0);
+                        assert!(entry.buy_price() >= entry.sell_price());
+                        assert!(entry.supply >= 0.0 && entry.supply <= 5000.0);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Verify a tutorial game can be programmatically driven through early steps.
+    #[test]
+    fn test_tutorial_completion_driven() {
+        use crate::tutorial::{TutorialPhase, TutorialStep};
+
+        let mut game = Game::new_tutorial();
+        let mut tutorial = crate::tutorial::TutorialState::new(game.camera.center);
+
+        // Advance through intro pages
+        assert!(tutorial.is_intro());
+        for _ in 0..4 {
+            tutorial.advance_intro();
+        }
+        assert_eq!(tutorial.phase, TutorialPhase::Playing);
+
+        // Step 1: Welcome — advance timer
+        assert_eq!(tutorial.step, TutorialStep::Welcome);
+        tutorial.step_timer = 3.0;
+        assert!(tutorial.check_advance(&game));
+        tutorial.advance_with_credits(game.ship.credits);
+
+        // Step 2: ViewMarket
+        assert_eq!(tutorial.step, TutorialStep::ViewMarket);
+        game.active_modal = Some(Modal::Market);
+        tutorial.step_timer = 2.0;
+        assert!(tutorial.check_advance(&game));
+        tutorial.advance_with_credits(game.ship.credits);
+
+        // Step 3: BuyGoods
+        assert_eq!(tutorial.step, TutorialStep::BuyGoods);
+        game.trade_amount = 100.0;
+        game.buy_resource(Resource::Water);
+        assert!(tutorial.check_advance(&game));
+        tutorial.advance_with_credits(game.ship.credits);
+
+        // Step 4: MapNavigation
+        assert_eq!(tutorial.step, TutorialStep::MapNavigation);
+        game.camera.center.x += 1e9;
+        tutorial.step_timer = 2.0;
+        assert!(tutorial.check_advance(&game));
+        tutorial.advance_with_credits(game.ship.credits);
+
+        // Step 5: SelectDestination
+        assert_eq!(tutorial.step, TutorialStep::SelectDestination);
+        let inhabited = game.system.inhabited_indices();
+        game.select_destination(inhabited[1]);
+        assert!(tutorial.check_advance(&game));
+        tutorial.advance_with_credits(game.ship.credits);
+
+        // Step 6: LaunchTransfer
+        assert_eq!(tutorial.step, TutorialStep::LaunchTransfer);
+        if matches!(game.state, GameState::TransferSelect { .. }) {
+            game.launch_transfer();
+        }
+        if matches!(game.state, GameState::InTransit { .. }) {
+            assert!(tutorial.check_advance(&game));
+            tutorial.advance_with_credits(game.ship.credits);
+
+            // Step 7: InTransit — complete
+            assert_eq!(tutorial.step, TutorialStep::InTransit);
+            if let GameState::InTransit { ref transfer, .. } = game.state {
+                let t = transfer.travel_time;
+                game.update(t + 1.0);
+            }
+            tutorial.step_timer = 1.0;
+            if matches!(game.state, GameState::Docked) {
+                assert!(tutorial.check_advance(&game));
+                tutorial.advance_with_credits(game.ship.credits);
+
+                // Step 8: SellGoods
+                assert_eq!(tutorial.step, TutorialStep::SellGoods);
+                tutorial.step_credits = game.ship.credits;
+                game.trade_amount = 100.0;
+                game.sell_resource(Resource::Water);
+                if game.ship.credits > tutorial.step_credits {
+                    assert!(tutorial.check_advance(&game));
+                    tutorial.advance_with_credits(game.ship.credits);
+                }
+            }
+        }
+
+        // Verify meaningful progress
+        assert!(tutorial.step_number() >= 5);
+    }
+
+    /// Test that market prices change after player trades (supply/demand).
+    #[test]
+    fn test_market_supply_demand_dynamics() {
+        let mut game = Game::new_tutorial();
+        let body_idx = game.docked_at.unwrap();
+        let initial_buy = game.system.bodies[body_idx]
+            .market
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .find(|e| e.resource == Resource::Water)
+            .unwrap()
+            .buy_price();
+
+        for _ in 0..5 {
+            game.trade_amount = 50.0;
+            game.buy_resource(Resource::Water);
+        }
+
+        let after_buy = game.system.bodies[body_idx]
+            .market
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .find(|e| e.resource == Resource::Water)
+            .unwrap()
+            .buy_price();
+
+        assert!(after_buy >= initial_buy);
+    }
 }
