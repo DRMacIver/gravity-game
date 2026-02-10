@@ -101,20 +101,20 @@ async fn phase_main_menu(screenshots: &mut Vec<Snapshot>) {
     // Menu button coverage: disabled, enabled non-hovered, hovered, clicked
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     // Disabled button
-    let result = menu_button(100.0, 100.0, 260.0, 44.0, "DISABLED", false, &input);
+    let result = menu_button(100.0, 100.0, 260.0, 46.0, "DISABLED", false, &input);
     assert!(!result);
     // Enabled, not hovered (mouse at 0,0)
-    let result = menu_button(100.0, 200.0, 260.0, 44.0, "ENABLED", true, &input);
+    let result = menu_button(100.0, 200.0, 260.0, 46.0, "ENABLED", true, &input);
     assert!(!result);
     // Hovered (mouse inside button area)
     let hover_input = InputState::empty(0.016).with_mouse_pos(200.0, 320.0);
-    let result = menu_button(100.0, 300.0, 260.0, 44.0, "HOVERED", true, &hover_input);
+    let result = menu_button(100.0, 300.0, 260.0, 46.0, "HOVERED", true, &hover_input);
     assert!(!result);
     // Clicked
     let click_input = InputState::empty(0.016)
         .with_mouse_pos(200.0, 420.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    let result = menu_button(100.0, 400.0, 260.0, 44.0, "CLICKED", true, &click_input);
+    let result = menu_button(100.0, 400.0, 260.0, 46.0, "CLICKED", true, &click_input);
     assert!(result);
     capture_screenshot(screenshots, "menu_buttons");
     next_frame().await;
@@ -135,7 +135,7 @@ async fn phase_main_menu(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // Click on TUTORIAL button (3rd button)
-    let tut_y = 2.0f32.mul_add(44.0 + 12.0, btn_y);
+    let tut_y = 2.0f32.mul_add(46.0 + 12.0, btn_y);
     let click_input = InputState::empty(0.016)
         .with_mouse_pos(btn_x + 130.0, tut_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -145,7 +145,7 @@ async fn phase_main_menu(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // Click on CONTINUE button (2nd button, with save)
-    let cont_y = btn_y + 44.0 + 12.0;
+    let cont_y = btn_y + 46.0 + 12.0;
     let click_input = InputState::empty(0.016)
         .with_mouse_pos(btn_x + 130.0, cont_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -155,7 +155,7 @@ async fn phase_main_menu(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // Click on SCENARIOS button (4th button)
-    let scen_y = 3.0f32.mul_add(44.0 + 12.0, btn_y);
+    let scen_y = 3.0f32.mul_add(46.0 + 12.0, btn_y);
     let click_input = InputState::empty(0.016)
         .with_mouse_pos(btn_x + 130.0, scen_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -165,7 +165,7 @@ async fn phase_main_menu(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // Click on QUIT button (5th button)
-    let quit_y = 4.0f32.mul_add(44.0 + 12.0, btn_y);
+    let quit_y = 4.0f32.mul_add(46.0 + 12.0, btn_y);
     let click_input = InputState::empty(0.016)
         .with_mouse_pos(btn_x + 130.0, quit_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -2327,7 +2327,7 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     // Additional modal-coordinate coverage for button click handlers
     // =====================================================================
     // Modal coordinates at 800x600: mx=40, my=30, content_y=68, mw=720, mh=502, bottom=570
-    // Action bar: bar_y = 600 - 28 - 42 = 530, btn_y = 530 + 6 = 536
+    // Action bar: bar_y = 600 - 28 - 44 = 528, btn_y = 528 + 7 = 535
     // Buttons at start_x=200, btn_w=80, gap=4 → Market=200, Missions=284, Ship=368, etc.
 
     // --- 1. Action bar button open (covers lines 1156-1157) ---
@@ -2336,9 +2336,9 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     game.state = GameState::Docked;
     game.docked_at = Some(game.docked_at.unwrap_or_else(|| game.system.inhabited_indices()[0]));
     game.active_modal = None;
-    // Market button center: (200 + 40, 536 + 15) = (240, 551)
+    // Market button center: (200 + 40, 535 + 15) = (240, 550)
     let action_click = InputState::empty(0.016)
-        .with_mouse_pos(240.0, 551.0)
+        .with_mouse_pos(240.0, 550.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     run_game_frame(&mut game, &action_click);
     next_frame().await;
@@ -3055,7 +3055,7 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // 3. MainMenu → Tutorial
-    let tut_y = 2.0f32.mul_add(44.0 + 12.0, btn_y);
+    let tut_y = 2.0f32.mul_add(46.0 + 12.0, btn_y);
     let tut_click = InputState::empty(0.016)
         .with_mouse_pos(btn_x + 130.0, tut_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -3082,7 +3082,7 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // 5. MainMenu → Scenarios
-    let scen_y = 3.0f32.mul_add(44.0 + 12.0, btn_y);
+    let scen_y = 3.0f32.mul_add(46.0 + 12.0, btn_y);
     let scen_click = InputState::empty(0.016)
         .with_mouse_pos(btn_x + 130.0, scen_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -3102,7 +3102,7 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // 7. MainMenu → Continue (with save file)
-    let cont_y = btn_y + 44.0 + 12.0;
+    let cont_y = btn_y + 46.0 + 12.0;
     let cont_click = InputState::empty(0.016)
         .with_mouse_pos(btn_x + 130.0, cont_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -3140,7 +3140,7 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
 
     // 11. MainMenu → Quit
     screen = AppScreen::MainMenu;
-    let quit_y = 4.0f32.mul_add(44.0 + 12.0, btn_y);
+    let quit_y = 4.0f32.mul_add(46.0 + 12.0, btn_y);
     let quit_click = InputState::empty(0.016)
         .with_mouse_pos(btn_x + 130.0, quit_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
