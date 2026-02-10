@@ -1286,17 +1286,35 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
     assert!(matches!(game.state, GameState::InTransit { .. }), "transit should survive tiny dt");
     next_frame().await;
 
-    // --- Click "Change Destination" button while in transit (covers render.rs change_course) ---
-    // Button position: y = 5 + 34 + 26 + 4*LINE_H = 185, x = px + 8 = 403, w=384, h=26
-    // Button center: (595, 198)
-    let change_dest_click = InputState::empty(0.001)
-        .with_mouse_pos(595.0, 198.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    run_game_frame(&mut game, &change_dest_click);
+    // --- Divert transit via API (covers divert_transit path) ---
+    game.ship.exhaust_velocity = 500_000.0;
+    game.ship.fuel = 100_000.0;
+    game.ship.fuel_capacity = 100_000.0;
+    let divert_to = *inhabited.iter().find(|&&i| i != cam_from && i != cam_to).unwrap();
+    game.divert_transit(divert_to);
+    assert!(matches!(game.state, GameState::InTransit { .. }));
+
+    // --- Click inhabited body during transit (covers handle_body_click InTransit branch) ---
+    // Offset camera so the target body appears in the left half (avoiding panel at x >= 395)
+    let click_target = *inhabited.iter().find(|&&i| i != cam_from && i != divert_to).unwrap();
+    let body_pos = game.system.body_position(click_target, game.time);
+    let sw = screen_width();
+    let sh = screen_height();
+    // Shift camera right so body renders at ~x=200 (left of panel)
+    game.camera.center =
+        glam::DVec2::new(body_pos.x + f64::from(sw / 4.0) * game.camera.zoom, body_pos.y);
+    let (bx, by) = game.camera.world_to_screen(body_pos, sw, sh);
+    // Press + release in same frame triggers handle_body_click
+    let body_click = InputState::empty(0.001)
+        .with_mouse_pos(bx, by)
+        .with_mouse_btn_pressed(MouseButton::Left)
+        .with_mouse_btn_released(MouseButton::Left);
+    run_game_frame(&mut game, &body_click);
     next_frame().await;
-    // change_course() sets state to Docked and docked_at to `from`
-    assert!(matches!(game.state, GameState::Docked));
-    assert_eq!(game.docked_at, Some(cam_from));
+
+    // Restore docked state for subsequent tests
+    game.state = GameState::Docked;
+    game.docked_at = Some(cam_from);
     game.paused = true;
 
     // --- Click CANCEL button in TransferSelect (covers line 1195) ---
@@ -2648,20 +2666,23 @@ async fn phase_normal_game(screenshots: &mut Vec<Snapshot>) {
         game.scenario_progress = None;
     }
 
-    // --- 11. Mid-transit course change (covers lines 2607-2617) ---
-    // Transit panel y layout (LINE_H=30): 5 + 34(header) + 26(progress) + 30(ETA) + 30(warp)
-    //   + 30(fuel) + 30(age) = 185. Button at (px + 8, 185, PANEL_W - 16, 26), center (px + 200, 198)
+    // --- 11. Mid-transit diversion (covers divert_transit + transit UI hint text) ---
     game.state = GameState::Docked;
     game.active_modal = None;
     game.docked_at = Some(game.docked_at.unwrap_or_else(|| game.system.inhabited_indices()[0]));
     game.ship.nav_level = 1;
-    game.ship.fuel = game.ship.fuel_capacity;
+    game.ship.exhaust_velocity = 500_000.0;
+    game.ship.fuel = 100_000.0;
+    game.ship.fuel_capacity = 100_000.0;
     let inhabited_for_transit = game.system.inhabited_indices();
+    let transit_from = game.docked_at.unwrap();
     let transit_dest = *inhabited_for_transit.iter().find(|&&i| Some(i) != game.docked_at).unwrap();
     game.select_destination(transit_dest);
     game.launch_transfer();
-    // Use change_course() API directly to cover render.rs button handler path
-    game.change_course();
+    // Divert to a third body — physics-correct course change
+    let divert_dest =
+        *inhabited_for_transit.iter().find(|&&i| i != transit_from && i != transit_dest).unwrap();
+    game.divert_transit(divert_dest);
     // Render a frame to exercise transit UI if launch succeeded
     run_game_frame(&mut game, &InputState::empty(0.016));
     next_frame().await;

@@ -805,6 +805,8 @@ fn handle_body_click(game: &mut Game, mx: f32, my: f32, sw: f32, sh: f32) {
         let body = &game.system.bodies[idx];
         if matches!(game.state, GameState::Docked) && body.inhabited {
             game.select_destination(idx);
+        } else if matches!(game.state, GameState::InTransit { .. }) && body.inhabited {
+            game.divert_transit(idx);
         } else if !body.inhabited && body.body_type != BodyType::Star {
             let name = body.name.clone();
             game.notify(format!("{name} — uninhabited"), crate::game::NotificationLevel::Info, 3.0);
@@ -2532,7 +2534,7 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
     }
 }
 
-fn draw_transit_ui(game: &mut Game, px: f32, _sh: f32, input: &InputState) {
+fn draw_transit_ui(game: &Game, px: f32, _sh: f32, _input: &InputState) {
     let (to, elapsed, total_time) = match &game.state {
         GameState::InTransit { to, ref transfer, elapsed, .. } => {
             (*to, *elapsed, transfer.travel_time)
@@ -2593,17 +2595,8 @@ fn draw_transit_ui(game: &mut Game, px: f32, _sh: f32, input: &InputState) {
     draw_text(&format!("Age: {bio:.1}{aging_str}"), px + 8.0, y + 14.0, 18.0, DIM_TEXT);
     y += LINE_H;
 
-    // Change destination button (mid-transit course change)
-    if simple_button(
-        px + 8.0,
-        y,
-        PANEL_W - 16.0,
-        26.0,
-        "Change Destination (20% fuel penalty)",
-        input,
-    ) {
-        game.change_course();
-    }
+    // Hint: click a body on the map to divert mid-transit
+    draw_text("Click a body to change course (+20% dv)", px + 8.0, y + 14.0, 18.0, DIM_TEXT);
 }
 
 fn draw_notifications(game: &Game) {

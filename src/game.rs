@@ -1213,21 +1213,9 @@ impl Game {
         }
     }
 
-    /// Abort current transit: dock back at origin with a 20% fuel penalty.
-    pub fn change_course(&mut self) {
-        if let GameState::InTransit { from, .. } = self.state {
-            let fuel_penalty = self.ship.fuel * 0.2;
-            self.ship.fuel = (self.ship.fuel - fuel_penalty).max(0.0);
-            self.stats.fuel_consumed += fuel_penalty;
-            self.docked_at = Some(from);
-            self.state = GameState::Docked;
-            self.paused = true;
-            self.notify(
-                "Course changed — 20% fuel penalty applied",
-                NotificationLevel::Warning,
-                4.0,
-            );
-        }
+    /// Change course mid-transit: compute a new trajectory to `selected_body`.
+    pub fn change_course(&mut self) -> bool {
+        self.selected_body.is_some_and(|dest| self.divert_transit(dest))
     }
 
     pub fn buy_resource(&mut self, resource: Resource) {
@@ -2172,21 +2160,31 @@ mod tests {
     #[test]
     fn test_change_course() {
         let mut game = Game::new_tutorial();
-        game.select_destination(2);
+        game.ship.exhaust_velocity = 500_000.0;
+        game.ship.fuel = 100_000.0;
+        game.ship.fuel_capacity = 100_000.0;
+        let inhabited = game.system.inhabited_indices();
+        let start = game.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != start).unwrap();
+        game.select_destination(dest);
         game.launch_transfer();
         assert!(matches!(game.state, GameState::InTransit { .. }));
+        // Pick a third body to divert to
+        let divert_to = *inhabited.iter().find(|&&i| i != start && i != dest).unwrap();
+        game.selected_body = Some(divert_to);
         let fuel_before = game.ship.fuel;
-        game.change_course();
-        assert!(matches!(game.state, GameState::Docked));
-        assert!(game.paused);
+        let ok = game.change_course();
+        // Diversion should succeed — still in transit with new destination
+        assert!(ok);
+        assert!(matches!(game.state, GameState::InTransit { to, .. } if to == divert_to));
         assert!(game.ship.fuel < fuel_before);
-        assert!(game.docked_at.is_some());
     }
 
     #[test]
     fn test_change_course_noop_when_docked() {
         let mut game = Game::new_tutorial();
-        game.change_course();
+        let ok = game.change_course();
+        assert!(!ok);
         assert!(matches!(game.state, GameState::Docked));
     }
 
@@ -5180,7 +5178,9 @@ mod tests {
     #[test]
     fn test_invariants_through_full_cycle() {
         let mut game = Game::new_tutorial();
-        game.ship.fuel = game.ship.fuel_capacity;
+        game.ship.exhaust_velocity = 500_000.0;
+        game.ship.fuel = 100_000.0;
+        game.ship.fuel_capacity = 100_000.0;
         assert_state_invariants(&game);
 
         // Select destination
@@ -5204,14 +5204,16 @@ mod tests {
         assert!(matches!(game.state, GameState::InTransit { .. }));
 
         // Update partway
+        game.time_warp = 1.0;
         game.update(0.1);
         assert_state_invariants(&game);
 
-        // Change course (return to origin)
+        // Change course to a third inhabited body
+        let divert_to = *inhabited.iter().find(|&&i| i != start && i != dest).unwrap();
+        game.selected_body = Some(divert_to);
         game.change_course();
         assert_state_invariants(&game);
-        assert!(matches!(game.state, GameState::Docked));
-        assert_eq!(game.docked_at, Some(start));
+        assert!(matches!(game.state, GameState::InTransit { .. }));
     }
 
     #[test]
@@ -5282,7 +5284,8 @@ mod tests {
         let mut game = Game::new_tutorial();
         let fuel_before = game.ship.fuel;
         // Change course from Docked — should be no-op
-        game.change_course();
+        let ok = game.change_course();
+        assert!(!ok);
         assert!(matches!(game.state, GameState::Docked));
         assert!((game.ship.fuel - fuel_before).abs() < f64::EPSILON);
     }
@@ -6022,7 +6025,9 @@ mod tests {
                 }
                 3 => game.cancel_transfer(),
                 4 => game.launch_transfer(),
-                5 => game.change_course(),
+                5 => {
+                    game.change_course();
+                }
                 6 => {
                     // Accept event
                     if !game.available_events.is_empty() {
@@ -6852,22 +6857,27 @@ mod tests {
     #[test]
     fn test_state_invariants_change_course() {
         let mut game = Game::new_tutorial();
+        game.ship.exhaust_velocity = 500_000.0;
+        game.ship.fuel = 100_000.0;
+        game.ship.fuel_capacity = 100_000.0;
         let inhabited = game.system.inhabited_indices();
-        let dest = *inhabited.iter().find(|&&i| i != game.docked_at.unwrap()).unwrap();
+        let start = game.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != start).unwrap();
 
         game.select_destination(dest);
         game.launch_transfer();
         assert_invariants(&game);
 
-        // Change course mid-transit
+        // Change course mid-transit to a third body
         if matches!(game.state, GameState::InTransit { .. }) {
-            game.update(100.0); // small step
+            game.time_warp = 1.0;
+            game.update(0.1); // small step
             assert_invariants(&game);
+            let divert_to = *inhabited.iter().find(|&&i| i != start && i != dest).unwrap();
+            game.selected_body = Some(divert_to);
             game.change_course();
             assert_invariants(&game);
-            // After change_course, should be Docked with fuel penalty applied
-            assert!(matches!(game.state, GameState::Docked));
-            assert!(game.docked_at.is_some());
+            assert!(matches!(game.state, GameState::InTransit { .. }));
         }
     }
 
