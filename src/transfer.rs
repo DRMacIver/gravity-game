@@ -1541,6 +1541,69 @@ mod tests {
     }
 
     #[test]
+    fn test_interpolate_empty_waypoints() {
+        let result = interpolate_position(&[], 0.5);
+        assert!(result.x.abs() < f64::EPSILON);
+        assert!(result.y.abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_interpolate_single_waypoint() {
+        let waypoints = vec![DVec2::new(AU, AU)];
+        let at_zero = interpolate_position(&waypoints, 0.0);
+        let at_half = interpolate_position(&waypoints, 0.5);
+        let at_one = interpolate_position(&waypoints, 1.0);
+        assert!((at_zero.x - AU).abs() < 1.0);
+        assert!((at_half.x - AU).abs() < 1.0);
+        assert!((at_one.x - AU).abs() < 1.0);
+    }
+
+    #[test]
+    fn test_interpolate_negative_fraction() {
+        let waypoints = vec![DVec2::new(0.0, 0.0), DVec2::new(AU, 0.0)];
+        let result = interpolate_position(&waypoints, -0.5);
+        // Negative fraction treated as <= 0.0 → returns first waypoint
+        assert!(result.distance(waypoints[0]) < 1.0);
+    }
+
+    #[test]
+    fn test_interpolate_fraction_above_one() {
+        let waypoints = vec![DVec2::new(0.0, 0.0), DVec2::new(AU, 0.0)];
+        let result = interpolate_position(&waypoints, 1.5);
+        // fraction >= 1.0 → returns last waypoint
+        assert!(result.distance(*waypoints.last().unwrap()) < 1.0);
+    }
+
+    #[test]
+    fn test_prograde_direction_zero_velocity() {
+        // When velocity is near zero, should use position-derived direction
+        let pos = DVec2::new(AU, 0.0);
+        let vel = DVec2::new(0.0, 0.0);
+        let dir = prograde_direction(pos, vel);
+        // Should be perpendicular to radial: (-y, x)/r → (0, 1)
+        assert!(dir.x.abs() < 0.01);
+        assert!((dir.y - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_prograde_direction_zero_position_and_velocity() {
+        // Edge case: both position and velocity are zero → fallback to X
+        let pos = DVec2::new(0.0, 0.0);
+        let vel = DVec2::new(0.0, 0.0);
+        let dir = prograde_direction(pos, vel);
+        assert!((dir.x - 1.0).abs() < f64::EPSILON);
+        assert!(dir.y.abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_escape_delta_v_for_star_body() {
+        // Star itself (bodies[0]) has no parent → returns 0
+        let system = SolarSystem::generate_tutorial();
+        let dv = escape_delta_v(&system, 0);
+        assert!(dv.abs() < f64::EPSILON);
+    }
+
+    #[test]
     fn test_find_min_energy_time_returns_valid_result() {
         let system = SolarSystem::generate_tutorial();
         let star_mass = system.star_mass;

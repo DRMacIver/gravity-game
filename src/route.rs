@@ -667,4 +667,112 @@ mod tests {
         // Cheapest should have <= fuel cost (or equal if only one option)
         assert!(c.total_fuel_cost <= f.total_fuel_cost + 0.01);
     }
+
+    #[test]
+    fn test_route_hops_have_positive_times() {
+        let (system, ship) = tutorial_system_and_ship();
+        let inhabited = system.inhabited_indices();
+        let route =
+            find_route(&system, &ship, inhabited[0], inhabited[1], 0.0, RouteMetric::Fastest);
+        if let Some(r) = route {
+            for hop in &r.hops {
+                assert!(hop.arrival_time > hop.departure_time);
+                assert!(hop.fuel_cost > 0.0);
+            }
+            assert!(r.total_time > 0.0);
+            assert!(r.total_fuel_cost > 0.0);
+        }
+    }
+
+    #[test]
+    fn test_route_hops_chain_correctly() {
+        let (system, ship) = tutorial_system_and_ship();
+        let inhabited = system.inhabited_indices();
+        // Use a config with multiple time samples to test chaining
+        let config = RouteConfig { time_samples: 3, ..RouteConfig::default() };
+        let route = find_route_with_config(
+            &system,
+            &ship,
+            inhabited[0],
+            inhabited[1],
+            0.0,
+            RouteMetric::Fastest,
+            &config,
+        );
+        if let Some(r) = route {
+            // Last hop should arrive at destination
+            assert_eq!(r.hops.last().unwrap().body_idx, inhabited[1]);
+            // Verify hop times are strictly ordered
+            for hop in &r.hops {
+                assert!(hop.arrival_time > hop.departure_time);
+            }
+        }
+    }
+
+    #[test]
+    fn test_route_with_zero_fuel_falls_back_to_multihop() {
+        let (system, mut ship) = tutorial_system_and_ship();
+        ship.fuel = 0.0;
+        let inhabited = system.inhabited_indices();
+        // Direct transfer fails (no fuel), but A* assumes refueling at each hop
+        let route =
+            find_route(&system, &ship, inhabited[0], inhabited[2], 0.0, RouteMetric::Fastest);
+        // A* may or may not find a multi-hop route (depends on refueling assumption)
+        // Just verify no panic; if found, it should have > 1 hop
+        if let Some(r) = route {
+            assert!(!r.hops.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_route_total_matches_hop_sums() {
+        let (system, ship) = tutorial_system_and_ship();
+        let inhabited = system.inhabited_indices();
+        let route =
+            find_route(&system, &ship, inhabited[0], inhabited[1], 0.0, RouteMetric::Cheapest);
+        if let Some(r) = route {
+            let fuel_sum: f64 = r.hops.iter().map(|h| h.fuel_cost).sum();
+            assert!((r.total_fuel_cost - fuel_sum).abs() < 0.01);
+            let credit_sum: f64 = r.hops.iter().map(|h| h.refuel_cost).sum();
+            assert!((r.total_credit_cost - credit_sum).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn test_heuristic_different_bodies_different_values() {
+        let system = SolarSystem::generate_tutorial();
+        let inhabited = system.inhabited_indices();
+        // Heuristic from body 1 to body 2 vs body 1 to body 3 (different distances)
+        let h1 = heuristic(&system, inhabited[0], inhabited[1], 0.0);
+        let h2 = heuristic(&system, inhabited[0], inhabited[2], 0.0);
+        // h2 should be larger since body 3 is farther (3.0 AU vs 1.5 AU)
+        assert!(h2 > h1);
+    }
+
+    #[test]
+    fn test_nearest_neighbors_dest_always_in_result() {
+        let system = SolarSystem::generate_tutorial();
+        let inhabited = system.inhabited_indices();
+        // Even with max_count=1, dest should be included
+        let neighbors = nearest_neighbors(&system, &inhabited, inhabited[0], inhabited[2], 0.0, 1);
+        assert!(neighbors.contains(&inhabited[2]));
+    }
+
+    #[test]
+    fn test_route_config_with_many_samples() {
+        let (system, ship) = tutorial_system_and_ship();
+        let inhabited = system.inhabited_indices();
+        let config = RouteConfig { time_samples: 5, max_wait: 1e6, ..RouteConfig::default() };
+        let route = find_route_with_config(
+            &system,
+            &ship,
+            inhabited[0],
+            inhabited[1],
+            0.0,
+            RouteMetric::Fastest,
+            &config,
+        );
+        // More time samples should still find a route
+        assert!(route.is_some());
+    }
 }

@@ -6787,4 +6787,50 @@ mod tests {
             "got +{change} credits, but discovery bonus is {bonus} (should not apply again)"
         );
     }
+
+    #[test]
+    fn test_select_destination_uninhabited_body_is_noop() {
+        let mut game = Game::new_tutorial();
+        // Body 0 is the star (uninhabited)
+        let state_before = matches!(game.state, GameState::Docked);
+        assert!(state_before);
+        game.select_destination(0);
+        // Should still be docked — uninhabited body rejected
+        assert!(matches!(game.state, GameState::Docked));
+    }
+
+    #[test]
+    fn test_select_destination_same_body_is_noop() {
+        let mut game = Game::new_tutorial();
+        let docked = game.docked_at.unwrap();
+        game.select_destination(docked);
+        // Should still be docked — can't select same body
+        assert!(matches!(game.state, GameState::Docked));
+    }
+
+    #[test]
+    fn test_select_destination_not_docked_is_noop() {
+        let mut game = Game::new_tutorial();
+        game.docked_at = None;
+        game.select_destination(2);
+        // Should still be in initial state
+        assert!(matches!(game.state, GameState::Docked));
+    }
+
+    #[test]
+    fn test_cancel_transfer_when_docked_is_noop() {
+        let mut game = Game::new_tutorial();
+        assert!(matches!(game.state, GameState::Docked));
+        game.cancel_transfer();
+        assert!(matches!(game.state, GameState::Docked));
+    }
+
+    #[test]
+    fn test_launch_transfer_when_docked_is_noop() {
+        let mut game = Game::new_tutorial();
+        assert!(matches!(game.state, GameState::Docked));
+        // Launching without selecting a destination should be no-op
+        game.launch_transfer();
+        assert!(matches!(game.state, GameState::Docked));
+    }
 }
