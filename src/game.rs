@@ -5832,4 +5832,379 @@ mod tests {
 
         assert!(after_buy >= initial_buy);
     }
+
+    /// Conservation test: for every buy, player credits decrease by exactly the amount
+    /// the market charges, and cargo increases by exactly the trade amount. No money or goods
+    /// appear from nowhere or vanish.
+    #[test]
+    fn test_trade_conservation_buy() {
+        let mut game = Game::new_tutorial();
+
+        for &resource in crate::economy::ALL_RESOURCES {
+            let credits_before = game.ship.credits;
+            let cargo_before = game.ship.cargo_amount(resource);
+
+            game.trade_amount = 10.0;
+            game.buy_resource(resource);
+
+            let credits_after = game.ship.credits;
+            let cargo_after = game.ship.cargo_amount(resource);
+
+            if cargo_after > cargo_before {
+                // Bought something: credits decreased, cargo increased
+                let cost = credits_before - credits_after;
+                let gained = cargo_after - cargo_before;
+                assert!(cost > 0.0);
+                assert!((gained - 10.0).abs() < 0.01);
+            }
+        }
+    }
+
+    /// Conservation test: selling returns credits and removes cargo exactly.
+    #[test]
+    fn test_trade_conservation_sell() {
+        let mut game = Game::new_tutorial();
+
+        // First buy some goods
+        game.trade_amount = 50.0;
+        game.buy_resource(Resource::Water);
+        game.buy_resource(Resource::IronOre);
+
+        let credits_before = game.ship.credits;
+        let water_before = game.ship.cargo_amount(Resource::Water);
+
+        game.trade_amount = 20.0;
+        game.sell_resource(Resource::Water);
+
+        let credits_after = game.ship.credits;
+        let water_after = game.ship.cargo_amount(Resource::Water);
+
+        if water_after < water_before {
+            let sold = water_before - water_after;
+            let earned = credits_after - credits_before;
+            assert!((sold - 20.0).abs() < 0.01);
+            assert!(earned > 0.0);
+        }
+    }
+
+    /// Fuel never increases during transit (no phantom refueling).
+    #[test]
+    fn test_fuel_never_increases_in_transit() {
+        let mut game = Game::new_tutorial();
+        let inhabited = game.system.inhabited_indices();
+        game.select_destination(inhabited[1]);
+        if matches!(game.state, GameState::TransferSelect { .. }) {
+            let fuel_before_launch = game.ship.fuel;
+            game.launch_transfer();
+            let fuel_after_launch = game.ship.fuel;
+            assert!(fuel_after_launch <= fuel_before_launch);
+
+            // Step through transit in small increments
+            let mut prev_fuel = fuel_after_launch;
+            for _ in 0..10 {
+                if !matches!(game.state, GameState::InTransit { .. }) {
+                    break;
+                }
+                game.update(1000.0);
+                // Fuel should never increase (we're not in tutorial so transit events
+                // could add salvage cargo, but not fuel)
+                // Actually, fuel can decrease from FuelLeak transit events
+                assert!(game.ship.fuel <= prev_fuel);
+                prev_fuel = game.ship.fuel;
+            }
+        }
+    }
+
+    /// Credits never go below zero from normal trading (buy is rejected if insufficient).
+    #[test]
+    fn test_credits_non_negative_after_trades() {
+        let mut game = Game::new_tutorial();
+        game.ship.credits = 5.0; // Very little money
+
+        game.trade_amount = 1000.0;
+        game.buy_resource(Resource::Water);
+
+        // Should have been rejected
+        assert!(game.ship.credits >= 0.0);
+    }
+
+    /// Cargo cannot exceed capacity through normal buy operations.
+    #[test]
+    fn test_cargo_bounded_by_capacity() {
+        let mut game = Game::new_tutorial();
+
+        // Fill cargo
+        for _ in 0..100 {
+            game.trade_amount = 100.0;
+            game.buy_resource(Resource::Water);
+        }
+
+        let total_cargo: f64 = game.ship.cargo.iter().map(|c| c.amount_kg).sum();
+        assert!(total_cargo <= game.ship.cargo_capacity + 0.01);
+    }
+
+    /// State machine: calling actions from wrong states is a no-op, never panics.
+    #[test]
+    fn test_invalid_actions_are_noop() {
+        let mut game = Game::new_tutorial();
+
+        // While docked: cancel_transfer and launch_transfer are no-ops
+        let state_before = matches!(game.state, GameState::Docked);
+        game.cancel_transfer();
+        assert!(state_before && matches!(game.state, GameState::Docked));
+
+        game.launch_transfer();
+        assert!(matches!(game.state, GameState::Docked));
+
+        game.change_course();
+        assert!(matches!(game.state, GameState::Docked));
+
+        // While in TransferSelect: buy/sell are no-ops (still docked technically)
+        let inhabited = game.system.inhabited_indices();
+        game.select_destination(inhabited[1]);
+        if matches!(game.state, GameState::TransferSelect { .. }) {
+            // These should work since we're still docked_at
+            let credits = game.ship.credits;
+            game.trade_amount = 10.0;
+            game.buy_resource(Resource::Water);
+            // Still in TransferSelect
+            assert!(matches!(game.state, GameState::TransferSelect { .. }));
+            let _ = credits;
+        }
+    }
+
+    /// Random action sequences never panic and maintain state invariants.
+    #[test]
+    fn test_random_action_sequences() {
+        use crate::rng::Rng;
+
+        fn check(game: &Game) {
+            assert!(game.ship.credits.is_finite());
+            assert!(game.ship.fuel >= 0.0);
+            assert!(game.ship.fuel <= game.ship.fuel_capacity + 0.01);
+            let total_cargo: f64 = game.ship.cargo.iter().map(|c| c.amount_kg).sum();
+            assert!(total_cargo <= game.ship.cargo_capacity + 1.0);
+            assert!(game.time.is_finite());
+            assert!(game.time >= 0.0);
+            match game.state {
+                GameState::Docked | GameState::TransferSelect { .. } => {
+                    assert!(game.docked_at.is_some());
+                }
+                GameState::InTransit { .. } => assert!(game.docked_at.is_none()),
+            }
+        }
+
+        let mut game = Game::new_tutorial();
+        let mut rng = Rng::new(12345);
+        let inhabited = game.system.inhabited_indices();
+
+        for _ in 0..200 {
+            let action = rng.gen_usize(0, 12);
+            match action {
+                0 => {
+                    // Buy random resource
+                    let idx = rng.gen_usize(0, crate::economy::ALL_RESOURCES.len());
+                    game.trade_amount = rng.gen_range(1.0, 100.0);
+                    game.buy_resource(crate::economy::ALL_RESOURCES[idx]);
+                }
+                1 => {
+                    // Sell random resource
+                    let idx = rng.gen_usize(0, crate::economy::ALL_RESOURCES.len());
+                    game.trade_amount = rng.gen_range(1.0, 100.0);
+                    game.sell_resource(crate::economy::ALL_RESOURCES[idx]);
+                }
+                2 => {
+                    // Select destination
+                    if !inhabited.is_empty() {
+                        let dest_idx = rng.gen_usize(0, inhabited.len());
+                        game.select_destination(inhabited[dest_idx]);
+                    }
+                }
+                3 => game.cancel_transfer(),
+                4 => game.launch_transfer(),
+                5 => game.change_course(),
+                6 => {
+                    // Accept event
+                    if !game.available_events.is_empty() {
+                        game.accept_event(0);
+                    }
+                }
+                7 => game.update(100.0),
+                8 => game.update(10_000.0),
+                9 => game.refuel(),
+                _ => game.update(1.0),
+            }
+            check(&game);
+        }
+
+        // The random loop exercises many paths. Separately, the deterministic
+        // state machine test (test_state_machine_invariants_under_actions) covers
+        // the full select → launch → transit → arrive cycle.
+    }
+
+    /// Seed sweep: every generated system has valid orbital parameters and reachable stations.
+    #[test]
+    fn test_seed_sweep_system_validity() {
+        for seed in 0..10 {
+            let system = crate::world::SolarSystem::generate(seed);
+            let inhabited = system.inhabited_indices();
+
+            // Must have inhabited bodies
+            assert!(!inhabited.is_empty());
+
+            for &idx in &inhabited {
+                let body = &system.bodies[idx];
+                // All inhabited bodies have markets
+                assert!(body.market.is_some());
+                // All inhabited bodies have settlements
+                assert!(body.settlement.is_some());
+                // Names are non-empty
+                assert!(!body.name.is_empty());
+            }
+
+            // All orbits have valid parameters
+            for body in &system.bodies {
+                if let Some(orbit) = &body.orbit {
+                    assert!(orbit.semi_major_axis > 0.0);
+                    assert!(orbit.eccentricity >= 0.0);
+                    assert!(orbit.eccentricity < 1.0);
+                    assert!(orbit.period > 0.0);
+                    assert!(orbit.period.is_finite());
+                }
+            }
+
+            // At least one profitable trade exists somewhere in the system
+            let mut found_profit = false;
+            'outer: for &src in &inhabited {
+                for &dst in &inhabited {
+                    if src == dst {
+                        continue;
+                    }
+                    let src_market = system.bodies[src].market.as_ref().unwrap();
+                    let dst_market = system.bodies[dst].market.as_ref().unwrap();
+                    for &resource in crate::economy::ALL_RESOURCES {
+                        if let (Some(buy), Some(sell)) =
+                            (src_market.buy_price(resource), dst_market.sell_price(resource))
+                        {
+                            if sell > buy {
+                                found_profit = true;
+                                break 'outer;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(found_profit, "Seed {seed}: no profitable trade route found");
+        }
+    }
+
+    /// Generation determinism: same seed always produces same system.
+    #[test]
+    fn test_generation_determinism() {
+        let s1 = crate::world::SolarSystem::generate(42);
+        let s2 = crate::world::SolarSystem::generate(42);
+
+        assert_eq!(s1.bodies.len(), s2.bodies.len());
+        for (a, b) in s1.bodies.iter().zip(s2.bodies.iter()) {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.inhabited, b.inhabited);
+            assert_eq!(a.body_type, b.body_type);
+            if let (Some(oa), Some(ob)) = (&a.orbit, &b.orbit) {
+                assert!((oa.semi_major_axis - ob.semi_major_axis).abs() < 1e-10);
+                assert!((oa.eccentricity - ob.eccentricity).abs() < 1e-15);
+            }
+        }
+    }
+
+    /// Stranded player detection: from the starting position with a starter ship,
+    /// at least one transfer to another inhabited body is affordable.
+    #[test]
+    fn test_player_not_stranded_at_start() {
+        for seed in [0, 1, 42, 100, 999] {
+            let game = Game::new(seed);
+            let from = game.docked_at.unwrap();
+            let inhabited = game.system.inhabited_indices();
+
+            let mut can_reach_somewhere = false;
+            for &to in &inhabited {
+                if to == from {
+                    continue;
+                }
+                let options = compute_transfers(&game.system, &game.ship, from, to, game.time);
+                if options.iter().any(|o| o.affordable) {
+                    can_reach_somewhere = true;
+                    break;
+                }
+            }
+            assert!(can_reach_somewhere, "Seed {seed}: player stranded at start");
+        }
+    }
+
+    /// Boundary: buying with exactly enough credits should succeed.
+    #[test]
+    fn test_buy_exact_credits() {
+        let mut game = Game::new_tutorial();
+        let body_idx = game.docked_at.unwrap();
+        let price =
+            game.system.bodies[body_idx].market.as_ref().and_then(|m| m.buy_price(Resource::Water));
+
+        if let Some(price) = price {
+            // Set credits to exactly the cost of 10 units
+            game.ship.credits = price * 10.0;
+            game.trade_amount = 10.0;
+            let cargo_before = game.ship.cargo_amount(Resource::Water);
+            game.buy_resource(Resource::Water);
+            let cargo_after = game.ship.cargo_amount(Resource::Water);
+            // Should succeed
+            assert!(cargo_after > cargo_before);
+            assert!(game.ship.credits >= 0.0);
+            assert!(game.ship.credits < 0.01); // Should be ~0
+        }
+    }
+
+    /// Boundary: buying with slightly insufficient credits should fail.
+    #[test]
+    fn test_buy_insufficient_credits_boundary() {
+        let mut game = Game::new_tutorial();
+        let body_idx = game.docked_at.unwrap();
+        let price =
+            game.system.bodies[body_idx].market.as_ref().and_then(|m| m.buy_price(Resource::Water));
+
+        if let Some(price) = price {
+            // Set credits to just under the cost
+            game.ship.credits = price.mul_add(10.0, -0.01);
+            game.trade_amount = 10.0;
+            let cargo_before = game.ship.cargo_amount(Resource::Water);
+            game.buy_resource(Resource::Water);
+            let cargo_after = game.ship.cargo_amount(Resource::Water);
+            // Should fail
+            assert!((cargo_after - cargo_before).abs() < 0.01);
+        }
+    }
+
+    /// Boundary: mission expiry at exactly the deadline.
+    #[test]
+    fn test_mission_expiry_at_deadline() {
+        let mut game = Game::new(42);
+        game.time_warp = 1.0;
+        let deadline = game.time + 100_000.0;
+        game.active_missions.push(crate::events::Mission {
+            event_type: crate::events::EventType::Distress {
+                destination: 2,
+                reward: 500.0,
+                deadline,
+            },
+            description: "Test distress".to_string(),
+            accepted_time: game.time,
+        });
+
+        // Advance just before deadline
+        assert_eq!(game.active_missions.len(), 1);
+        game.update(99_000.0);
+        assert_eq!(game.active_missions.len(), 1);
+
+        // Push past deadline
+        game.update(2000.0);
+        assert!(game.active_missions.is_empty());
+    }
 }

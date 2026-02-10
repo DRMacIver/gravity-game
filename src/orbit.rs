@@ -511,6 +511,83 @@ mod tests {
             assert!(rel_err < 0.05, "energy drift {rel_err} at i={i}");
         }
     }
+
+    /// Metamorphic: Kepler solver accuracy for E - e*sin(E) == M at boundary eccentricities.
+    #[test]
+    fn test_kepler_accuracy_near_circular() {
+        // e very close to 0: E should approximately equal M
+        let ecc = 1e-14;
+        for i in 0..20 {
+            let m = 2.0 * PI * f64::from(i) / 20.0;
+            let e_anom = solve_kepler(m, ecc);
+            let m_check = ecc.mul_add(-e_anom.sin(), e_anom);
+            let m_mod = m % (2.0 * PI);
+            assert!((m_check - m_mod).abs() < 1e-10, "e≈0: M={m}, E={e_anom}");
+        }
+    }
+
+    /// Metamorphic: Kepler solver at very high eccentricity (e=0.9999).
+    #[test]
+    fn test_kepler_accuracy_near_parabolic_boundary() {
+        let ecc = 0.9999;
+        for i in 1..20 {
+            let m = 2.0 * PI * f64::from(i) / 20.0;
+            let e_anom = solve_kepler(m, ecc);
+            let m_check = ecc.mul_add(-e_anom.sin(), e_anom);
+            let m_mod = m % (2.0 * PI);
+            assert!((m_check - m_mod).abs() < 1e-6);
+        }
+    }
+
+    /// Metamorphic: orbit closure — position returns to start after exactly one period.
+    /// Tests across multiple eccentricities and argument of periapsis values.
+    #[test]
+    fn test_orbit_closure_multi_config() {
+        let configs = [
+            (0.0, 0.0),      // circular, no rotation
+            (0.3, 1.0),      // moderate eccentricity
+            (0.7, PI),       // high eccentricity, periapsis at PI
+            (0.0, PI / 2.0), // circular with rotation (should be irrelevant)
+            (0.5, 3.0),      // moderate eccentricity, arbitrary rotation
+        ];
+        for (ecc, arg_peri) in configs {
+            let orbit = OrbitalElements::new(AU, ecc, arg_peri, 0.0, SUN_MASS);
+            let p0 = orbit.position_at_time(0.0);
+            let p1 = orbit.position_at_time(orbit.period);
+            let dist = p0.distance(p1);
+            assert!(
+                dist / AU < 1e-6,
+                "Orbit not closed: ecc={ecc}, arg_peri={arg_peri}, dist={dist}"
+            );
+        }
+    }
+
+    /// Metamorphic: Kepler's third law — doubling `semi_major_axis` multiplies period by 2^(3/2).
+    #[test]
+    fn test_keplers_third_law() {
+        let a1 = AU;
+        let a2 = 2.0 * AU;
+        let o1 = OrbitalElements::new(a1, 0.3, 0.0, 0.0, SUN_MASS);
+        let o2 = OrbitalElements::new(a2, 0.3, 0.0, 0.0, SUN_MASS);
+        let ratio = o2.period / o1.period;
+        let expected = 1.5_f64.exp2();
+        assert!((ratio - expected).abs() / expected < 1e-10, "ratio={ratio}, expected={expected}");
+    }
+
+    /// Metamorphic: velocity perpendicular to position at periapsis and apoapsis for circular orbits.
+    #[test]
+    fn test_velocity_perpendicular_at_apsides_circular() {
+        let orbit = OrbitalElements::circular(AU, 0.0, SUN_MASS);
+        // At any time, velocity should be perpendicular to position for circular orbit
+        for i in 0..10 {
+            let t = orbit.period * f64::from(i) / 10.0;
+            let pos = orbit.position_at_time(t);
+            let vel = orbit.velocity_at_time(t, SUN_MASS);
+            let dot = pos.dot(vel);
+            let rel = dot.abs() / (pos.length() * vel.length());
+            assert!(rel < 0.01);
+        }
+    }
 }
 
 // --- Property-based tests ---
