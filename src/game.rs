@@ -6617,4 +6617,174 @@ mod tests {
             assert!(w[0].3 >= w[1].3);
         }
     }
+
+    /// Full game loop: trade, transit, arrive — repeat 3 cycles.
+    /// Verifies game invariants hold throughout a realistic play session.
+    #[test]
+    fn test_full_game_loop_three_cycles() {
+        let mut game = Game::new_tutorial();
+
+        for cycle in 0..3 {
+            // --- Docked phase ---
+            assert!(matches!(game.state, GameState::Docked));
+            assert!(game.docked_at.is_some());
+            let body_idx = game.docked_at.unwrap();
+
+            // Buy something if possible
+            game.trade_amount = 50.0;
+            game.buy_resource(Resource::Water);
+
+            // Pick a destination
+            let inhabited = game.system.inhabited_indices();
+            let dest = inhabited.iter().copied().find(|&i| i != body_idx).unwrap_or(body_idx);
+            game.select_destination(dest);
+
+            // Launch
+            game.launch_transfer();
+            if !matches!(game.state, GameState::InTransit { .. }) {
+                break; // can't launch (no fuel etc)
+            }
+
+            // --- Transit phase ---
+            let travel_time = if let GameState::InTransit { ref transfer, .. } = game.state {
+                transfer.travel_time
+            } else {
+                unreachable!()
+            };
+
+            // Invariants during transit
+            assert!(game.ship.fuel >= 0.0, "cycle {cycle}: negative fuel in transit");
+            assert!(game.ship.credits.is_finite(), "cycle {cycle}: non-finite credits");
+
+            // Complete transit
+            game.update(travel_time + 1.0);
+
+            // --- Arrival phase ---
+            assert!(matches!(game.state, GameState::Docked));
+            assert!(game.docked_at.is_some());
+            assert!(game.ship.fuel >= 0.0, "cycle {cycle}: negative fuel after arrival");
+            assert!(
+                game.ship.credits.is_finite(),
+                "cycle {cycle}: non-finite credits after arrival"
+            );
+
+            // Sell what we bought
+            game.trade_amount = 50.0;
+            game.sell_resource(Resource::Water);
+        }
+
+        // Overall: visited at least 2 bodies (start + 1 destination minimum)
+        assert!(game.stats.bodies_visited.len() >= 2);
+        assert!(game.time > 0.0);
+    }
+
+    /// Arrival triggers all expected side effects in correct order.
+    #[test]
+    fn test_arrival_side_effects_comprehensive() {
+        let mut game = Game::new_tutorial();
+        let start_body = game.docked_at.unwrap();
+
+        // Add crew for wage deduction test
+        game.crew.members.push(crate::crew::CrewMember {
+            name: "Test Pilot".to_string(),
+            role: crate::crew::CrewRole::Pilot,
+            skill: 1,
+            wage: 500.0,
+        });
+
+        // Add radar for anomaly discovery
+        game.ship.install_module(crate::ship::ModuleType::Radar, 3);
+
+        // Pre-mark start body as visited so we can detect new discovery
+        game.stats.bodies_visited.insert(start_body);
+        let visited_before = game.stats.bodies_visited.len();
+
+        // Navigate to a different body
+        let inhabited = game.system.inhabited_indices();
+        let dest = inhabited.iter().copied().find(|&i| i != start_body).unwrap();
+        game.select_destination(dest);
+        game.launch_transfer();
+
+        let credits_before_arrival = game.ship.credits;
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let t = transfer.travel_time;
+            game.update(t + 1.0);
+        }
+
+        // Verify side effects
+        assert!(matches!(game.state, GameState::Docked));
+        assert_eq!(game.docked_at, Some(dest));
+
+        // Discovery bonus: new body should give bonus
+        assert!(game.stats.bodies_visited.len() > visited_before);
+
+        // Crew wages deducted
+        // Credits = before - wages + discovery_bonus
+        // We can only verify the total change direction is plausible
+        let wages = 500.0;
+        let discovery = game.discovery_bonus(dest);
+        let expected_change = discovery - wages;
+        let actual_change = game.ship.credits - credits_before_arrival;
+        assert!(
+            (actual_change - expected_change).abs() < 1.0,
+            "expected change ~{expected_change}, got {actual_change}"
+        );
+
+        // Events were generated
+        assert!(!game.available_events.is_empty(), "arrival should generate events");
+
+        // Camera focused on destination
+        let body_pos = game.system.body_position(dest, game.time);
+        assert!((game.camera.center - body_pos).length() < 1e6);
+
+        // Reputation decayed
+        // (Hard to assert exactly, but it shouldn't have changed dramatically for short transit)
+
+        // UI panel set to Market
+        assert!(matches!(game.ui_panel, Some(UiPanel::Market)));
+    }
+
+    /// Arrival at previously visited body does NOT give discovery bonus.
+    #[test]
+    fn test_no_duplicate_discovery_bonus() {
+        let mut game = Game::new_tutorial();
+        let inhabited = game.system.inhabited_indices();
+        let dest = inhabited[1];
+
+        // First visit
+        game.select_destination(dest);
+        game.launch_transfer();
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let t = transfer.travel_time;
+            game.update(t + 1.0);
+        }
+
+        // Return to start
+        let start = inhabited[0];
+        game.select_destination(start);
+        game.launch_transfer();
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let t = transfer.travel_time;
+            game.update(t + 1.0);
+        }
+
+        // Refuel and revisit dest — no new discovery bonus
+        game.refuel();
+        game.select_destination(dest);
+        game.launch_transfer();
+        let credits_before_second = game.ship.credits;
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let t = transfer.travel_time;
+            game.update(t + 1.0);
+        }
+
+        // Credits should decrease (crew wages) or stay same, NOT get discovery bonus
+        let bonus = game.discovery_bonus(dest);
+        let change = game.ship.credits - credits_before_second;
+        // change should NOT include the discovery bonus
+        assert!(
+            change < bonus + 1.0,
+            "got +{change} credits, but discovery bonus is {bonus} (should not apply again)"
+        );
+    }
 }
