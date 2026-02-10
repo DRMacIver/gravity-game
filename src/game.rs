@@ -6788,6 +6788,119 @@ mod tests {
         );
     }
 
+    /// Helper to verify all game state invariants hold.
+    fn assert_invariants(game: &Game) {
+        // State machine: docked_at consistency
+        match game.state {
+            GameState::Docked => {
+                assert!(game.docked_at.is_some(), "Docked state but docked_at is None");
+            }
+            GameState::TransferSelect { .. } => {
+                assert!(game.docked_at.is_some(), "TransferSelect state but docked_at is None");
+            }
+            GameState::InTransit { .. } => {
+                assert!(game.docked_at.is_none(), "InTransit state but docked_at is Some");
+            }
+        }
+        // Ship resources
+        assert!(game.ship.credits >= 0.0, "Credits went negative: {}", game.ship.credits);
+        assert!(game.ship.fuel >= 0.0, "Fuel went negative: {}", game.ship.fuel);
+        assert!(
+            game.ship.fuel <= game.ship.fuel_capacity + 0.01,
+            "Fuel exceeds capacity: {} > {}",
+            game.ship.fuel,
+            game.ship.fuel_capacity
+        );
+        let cargo_total: f64 = game.ship.cargo.iter().map(|c| c.amount_kg).sum();
+        assert!(
+            cargo_total <= game.ship.cargo_capacity + 0.01,
+            "Cargo exceeds capacity: {cargo_total} > {}",
+            game.ship.cargo_capacity
+        );
+        // Time should be non-negative
+        assert!(game.time >= 0.0, "Time went negative: {}", game.time);
+    }
+
+    #[test]
+    fn test_state_invariants_through_full_trade_cycle() {
+        let mut game = Game::new_tutorial();
+        assert_invariants(&game);
+
+        // Select destination
+        let inhabited = game.system.inhabited_indices();
+        let dest = *inhabited.iter().find(|&&i| i != game.docked_at.unwrap()).unwrap();
+        game.select_destination(dest);
+        assert_invariants(&game);
+
+        // Launch
+        game.launch_transfer();
+        assert_invariants(&game);
+
+        // Progress through transit
+        if let GameState::InTransit { ref transfer, .. } = game.state {
+            let t = transfer.travel_time;
+            for _ in 0..10 {
+                game.update(t / 10.0);
+                assert_invariants(&game);
+            }
+            // Complete transit
+            game.update(t);
+            assert_invariants(&game);
+        }
+    }
+
+    #[test]
+    fn test_state_invariants_change_course() {
+        let mut game = Game::new_tutorial();
+        let inhabited = game.system.inhabited_indices();
+        let dest = *inhabited.iter().find(|&&i| i != game.docked_at.unwrap()).unwrap();
+
+        game.select_destination(dest);
+        game.launch_transfer();
+        assert_invariants(&game);
+
+        // Change course mid-transit
+        if matches!(game.state, GameState::InTransit { .. }) {
+            game.update(100.0); // small step
+            assert_invariants(&game);
+            game.change_course();
+            assert_invariants(&game);
+            // After change_course, should be Docked with fuel penalty applied
+            assert!(matches!(game.state, GameState::Docked));
+            assert!(game.docked_at.is_some());
+        }
+    }
+
+    #[test]
+    fn test_state_invariants_rapid_buy_sell() {
+        let mut game = Game::new_tutorial();
+        assert_invariants(&game);
+        let resource = crate::economy::Resource::Water;
+
+        // Rapid buy/sell cycles should never violate invariants
+        for _ in 0..20 {
+            game.buy_resource(resource);
+            assert_invariants(&game);
+        }
+        for _ in 0..25 {
+            game.sell_resource(resource);
+            assert_invariants(&game);
+        }
+        assert_invariants(&game);
+    }
+
+    #[test]
+    fn test_state_invariants_after_refuel() {
+        let mut game = Game::new_tutorial();
+        game.ship.fuel = 0.0;
+        assert_invariants(&game);
+        game.refuel();
+        assert_invariants(&game);
+        // Double refuel should not exceed capacity
+        game.refuel();
+        assert_invariants(&game);
+    }
+
     #[test]
     fn test_select_destination_uninhabited_body_is_noop() {
         let mut game = Game::new_tutorial();

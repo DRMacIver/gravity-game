@@ -2368,6 +2368,130 @@ mod tests {
         assert!((campaign.tier_completion(0) - 1.0).abs() < 0.001);
     }
 
+    fn check_victory_condition_values(c: &VictoryCondition, id: u32) {
+        match c {
+            VictoryCondition::EarnProfit(v) => {
+                assert!(*v > 0.0 && v.is_finite(), "Scenario {id}: invalid profit target");
+            }
+            VictoryCondition::ReachCredits(v) => {
+                assert!(*v > 0.0 && v.is_finite(), "Scenario {id}: invalid credit target");
+            }
+            VictoryCondition::CompleteTrades(n) => {
+                assert!(*n > 0, "Scenario {id}: zero trades target");
+            }
+            VictoryCondition::DeliverResource { amount_kg, .. } => {
+                assert!(
+                    *amount_kg > 0.0 && amount_kg.is_finite(),
+                    "Scenario {id}: invalid delivery amount"
+                );
+            }
+            VictoryCondition::CompleteMissions(n) => {
+                assert!(*n > 0, "Scenario {id}: zero missions target");
+            }
+            VictoryCondition::CompletePassengerMissions(n) => {
+                assert!(*n > 0, "Scenario {id}: zero passenger missions");
+            }
+            VictoryCondition::VisitStations(n) => {
+                assert!(*n > 0, "Scenario {id}: zero stations to visit");
+            }
+            VictoryCondition::InstallModules(n) => {
+                assert!(*n > 0, "Scenario {id}: zero modules to install");
+            }
+            VictoryCondition::CompleteSmugglingRuns(n) => {
+                assert!(*n > 0, "Scenario {id}: zero smuggling runs");
+            }
+            VictoryCondition::CompleteDistressMissions(n) => {
+                assert!(*n > 0, "Scenario {id}: zero distress missions");
+            }
+            VictoryCondition::HoldResource { amount_kg } => {
+                assert!(
+                    *amount_kg > 0.0 && amount_kg.is_finite(),
+                    "Scenario {id}: invalid hold amount"
+                );
+            }
+            VictoryCondition::TimedDelivery { amount_kg, days, .. } => {
+                assert!(*amount_kg >= 0.0, "Scenario {id}: negative timed delivery amount");
+                assert!(*days > 0.0, "Scenario {id}: non-positive time limit");
+            }
+            VictoryCondition::SurviveToAge(age) => {
+                assert!(*age > 0.0, "Scenario {id}: non-positive survival age");
+            }
+            VictoryCondition::All(conditions) | VictoryCondition::Any(conditions) => {
+                assert!(!conditions.is_empty());
+                for c in conditions {
+                    check_victory_condition_values(c, id);
+                }
+            }
+            VictoryCondition::VisitAllStations
+            | VictoryCondition::PurchaseUpgrade
+            | VictoryCondition::BuyShip => {}
+        }
+    }
+
+    #[test]
+    fn test_all_scenarios_victory_conditions_reachable_values() {
+        // Verify victory condition targets are reasonable (not negative, not infinity)
+        let scenarios = get_scenarios();
+        for s in &scenarios {
+            check_victory_condition_values(&s.victory, s.id);
+        }
+    }
+
+    #[test]
+    fn test_all_scenarios_starting_conditions_fit_ship_class() {
+        let scenarios = get_scenarios();
+        for s in &scenarios {
+            // Module slots: starting modules should fit
+            let slots = s.starting.ship_class.module_slots() as usize;
+            assert!(s.starting.modules.len() <= slots);
+            // Preloaded cargo should fit in the ship's cargo capacity at the given level
+            let cargo_cap = crate::ship::cargo_capacity_pub(s.starting.cargo_level);
+            let total_cargo: f64 = s.starting.preloaded_cargo.iter().map(|(_, kg)| kg).sum();
+            assert!(total_cargo <= cargo_cap + 0.01);
+        }
+    }
+
+    #[test]
+    fn test_scenario_difficulty_increases_with_tiers() {
+        let scenarios = get_scenarios();
+        // Average credit target should increase with tier
+        let mut tier_avg_credits: Vec<(usize, f64)> = Vec::new();
+        for tier in 1..=8_usize {
+            let tier_scenarios: Vec<&Scenario> =
+                scenarios.iter().filter(|s| tier_for_scenario(s.id) == tier).collect();
+            let credits: Vec<f64> = tier_scenarios.iter().map(|s| s.starting.credits).collect();
+            if !credits.is_empty() {
+                let avg = credits.iter().sum::<f64>() / credits.len() as f64;
+                tier_avg_credits.push((tier, avg));
+            }
+        }
+        // Higher tiers generally have more starting credits (not strictly increasing,
+        // but tier 8 should have more than tier 1)
+        if tier_avg_credits.len() >= 2 {
+            let first = tier_avg_credits.first().unwrap().1;
+            let last = tier_avg_credits.last().unwrap().1;
+            // Last tier's avg starting credits should be >= first tier's
+            // (more starting resources needed for harder scenarios)
+            assert!(
+                last >= first,
+                "Tier 8 avg credits ({last:.0}) should be >= tier 1 ({first:.0})"
+            );
+        }
+    }
+
+    #[test]
+    fn test_all_scenarios_produce_valid_games() {
+        // Verify every scenario can instantiate a Game without panicking
+        let scenarios = get_scenarios();
+        for s in &scenarios {
+            let game = Game::new_from_scenario(s, 42);
+            assert!(matches!(game.state, crate::game::GameState::Docked));
+            assert!(game.docked_at.is_some());
+            assert!(game.ship.credits >= 0.0);
+            assert!(game.ship.fuel >= 0.0);
+        }
+    }
+
     #[test]
     fn test_only_scenario_1_is_tutorial() {
         let scenarios = get_scenarios();
