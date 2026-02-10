@@ -3127,4 +3127,273 @@ mod tests {
             let _ = fs::remove_file(&path);
         }
     }
+
+    // --- Boundary and corruption tests ---
+
+    #[test]
+    fn test_load_nonexistent_file() {
+        let path = temp_save_path("nonexistent_file_test");
+        let _ = fs::remove_file(&path);
+        let result = load_game(&path);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_save_load_zero_credits_and_fuel() {
+        let path = temp_save_path("zero_credits_fuel");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.ship.credits = 0.0;
+        game.ship.fuel = 0.0;
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+
+        assert!((loaded.ship.credits).abs() < f64::EPSILON);
+        assert!((loaded.ship.fuel).abs() < f64::EPSILON);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_max_cargo() {
+        let path = temp_save_path("max_cargo");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        // Fill cargo to capacity
+        let capacity = game.ship.cargo_capacity;
+        game.ship.add_cargo(Resource::Water, capacity);
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+
+        assert!((loaded.ship.cargo_amount(Resource::Water) - capacity).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_all_event_types() {
+        // Verify each EventType variant round-trips correctly
+        use crate::events::{EventType, Mission};
+        let path = temp_save_path("all_event_types");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.active_missions = vec![
+            Mission {
+                description: "Passenger".to_string(),
+                event_type: EventType::Passenger { destination: 3, reward: 1000.0 },
+                accepted_time: 0.0,
+            },
+            Mission {
+                description: "Delivery".to_string(),
+                event_type: EventType::Delivery {
+                    destination: 5,
+                    resource: Resource::Data,
+                    amount_kg: 100.0,
+                    reward: 5000.0,
+                },
+                accepted_time: 0.0,
+            },
+            Mission {
+                description: "Broadcast".to_string(),
+                event_type: EventType::BroadcastRequest {
+                    body: 2,
+                    resource: Resource::Metals,
+                    bonus_multiplier: 1.5,
+                    deadline: 50_000.0,
+                },
+                accepted_time: 0.0,
+            },
+            Mission {
+                description: "RareFind".to_string(),
+                event_type: EventType::RareFind {
+                    resource: Resource::RareMetals,
+                    amount_kg: 20.0,
+                    price: 100.0,
+                },
+                accepted_time: 0.0,
+            },
+            Mission {
+                description: "Distress".to_string(),
+                event_type: EventType::Distress {
+                    destination: 4,
+                    reward: 4000.0,
+                    deadline: 80_000.0,
+                },
+                accepted_time: 0.0,
+            },
+            Mission {
+                description: "Smuggle".to_string(),
+                event_type: EventType::Smuggle {
+                    destination: 6,
+                    resource: Resource::LuxuryGoods,
+                    amount_kg: 30.0,
+                    reward: 6000.0,
+                    fine_chance: 0.2,
+                },
+                accepted_time: 0.0,
+            },
+            Mission {
+                description: "Survey".to_string(),
+                event_type: EventType::Survey { destination: 7, reward: 2000.0 },
+                accepted_time: 0.0,
+            },
+        ];
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+
+        assert_eq!(loaded.active_missions.len(), 7);
+        // Verify descriptions preserved
+        for (orig, loaded_m) in game.active_missions.iter().zip(loaded.active_missions.iter()) {
+            assert_eq!(orig.description, loaded_m.description);
+        }
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_preserves_market_supply() {
+        let path = temp_save_path("market_supply");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        // Modify market supply at docked body
+        let docked = game.docked_at.unwrap();
+        if let Some(market) = &mut game.system.bodies[docked].market {
+            market.player_bought(Resource::Water, 100.0);
+        }
+        let before_supply = game.system.bodies[docked]
+            .market
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .find(|e| e.resource == Resource::Water)
+            .unwrap()
+            .supply;
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+
+        let after_supply = loaded.system.bodies[docked]
+            .market
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .find(|e| e.resource == Resource::Water)
+            .unwrap()
+            .supply;
+        assert!((after_supply - before_supply).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_idempotent() {
+        // save(load(save(game))) should produce same result as save(game)
+        let path1 = temp_save_path("idempotent_1");
+        let path2 = temp_save_path("idempotent_2");
+        let _ = fs::remove_file(&path1);
+        let _ = fs::remove_file(&path2);
+
+        let mut game = Game::new(42);
+        game.time = 10_000.0;
+        game.ship.credits = 5000.0;
+        game.ship.add_cargo(Resource::Electronics, 25.0);
+
+        save_game(&mut game, &path1).unwrap();
+        let mut loaded1 = load_game(&path1).unwrap();
+        save_game(&mut loaded1, &path2).unwrap();
+        let loaded2 = load_game(&path2).unwrap();
+
+        // Core fields must match exactly
+        assert_eq!(loaded1.seed, loaded2.seed);
+        assert!((loaded1.time - loaded2.time).abs() < f64::EPSILON);
+        assert!((loaded1.ship.credits - loaded2.ship.credits).abs() < f64::EPSILON);
+        assert!((loaded1.ship.fuel - loaded2.ship.fuel).abs() < f64::EPSILON);
+        assert_eq!(loaded1.ship.engine_level, loaded2.ship.engine_level);
+        assert_eq!(loaded1.active_missions.len(), loaded2.active_missions.len());
+        assert_eq!(loaded1.tech.count(), loaded2.tech.count());
+
+        let _ = fs::remove_file(&path1);
+        let _ = fs::remove_file(&path2);
+    }
+
+    #[test]
+    fn test_save_load_tutorial_preserves_flag() {
+        let path = temp_save_path("tutorial_save");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new_tutorial();
+        game.time = 5000.0;
+        game.ship.credits = 2000.0;
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+
+        assert!(loaded.is_tutorial);
+        assert!((loaded.time - 5000.0).abs() < 0.01);
+        assert!((loaded.ship.credits - 2000.0).abs() < 0.01);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_with_all_techs() {
+        let path = temp_save_path("all_techs");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.tech = crate::tech::TechState::all_unlocked();
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+
+        assert_eq!(loaded.tech.count(), crate::tech::ALL_TECHS.len());
+        for &tech in crate::tech::ALL_TECHS {
+            assert!(loaded.tech.has(tech));
+        }
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_save_load_with_ship_modules() {
+        use crate::ship::{InstalledModule, ModuleType};
+        let path = temp_save_path("ship_modules");
+        let _ = fs::remove_file(&path);
+
+        let mut game = Game::new(42);
+        game.ship.modules.push(InstalledModule { module_type: ModuleType::Radar, level: 1 });
+        game.ship.modules.push(InstalledModule { module_type: ModuleType::Radio, level: 2 });
+        game.ship.modules.push(InstalledModule { module_type: ModuleType::MiningRig, level: 3 });
+
+        save_game(&mut game, &path).unwrap();
+        let loaded = load_game(&path).unwrap();
+
+        assert_eq!(loaded.ship.modules.len(), 3);
+        assert!(loaded
+            .ship
+            .modules
+            .iter()
+            .any(|m| m.module_type == ModuleType::Radar && m.level == 1));
+        assert!(loaded
+            .ship
+            .modules
+            .iter()
+            .any(|m| m.module_type == ModuleType::Radio && m.level == 2));
+        assert!(loaded
+            .ship
+            .modules
+            .iter()
+            .any(|m| m.module_type == ModuleType::MiningRig && m.level == 3));
+
+        let _ = fs::remove_file(&path);
+    }
 }

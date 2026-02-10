@@ -829,6 +829,146 @@ mod tests {
         market.update(1.0);
         assert!(market.entries[0].supply < before);
     }
+
+    #[test]
+    fn test_price_multiplier_at_exact_clamp_boundaries() {
+        // pressure = (consumption - supply) / 1000, clamped to [-0.5, 2.0]
+        // At boundary: supply=500, consumption=0 → pressure = -0.5 → mult = 0.5
+        let entry_lower = MarketEntry {
+            resource: Resource::Water,
+            base_buy: 10.0,
+            base_sell: 8.0,
+            supply: 500.0,
+            production: 0.0,
+            consumption: 0.0,
+        };
+        assert!((entry_lower.buy_price() - 5.0).abs() < f64::EPSILON);
+
+        // At boundary: supply=0, consumption=2000 → pressure = 2.0 → mult = 3.0
+        let entry_upper = MarketEntry {
+            resource: Resource::Water,
+            base_buy: 10.0,
+            base_sell: 8.0,
+            supply: 0.0,
+            production: 0.0,
+            consumption: 2000.0,
+        };
+        assert!((entry_upper.buy_price() - 30.0).abs() < f64::EPSILON);
+
+        // Just inside boundaries — should NOT be clamped
+        let entry_inner = MarketEntry {
+            resource: Resource::Water,
+            base_buy: 10.0,
+            base_sell: 8.0,
+            supply: 499.0,
+            production: 0.0,
+            consumption: 0.0,
+        };
+        // pressure = (0 - 499) / 1000 = -0.499 → mult = 0.501
+        assert!((entry_inner.buy_price() - 5.01).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_price_multiplier_neutral_supply_equals_consumption() {
+        // When supply == consumption, pressure = 0, multiplier = 1.0
+        let entry = MarketEntry {
+            resource: Resource::Water,
+            base_buy: 10.0,
+            base_sell: 8.0,
+            supply: 500.0,
+            production: 0.0,
+            consumption: 500.0,
+        };
+        assert!((entry.buy_price() - 10.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_market_generate_producer_has_high_supply() {
+        let mut rng = Rng::new(42);
+        let market = Market::generate(SettlementType::IceHarvester, &mut rng);
+        // Water is produced by IceHarvester → should start at 800 supply
+        let water = market.entries.iter().find(|e| e.resource == Resource::Water).unwrap();
+        assert!((water.supply - 800.0).abs() < f64::EPSILON);
+        assert!(water.production > water.consumption);
+    }
+
+    #[test]
+    fn test_market_generate_consumer_has_low_supply() {
+        let mut rng = Rng::new(42);
+        let market = Market::generate(SettlementType::MiningOutpost, &mut rng);
+        // Water is consumed by MiningOutpost → should start at 200 supply
+        let water = market.entries.iter().find(|e| e.resource == Resource::Water).unwrap();
+        assert!((water.supply - 200.0).abs() < f64::EPSILON);
+        assert!(water.consumption > water.production);
+    }
+
+    #[test]
+    fn test_market_generate_neutral_has_medium_supply() {
+        let mut rng = Rng::new(42);
+        let market = Market::generate(SettlementType::TradeStation, &mut rng);
+        // TradeStation produces and consumes nothing → all resources at 500
+        for entry in &market.entries {
+            assert!((entry.supply - 500.0).abs() < f64::EPSILON);
+        }
+    }
+
+    #[test]
+    fn test_player_bought_zero_is_noop() {
+        let mut rng = Rng::new(42);
+        let mut market = Market::generate(SettlementType::TradeStation, &mut rng);
+        let before = market.entries[0].supply;
+        market.player_bought(market.entries[0].resource, 0.0);
+        assert!((market.entries[0].supply - before).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_player_sold_zero_is_noop() {
+        let mut rng = Rng::new(42);
+        let mut market = Market::generate(SettlementType::TradeStation, &mut rng);
+        let before = market.entries[0].supply;
+        market.player_sold(market.entries[0].resource, 0.0);
+        assert!((market.entries[0].supply - before).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_resource_names_unique() {
+        let mut names = std::collections::HashSet::new();
+        for &r in ALL_RESOURCES {
+            assert!(names.insert(r.name()), "duplicate name: {}", r.name());
+        }
+    }
+
+    #[test]
+    fn test_base_prices_ordered() {
+        // Bulk < raw < processed < advanced < high-tech
+        assert!(Resource::Water.base_price() < Resource::Carbon.base_price());
+        assert!(Resource::Carbon.base_price() < Resource::Polymers.base_price());
+        assert!(Resource::Polymers.base_price() < Resource::Machinery.base_price());
+        assert!(Resource::Machinery.base_price() < Resource::Electronics.base_price());
+        assert!(Resource::Electronics.base_price() < Resource::Data.base_price());
+    }
+
+    #[test]
+    fn test_best_sell_elsewhere_returns_highest_price() {
+        let system = crate::world::SolarSystem::generate_tutorial();
+        let result = best_sell_elsewhere(Resource::Water, 1, &system);
+        if let Some((best_idx, best_price)) = result {
+            // Verify no other market has higher sell price for Water
+            for (i, body) in system.bodies.iter().enumerate() {
+                if i == 1 || i == best_idx {
+                    continue;
+                }
+                if let Some(market) = &body.market {
+                    if let Some(price) = market.sell_price(Resource::Water) {
+                        assert!(
+                            price <= best_price,
+                            "body {i} has higher price {price} than best {best_price}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

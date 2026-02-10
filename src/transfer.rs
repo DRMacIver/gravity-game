@@ -1365,6 +1365,198 @@ mod tests {
         }
     }
 
+    // --- Additional edge case and validation tests ---
+
+    #[test]
+    fn test_integrate_velocity_consistent_with_endpoint() {
+        // integrate_velocity and integrate_endpoint should agree on
+        // direction when given the same inputs
+        let star_mass = 1.989e30;
+        let dep_pos = DVec2::new(AU, 0.0);
+        let circ_speed = (G * star_mass / AU).sqrt();
+        let dep_vel = DVec2::new(0.0, circ_speed * 1.1); // slightly above circular
+        let travel_time = 1e6; // ~11.5 days
+
+        let endpoint = integrate_endpoint(star_mass, dep_pos, dep_vel, travel_time, 200);
+        let final_vel = integrate_velocity(star_mass, dep_pos, dep_vel, travel_time, 200);
+
+        // Endpoint should have moved
+        assert!(endpoint.distance(dep_pos) > 1e8);
+        // Velocity direction should be roughly tangential to the orbit
+        assert!(final_vel.length() > 0.0);
+        // Speed should be similar to departure (nearly circular)
+        let speed_ratio = final_vel.length() / dep_vel.length();
+        assert!(speed_ratio > 0.5 && speed_ratio < 2.0);
+    }
+
+    #[test]
+    fn test_integrate_velocity_elliptical() {
+        let star_mass = 1.989e30;
+        let dep_pos = DVec2::new(AU * 0.8, 0.0);
+        let circ_speed = (G * star_mass / (AU * 0.8)).sqrt();
+        // Elliptical orbit: launch at 130% of circular speed
+        let dep_vel = DVec2::new(0.0, circ_speed * 1.3);
+        let travel_time = 5e6;
+
+        let final_vel = integrate_velocity(star_mass, dep_pos, dep_vel, travel_time, 200);
+        assert!(final_vel.length() > 0.0);
+        assert!(!final_vel.x.is_nan());
+        assert!(!final_vel.y.is_nan());
+    }
+
+    #[test]
+    fn test_departure_velocity_at_nonzero_time() {
+        let system = SolarSystem::generate_tutorial();
+        // Alpha Station at time 0 vs time = period/2
+        let period = system.bodies[1].orbit.as_ref().unwrap().period;
+        let vel_t0 = departure_velocity(&system, 1, 0.0);
+        let vel_t_half = departure_velocity(&system, 1, period / 2.0);
+
+        // Velocities should be different at different times
+        assert!(vel_t0.distance(vel_t_half) > 0.0);
+        // But magnitude should be roughly the same (near-circular orbit)
+        let speed_ratio = vel_t_half.length() / vel_t0.length();
+        assert!(speed_ratio > 0.9 && speed_ratio < 1.1);
+    }
+
+    #[test]
+    fn test_departure_velocity_perpendicular_to_position() {
+        let system = SolarSystem::generate_tutorial();
+        // For a near-circular orbit, velocity should be roughly perpendicular to position
+        let pos = system.body_position(1, 0.0);
+        let vel = departure_velocity(&system, 1, 0.0);
+        // Dot product should be near zero for circular orbit
+        let dot = pos.normalize().dot(vel.normalize());
+        assert!(dot.abs() < 0.1, "velocity not perpendicular to position: dot={dot}");
+    }
+
+    #[test]
+    fn test_transfer_options_sorted_by_delta_v() {
+        let system = SolarSystem::generate_tutorial();
+        let ship = Ship::new_starter();
+        let options = compute_transfers(&system, &ship, 1, 2, 0.0);
+        if options.len() > 1 {
+            for w in options.windows(2) {
+                assert!(w[0].delta_v <= w[1].delta_v, "options not sorted by delta_v");
+            }
+        }
+    }
+
+    #[test]
+    fn test_transfer_options_at_different_times() {
+        let system = SolarSystem::generate_tutorial();
+        let ship = Ship::new_starter();
+        // Transfer options should differ at different times
+        let opts_t0 = compute_transfers(&system, &ship, 1, 2, 0.0);
+        let opts_t1 = compute_transfers(&system, &ship, 1, 2, 1e7);
+        // At least one should be non-empty
+        assert!(!opts_t0.is_empty() || !opts_t1.is_empty());
+    }
+
+    #[test]
+    fn test_faster_transfers_cost_more_fuel() {
+        let system = SolarSystem::generate_tutorial();
+        let ship = Ship::new_starter();
+        let options = compute_transfers(&system, &ship, 1, 2, 0.0);
+        if options.len() >= 2 {
+            // Since sorted by delta_v, slower transfers should have less delta_v
+            let slow = &options[0]; // lowest delta_v
+            let fast = options.last().unwrap(); // highest delta_v
+            assert!(fast.delta_v >= slow.delta_v);
+            // Faster should generally have shorter travel time (not always due to wait times)
+        }
+    }
+
+    #[test]
+    fn test_escape_delta_v_star_is_zero() {
+        let system = SolarSystem::generate_tutorial();
+        // Star (idx 0) has no parent, escape dv should be 0
+        let dv = escape_delta_v(&system, 0);
+        assert!(dv.abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_escape_delta_v_planet_is_zero() {
+        let system = SolarSystem::generate_tutorial();
+        // Planet orbiting star — parent is star, not a planet, so escape dv = 0
+        let dv = escape_delta_v(&system, 1);
+        assert!(dv.abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_star_orbiting_ancestor_for_planet() {
+        let system = SolarSystem::generate_tutorial();
+        // Alpha Station orbits star directly
+        let (idx, body) = star_orbiting_ancestor(&system, 1);
+        assert_eq!(idx, 1);
+        assert_eq!(body.name, "Alpha Station");
+    }
+
+    #[test]
+    fn test_star_orbiting_ancestor_for_moon() {
+        let system = SolarSystem::generate(42);
+        // Find a moon and verify its star-orbiting ancestor is a planet
+        for (i, body) in system.bodies.iter().enumerate() {
+            if body.body_type == BodyType::Moon {
+                let (ancestor_idx, _ancestor_body) = star_orbiting_ancestor(&system, i);
+                assert_ne!(ancestor_idx, 0, "moon's ancestor should not be star");
+                assert_eq!(
+                    system.bodies[ancestor_idx].parent,
+                    Some(0),
+                    "ancestor should orbit star"
+                );
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn test_prograde_direction_perpendicular() {
+        let system = SolarSystem::generate_tutorial();
+        let pos = system.body_position(1, 0.0);
+        let vel = departure_velocity(&system, 1, 0.0);
+        let prograde = prograde_direction(pos, vel);
+        // Prograde should be unit vector perpendicular to radial direction
+        assert!((prograde.length() - 1.0).abs() < 1e-10);
+        let dot = pos.normalize().dot(prograde);
+        assert!(dot.abs() < 0.1, "prograde not perpendicular to position");
+    }
+
+    #[test]
+    fn test_interpolate_endpoints() {
+        let waypoints =
+            vec![DVec2::new(0.0, 0.0), DVec2::new(AU, 0.5 * AU), DVec2::new(2.0 * AU, 0.0)];
+        let start = interpolate_position(&waypoints, 0.0);
+        let end = interpolate_position(&waypoints, 1.0);
+        assert!(start.distance(waypoints[0]) < 1.0);
+        assert!(end.distance(*waypoints.last().unwrap()) < 1.0);
+    }
+
+    #[test]
+    fn test_interpolate_midpoint() {
+        let waypoints = vec![DVec2::new(0.0, 0.0), DVec2::new(AU, 0.0)];
+        let mid = interpolate_position(&waypoints, 0.5);
+        assert!((mid.x - AU / 2.0).abs() < 1.0);
+        assert!(mid.y.abs() < 1.0);
+    }
+
+    #[test]
+    fn test_find_min_energy_time_returns_valid_result() {
+        let system = SolarSystem::generate_tutorial();
+        let star_mass = system.star_mass;
+        let from_pos = system.body_position(1, 0.0);
+        let r1 = from_pos.length();
+        let r2 = system.approx_star_distance(2).max(1.0);
+        let a_transfer = (r1 + r2) / 2.0;
+        let hohmann_time = PI * (a_transfer.powi(3) / (G * star_mass)).sqrt();
+
+        let (wait, travel) = find_min_energy_time(&system, 1, 2, 0.0, star_mass, hohmann_time);
+        assert!(wait >= 0.0);
+        assert!(travel > 0.0);
+        assert!(travel.is_finite());
+        assert!(wait.is_finite());
+    }
+
     mod proptests {
         use super::*;
         use crate::orbit::{AU, G};

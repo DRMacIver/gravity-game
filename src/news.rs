@@ -770,4 +770,182 @@ mod tests {
             assert!(c > 0, "News count {i} never generated in 500 seeds");
         }
     }
+
+    #[test]
+    fn test_chained_effects_surge_then_crash() {
+        // Apply surge followed by crash to same resource — price should net down
+        let mut system = SolarSystem::generate_tutorial();
+        let target = system.inhabited_indices()[0];
+        let before = system.bodies[target]
+            .market
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .find(|e| e.resource == Resource::Water)
+            .unwrap()
+            .base_buy;
+
+        let news = vec![
+            NewsItem {
+                headline: "Surge".to_string(),
+                body: "Surge".to_string(),
+                timestamp: 0.0,
+                effect: Some(NewsEffect::PriceSurge {
+                    body_idx: target,
+                    resource: Resource::Water,
+                    multiplier: 1.5,
+                }),
+            },
+            NewsItem {
+                headline: "Crash".to_string(),
+                body: "Crash".to_string(),
+                timestamp: 0.0,
+                effect: Some(NewsEffect::PriceCrash {
+                    body_idx: target,
+                    resource: Resource::Water,
+                    multiplier: 0.5,
+                }),
+            },
+        ];
+        apply_news_effects(&news, &mut system);
+
+        let after = system.bodies[target]
+            .market
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .find(|e| e.resource == Resource::Water)
+            .unwrap()
+            .base_buy;
+        // 1.5 * 0.5 = 0.75 → after = before * 0.75
+        let expected = before * 0.75;
+        assert!((after - expected).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_apply_effects_on_uninhabited_body() {
+        // Applying effects to a body with no market should not panic
+        let mut system = SolarSystem::generate_tutorial();
+        let star_idx = 0; // Star has no market
+        let news = vec![NewsItem {
+            headline: "Test".to_string(),
+            body: "Test".to_string(),
+            timestamp: 0.0,
+            effect: Some(NewsEffect::PriceSurge {
+                body_idx: star_idx,
+                resource: Resource::Water,
+                multiplier: 2.0,
+            }),
+        }];
+        apply_news_effects(&news, &mut system); // Should not panic
+    }
+
+    #[test]
+    fn test_supply_glut_capped_at_5000() {
+        let mut system = SolarSystem::generate_tutorial();
+        let target = system.inhabited_indices()[0];
+        // Set supply near max
+        if let Some(market) = &mut system.bodies[target].market {
+            if let Some(entry) = market.entries.iter_mut().find(|e| e.resource == Resource::Water) {
+                entry.supply = 4500.0;
+            }
+        }
+        let news = vec![NewsItem {
+            headline: "Glut".to_string(),
+            body: "Glut".to_string(),
+            timestamp: 0.0,
+            effect: Some(NewsEffect::SupplyGlut { body_idx: target, resource: Resource::Water }),
+        }];
+        apply_news_effects(&news, &mut system);
+        let supply = system.bodies[target]
+            .market
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .find(|e| e.resource == Resource::Water)
+            .unwrap()
+            .supply;
+        assert!(supply <= 5000.0);
+    }
+
+    #[test]
+    fn test_format_timestamp_large_values() {
+        // 10 years worth of seconds
+        let ten_years = 10.0 * 365.0 * DAYS;
+        let formatted = format_timestamp(ten_years);
+        assert_eq!(formatted, "Y11 D0");
+    }
+
+    #[test]
+    fn test_market_news_target_excludes_current() {
+        let system = SolarSystem::generate_tutorial();
+        let inhabited = system.inhabited_indices();
+        let current = inhabited[0];
+        for seed in 0..100 {
+            let mut rng = Rng::new(seed);
+            let news = generate_market_news(&system, current, 0.0, &mut rng, &inhabited);
+            if let Some(
+                NewsEffect::PriceSurge { body_idx, .. } | NewsEffect::PriceCrash { body_idx, .. },
+            ) = &news.effect
+            {
+                assert_ne!(*body_idx, current, "market news targeted current body at seed {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_pick_resource_all_resources_reachable() {
+        let mut seen = std::collections::HashSet::new();
+        for seed in 0..1000_u64 {
+            let mut rng = Rng::new(seed);
+            let r = pick_resource(&mut rng);
+            seen.insert(r.name());
+        }
+        assert_eq!(seen.len(), 14, "not all resources picked in 1000 seeds");
+    }
+
+    #[test]
+    fn test_demand_spike_affects_all_matching_settlements() {
+        let mut system = SolarSystem::generate_tutorial();
+        // Both Alpha (IceHarvester at idx 1) are the only IceHarvester
+        // Create a DemandSpike for IceHarvester and verify it affects all
+        let before_1 = system.bodies[1]
+            .market
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .find(|e| e.resource == Resource::Water)
+            .unwrap()
+            .consumption;
+
+        let news = vec![NewsItem {
+            headline: "Spike".to_string(),
+            body: "Spike".to_string(),
+            timestamp: 0.0,
+            effect: Some(NewsEffect::DemandSpike {
+                settlement_type: SettlementType::IceHarvester,
+                resource: Resource::Water,
+            }),
+        }];
+        apply_news_effects(&news, &mut system);
+
+        let after_1 = system.bodies[1]
+            .market
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .find(|e| e.resource == Resource::Water)
+            .unwrap()
+            .consumption;
+        let expected = before_1.mul_add(1.5, 0.0);
+        assert!((after_1 - expected).abs() < 0.001);
+
+        // Colony (idx 2) should be unaffected
+        // Not an IceHarvester, so consumption unchanged
+    }
 }

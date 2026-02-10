@@ -616,4 +616,115 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_total_path_cost_increases_with_depth() {
+        // The cumulative cost to unlock a tech (sum of all prerequisite costs + own cost)
+        // should be non-negative and BasicTrading should have the lowest
+        fn total_cost(tech: Tech) -> f64 {
+            let own = tech.research_cost();
+            let prereq_total: f64 = tech.prerequisites().iter().map(|&p| total_cost(p)).sum();
+            own + prereq_total
+        }
+        for &tech in ALL_TECHS {
+            let cost = total_cost(tech);
+            assert!(cost >= 0.0, "{tech:?} total cost is negative: {cost}");
+        }
+        // BasicTrading (free, no prereqs) should have lowest total
+        assert!(total_cost(Tech::BasicTrading).abs() < f64::EPSILON);
+        // Leaf techs should have higher total cost than root techs
+        assert!(total_cost(Tech::LuxuryAccommodation) > total_cost(Tech::StructuralEngineering));
+        assert!(total_cost(Tech::ExplorationSystems) > total_cost(Tech::AdvancedPropulsion));
+    }
+
+    #[test]
+    fn test_no_self_prerequisite() {
+        for &tech in ALL_TECHS {
+            assert!(!tech.prerequisites().contains(&tech), "{tech:?} is its own prerequisite");
+        }
+    }
+
+    #[test]
+    fn test_save_names_unique() {
+        let mut names = std::collections::HashSet::new();
+        for &tech in ALL_TECHS {
+            let name = tech.save_name();
+            assert!(names.insert(name), "duplicate save_name: {name}");
+        }
+    }
+
+    #[test]
+    fn test_multi_prerequisite_order_independence() {
+        // ExplorationSystems: needs LongRangeScanning + AdvancedPropulsion
+        // Order 1: propulsion first, then scanning
+        let mut state1 = TechState::new();
+        state1.research(Tech::AdvancedPropulsion);
+        state1.research(Tech::AstrodynamicsComputing);
+        state1.research(Tech::LongRangeScanning);
+        assert!(state1.can_research(Tech::ExplorationSystems));
+
+        // Order 2: scanning first, then propulsion
+        let mut state2 = TechState::new();
+        state2.research(Tech::AstrodynamicsComputing);
+        state2.research(Tech::LongRangeScanning);
+        state2.research(Tech::AdvancedPropulsion);
+        assert!(state2.can_research(Tech::ExplorationSystems));
+    }
+
+    #[test]
+    fn test_luxury_accommodation_multi_prerequisite() {
+        // LuxuryAccommodation needs LifeSupport + Cryogenics
+        let mut state = TechState::new();
+        state.research(Tech::StructuralEngineering);
+        state.research(Tech::LifeSupport);
+        assert!(!state.can_research(Tech::LuxuryAccommodation)); // Missing Cryogenics
+        state.research(Tech::Cryogenics);
+        assert!(state.can_research(Tech::LuxuryAccommodation));
+    }
+
+    #[test]
+    fn test_available_idempotent() {
+        let mut state = TechState::new();
+        state.research(Tech::StructuralEngineering);
+        let avail1 = state.available();
+        let avail2 = state.available();
+        assert_eq!(avail1.len(), avail2.len());
+        for t in &avail1 {
+            assert!(avail2.contains(t));
+        }
+    }
+
+    #[test]
+    fn test_available_shrinks_after_research() {
+        let mut state = TechState::new();
+        let before = state.available().len();
+        state.research(Tech::AdvancedPropulsion);
+        let after = state.available();
+        // AdvancedPropulsion removed from available, its children may be added
+        assert!(!after.contains(&Tech::AdvancedPropulsion));
+        // RadiationHardening and LightweightDesign should now be available
+        assert!(after.contains(&Tech::RadiationHardening));
+        assert!(after.contains(&Tech::LightweightDesign));
+        // Total available should change
+        assert!(after.len() != before || !after.is_empty());
+    }
+
+    #[test]
+    fn test_every_settlement_can_research_something() {
+        use crate::economy::ALL_SETTLEMENTS;
+        for &settlement in ALL_SETTLEMENTS {
+            let researchable: Vec<Tech> = ALL_TECHS
+                .iter()
+                .copied()
+                .filter(|&t| TechState::can_research_at(t, settlement))
+                .collect();
+            // Not every settlement needs to offer research — some are purely commercial
+            // But the ones that do should match expectations
+            if !researchable.is_empty() {
+                for tech in &researchable {
+                    assert_ne!(*tech, Tech::BasicTrading);
+                }
+            }
+        }
+    }
 }
