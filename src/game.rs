@@ -6207,4 +6207,256 @@ mod tests {
         game.update(2000.0);
         assert!(game.active_missions.is_empty());
     }
+
+    // ========================================================================
+    // Cross-module integration tests
+    // ========================================================================
+
+    /// Integration: crew wages deducted on transit arrival, verified with credits delta.
+    #[test]
+    fn test_crew_wages_transit_integration() {
+        let mut game = Game::new_tutorial();
+        // Visit destination first to avoid discovery bonus confounding
+        let inhabited = game.system.inhabited_indices();
+        game.stats.bodies_visited.insert(inhabited[1]);
+
+        let member = crate::crew::CrewMember {
+            name: "Test Crew".to_string(),
+            role: crate::crew::CrewRole::Pilot,
+            skill: 3,
+            wage: 500.0,
+        };
+        assert!(game.hire_crew(member));
+        let wages = game.crew.total_wages();
+        assert!(wages > 0.0);
+
+        // Launch a transfer and complete it
+        game.select_destination(inhabited[1]);
+        if matches!(game.state, GameState::TransferSelect { .. }) {
+            game.launch_transfer();
+            // Record credits after launch (fuel already burned)
+            let credits_after_launch = game.ship.credits;
+            if let GameState::InTransit { ref transfer, .. } = game.state {
+                let t = transfer.travel_time;
+                game.update(t + 1.0);
+            }
+            // After arrival, wages should have been deducted
+            assert!(matches!(game.state, GameState::Docked));
+            // Credits decreased by wages (no discovery bonus since already visited)
+            assert!(game.ship.credits < credits_after_launch);
+            let deducted = credits_after_launch - game.ship.credits;
+            assert!((deducted - wages).abs() < 0.01);
+        }
+    }
+
+    /// Reputation increases from completing trades and missions.
+    #[test]
+    fn test_reputation_changes_from_trade() {
+        let mut game = Game::new_tutorial();
+        let body_idx = game.docked_at.unwrap();
+        let settlement = game.system.bodies[body_idx].settlement.unwrap();
+        let faction = crate::faction::Faction::from_settlement(settlement);
+        let rep_before = game.reputation.get(faction);
+
+        // Buy some goods first
+        game.trade_amount = 50.0;
+        game.buy_resource(Resource::Water);
+
+        // Selling increases reputation
+        game.trade_amount = 50.0;
+        game.sell_resource(Resource::Water);
+        let rep_after = game.reputation.get(faction);
+        assert!(rep_after > rep_before);
+    }
+
+    /// Insurance can be purchased and reduces credits.
+    #[test]
+    fn test_insurance_purchase_integration() {
+        let mut game = Game::new_tutorial();
+        // Buy some cargo so cargo insurance has a value
+        game.trade_amount = 100.0;
+        game.buy_resource(Resource::Water);
+
+        let credits_before = game.ship.credits;
+        let success = game.buy_insurance(crate::insurance::InsuranceType::Cargo);
+        assert!(success);
+        assert!(game.ship.credits < credits_before);
+        assert!(game.insurance.has_cargo_insurance(game.time));
+    }
+
+    /// Hiring crew costs credits, dismissing does not refund.
+    #[test]
+    fn test_crew_hire_dismiss_credits() {
+        let mut game = Game::new_tutorial();
+        let member = crate::crew::CrewMember {
+            name: "Hire Test".to_string(),
+            role: crate::crew::CrewRole::Engineer,
+            skill: 2,
+            wage: 80.0,
+        };
+        let cost = member.hire_cost();
+        let credits_before = game.ship.credits;
+
+        assert!(game.hire_crew(member));
+        assert!((game.ship.credits - (credits_before - cost)).abs() < 0.01);
+        assert_eq!(game.crew.members.len(), 1);
+
+        assert!(game.dismiss_crew(0));
+        assert!(game.crew.members.is_empty());
+        // No refund on dismiss
+        assert!((game.ship.credits - (credits_before - cost)).abs() < 0.01);
+    }
+
+    /// Reputation decays proportionally during transit.
+    #[test]
+    fn test_reputation_decay_during_transit() {
+        let mut game = Game::new_tutorial();
+        let body_idx = game.docked_at.unwrap();
+        let settlement = game.system.bodies[body_idx].settlement.unwrap();
+        let faction = crate::faction::Faction::from_settlement(settlement);
+
+        // Set a high reputation
+        game.reputation.set(faction, 50.0);
+        let rep_before = game.reputation.get(faction);
+
+        // Launch transfer and complete
+        let inhabited = game.system.inhabited_indices();
+        game.select_destination(inhabited[1]);
+        if matches!(game.state, GameState::TransferSelect { .. }) {
+            game.launch_transfer();
+            if let GameState::InTransit { ref transfer, .. } = game.state {
+                let t = transfer.travel_time;
+                game.update(t + 1.0);
+            }
+            let rep_after = game.reputation.get(faction);
+            // Reputation should have decayed during transit
+            assert!(rep_after < rep_before);
+        }
+    }
+
+    /// Discovery bonus scales with distance from star.
+    #[test]
+    fn test_discovery_bonus_integration() {
+        let game = Game::new_tutorial();
+        let inhabited = game.system.inhabited_indices();
+        // Discovery bonus depends on distance; verify it's reasonable for all bodies
+        for &idx in &inhabited {
+            let bonus = game.discovery_bonus(idx);
+            assert!(bonus >= 200.0); // minimum is 200 at star distance=0
+            assert!(bonus.is_finite());
+        }
+    }
+
+    // ========================================================================
+    // Economy stress test
+    // ========================================================================
+
+    /// Execute many trades without overflow, negative values, or NaN.
+    #[test]
+    fn test_economy_stress_many_trades() {
+        let mut game = Game::new_tutorial();
+        let mut rng = crate::rng::Rng::new(7777);
+
+        for _ in 0..500 {
+            let resource = *rng.pick(crate::economy::ALL_RESOURCES);
+            game.trade_amount = rng.gen_range(1.0, 200.0);
+
+            if rng.gen_bool(0.5) {
+                game.buy_resource(resource);
+            } else {
+                game.sell_resource(resource);
+            }
+
+            // Invariants must hold after every trade
+            assert!(game.ship.credits.is_finite());
+            assert!(game.ship.credits >= 0.0);
+            let total_cargo: f64 = game.ship.cargo.iter().map(|c| c.amount_kg).sum();
+            assert!(total_cargo <= game.ship.cargo_capacity + 0.01);
+            assert!(total_cargo >= 0.0);
+
+            // Market prices remain sane
+            let body_idx = game.docked_at.unwrap();
+            if let Some(market) = &game.system.bodies[body_idx].market {
+                for entry in &market.entries {
+                    assert!(entry.buy_price() > 0.0);
+                    assert!(entry.sell_price() > 0.0);
+                    assert!(entry.buy_price().is_finite());
+                    assert!(entry.sell_price().is_finite());
+                }
+            }
+        }
+    }
+
+    /// Processing resources maintains conservation.
+    #[test]
+    fn test_processing_conservation() {
+        let mut game = Game::new_tutorial();
+        let body_idx = game.docked_at.unwrap();
+        // Override settlement to Refinery so we have processing recipes
+        game.system.bodies[body_idx].settlement = Some(crate::economy::SettlementType::Refinery);
+        let recipes = game.available_recipes();
+        assert!(!recipes.is_empty());
+
+        // Buy lots of the input resource (IronOre for Refinery)
+        let recipe = &recipes[0];
+        game.ship.add_cargo(recipe.input, 500.0);
+
+        let input_before = game.ship.cargo_amount(recipe.input);
+        let output_before = game.ship.cargo_amount(recipe.output);
+        let credits_before = game.ship.credits;
+
+        let success = game.process_resource(0);
+        assert!(success);
+        let input_after = game.ship.cargo_amount(recipe.input);
+        let output_after = game.ship.cargo_amount(recipe.output);
+        // Input decreased
+        assert!(input_after < input_before);
+        // Output increased
+        assert!(output_after > output_before);
+        // Credits may decrease (processing fee)
+        assert!(game.ship.credits <= credits_before);
+    }
+
+    /// Refueling restores fuel to capacity and costs credits.
+    #[test]
+    fn test_refuel_integration() {
+        let mut game = Game::new_tutorial();
+        game.ship.fuel = game.ship.fuel_capacity * 0.1; // 10% fuel
+        let credits_before = game.ship.credits;
+
+        game.refuel();
+
+        assert!((game.ship.fuel - game.ship.fuel_capacity).abs() < 0.01);
+        // Refueling should cost credits (or be free if already full)
+        assert!(game.ship.credits <= credits_before);
+    }
+
+    /// Replay determinism: same seed + same actions = same final state.
+    #[test]
+    fn test_replay_determinism() {
+        fn run_replay() -> (f64, f64, usize) {
+            let mut game = Game::new_tutorial();
+            game.trade_amount = 50.0;
+            game.buy_resource(Resource::Water);
+            game.sell_resource(Resource::IronOre);
+            game.trade_amount = 30.0;
+            game.buy_resource(Resource::Hydrogen);
+            let inhabited = game.system.inhabited_indices();
+            game.select_destination(inhabited[1]);
+            if matches!(game.state, GameState::TransferSelect { .. }) {
+                game.launch_transfer();
+                if let GameState::InTransit { ref transfer, .. } = game.state {
+                    let t = transfer.travel_time;
+                    game.update(t + 1.0);
+                }
+            }
+            (game.ship.credits, game.time, game.stats.bodies_visited.len())
+        }
+
+        let (c1, t1, v1) = run_replay();
+        let (c2, t2, v2) = run_replay();
+        assert!((c1 - c2).abs() < 0.01);
+        assert!((t1 - t2).abs() < 0.01);
+        assert_eq!(v1, v2);
+    }
 }
