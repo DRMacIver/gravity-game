@@ -775,4 +775,35 @@ mod tests {
         // More time samples should still find a route
         assert!(route.is_some());
     }
+
+    #[test]
+    fn cheapest_metric_exercises_min_by_comparison() {
+        // Ship with 0 fuel so try_direct fails, but high capacity so the
+        // refueled ship (used inside A*) has many affordable transfer options.
+        // With nav_level=3, compute_transfers generates 7 options per hop.
+        // A high exhaust_velocity + fuel_capacity ensures most are affordable,
+        // so min_by actually compares 2+ Cheapest-keyed elements.
+        let system = SolarSystem::generate_tutorial();
+        let mut ship = Ship::new_starter();
+        ship.fuel = 0.0;
+        ship.fuel_capacity = 100_000.0;
+        ship.exhaust_velocity = 500_000.0;
+        ship.nav_level = 3;
+        let inhabited = system.inhabited_indices();
+        let config = RouteConfig { time_samples: 3, ..RouteConfig::default() };
+        let route = find_route_with_config(
+            &system,
+            &ship,
+            inhabited[0],
+            inhabited[2],
+            0.0,
+            RouteMetric::Cheapest,
+            &config,
+        );
+        // A* with Cheapest metric should find a route via refueled hops
+        assert!(route.is_some());
+        let r = route.unwrap();
+        assert!(!r.hops.is_empty());
+        assert!(r.total_fuel_cost > 0.0);
+    }
 }

@@ -114,28 +114,29 @@ fn dump_scenario(name: &str, game: &Game, from_idx: usize, to_idx: usize, time: 
 }
 
 fn main() {
-    let tutorial = Game::new_tutorial();
+    let game = Game::new(42);
+    let inhabited = game.system.inhabited_indices();
 
     println!("{{");
     println!("  \"au\": {AU},");
     println!("  \"scenarios\": [");
 
-    // Scenario 1: Tutorial outward (Alpha → Beta)
-    dump_scenario("tutorial_outward", &tutorial, 1, 2, 0.0);
+    // Scenario 1: First two inhabited bodies
+    dump_scenario("inhabited_pair", &game, inhabited[0], inhabited[1], 0.0);
     println!(",");
 
-    // Scenario 2: Tutorial inward (Beta → Alpha)
-    dump_scenario("tutorial_inward", &tutorial, 2, 1, 0.0);
+    // Scenario 2: Reverse direction
+    dump_scenario("inhabited_reverse", &game, inhabited[1], inhabited[0], 0.0);
     println!(",");
 
-    // Scenario 3: Tutorial far outward (Alpha → Gamma)
-    dump_scenario("tutorial_far", &tutorial, 1, 3, 0.0);
+    // Scenario 3: First and third inhabited
+    dump_scenario("inhabited_far", &game, inhabited[0], inhabited[2], 0.0);
     println!(",");
 
-    // Scenario 4: Full system (seed 42, first two inhabited)
-    let full = Game::new(42);
-    let inhabited = full.system.inhabited_indices();
-    dump_scenario("full_system", &full, inhabited[0], inhabited[1], 0.0);
+    // Scenario 4: Different seed
+    let game2 = Game::new(99);
+    let inhabited2 = game2.system.inhabited_indices();
+    dump_scenario("seed_99", &game2, inhabited2[0], inhabited2[1], 0.0);
     println!();
 
     println!("  ]");

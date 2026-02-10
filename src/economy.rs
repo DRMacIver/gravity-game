@@ -153,31 +153,6 @@ impl SettlementType {
         }
     }
 
-    /// Whether this settlement type sells ships.
-    ///
-    /// Only advanced settlements with shipyard capacity can sell ships.
-    pub const fn sells_ships(self) -> bool {
-        matches!(self, Self::TradeStation | Self::Factory | Self::TechHub)
-    }
-
-    /// Ship classes available for purchase at this settlement type.
-    pub const fn available_ships(self) -> &'static [crate::ship::ShipClass] {
-        use crate::ship::ShipClass;
-        match self {
-            Self::TradeStation => &[
-                ShipClass::Shuttle,
-                ShipClass::Freighter,
-                ShipClass::Courier,
-                ShipClass::Explorer,
-                ShipClass::Hauler,
-                ShipClass::Liner,
-            ],
-            Self::Factory => &[ShipClass::Shuttle, ShipClass::Freighter, ShipClass::Hauler],
-            Self::TechHub => &[ShipClass::Courier, ShipClass::Explorer, ShipClass::Liner],
-            _ => &[],
-        }
-    }
-
     /// Whether this settlement can service a given upgrade type.
     ///
     /// Not all settlements have the facilities for every upgrade.
@@ -636,32 +611,6 @@ mod tests {
         if let Some((idx, _)) = result {
             assert_ne!(idx, inhabited[0]);
         }
-    }
-
-    #[test]
-    fn test_sells_ships() {
-        assert!(SettlementType::TradeStation.sells_ships());
-        assert!(SettlementType::Factory.sells_ships());
-        assert!(SettlementType::TechHub.sells_ships());
-        assert!(!SettlementType::MiningOutpost.sells_ships());
-        assert!(!SettlementType::Colony.sells_ships());
-        assert!(!SettlementType::AgriDome.sells_ships());
-        assert!(!SettlementType::IceHarvester.sells_ships());
-        assert!(!SettlementType::Refinery.sells_ships());
-        assert!(!SettlementType::BioLab.sells_ships());
-        assert!(!SettlementType::ResearchStation.sells_ships());
-    }
-
-    #[test]
-    fn test_available_ships() {
-        let ts = SettlementType::TradeStation.available_ships();
-        assert_eq!(ts.len(), 6); // All ship classes
-        let factory = SettlementType::Factory.available_ships();
-        assert_eq!(factory.len(), 3); // Shuttle, Freighter, Hauler
-        let tech = SettlementType::TechHub.available_ships();
-        assert_eq!(tech.len(), 3); // Courier, Explorer, Liner
-        let mine = SettlementType::MiningOutpost.available_ships();
-        assert!(mine.is_empty());
     }
 
     #[test]
