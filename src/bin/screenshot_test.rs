@@ -6,10 +6,11 @@
 
 use glam::DVec2;
 use gravity_game::test_harness::{
-    draw_arrowhead, draw_main_menu, draw_new_game_config, init_font, menu_button, run_game_frame,
-    step_app, window_conf, wrap_text, AppScreen, BodyType, Camera, DragState, FrameResult, Game,
-    GameState, InputState, MenuChoice, Modal, NewGameConfigResult, NewGameSettings,
-    NotificationLevel, Resource, Route, TransferOption, UiPanel,
+    drain_text_rects, draw_arrowhead, draw_main_menu, draw_new_game_config, init_font, menu_button,
+    run_game_frame, set_collect_text_rects, step_app, text_width, window_conf, wrap_text,
+    AppScreen, BodyType, Camera, DragState, FrameResult, Game, GameState, InputState, MenuChoice,
+    Modal, NewGameConfigResult, NewGameSettings, NotificationLevel, Resource, Route,
+    TransferOption, UiPanel,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -282,6 +283,11 @@ async fn main() {
     // PHASE V: Self-test snapshot validation functions
     // =========================================================
     phase_self_test(&mut screenshots);
+
+    // =========================================================
+    // PHASE X: Text overlap detection
+    // =========================================================
+    phase_text_overlap(&mut screenshots).await;
 
     // =========================================================
     // Verify screenshots and generate report
@@ -1412,7 +1418,7 @@ async fn phase_advanced_trading(screenshots: &mut Vec<Snapshot>) {
         // Process button: (mx + 500.0, y - 2.0, 70.0, 20.0)
         let process_y = 20.0f32.mul_add(14.0, first_row_y) + 24.0;
         let process_input = InputState::empty(0.016)
-            .with_mouse_pos(mx + 535.0, process_y + 8.0)
+            .with_mouse_pos(mx + mw - 43.0, process_y + 8.0)
             .with_mouse_btn_pressed(MouseButton::Left);
         clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
         run_game_frame(&mut game, &process_input);
@@ -2039,7 +2045,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
         game.ship.add_cargo(Resource::Electronics, 200.0);
         let process_y = 20.0f32.mul_add(14.0, my + 76.0) + 24.0;
         let process_input = InputState::empty(0.016)
-            .with_mouse_pos(mx + 535.0, process_y + 8.0)
+            .with_mouse_pos(mx + mw - 43.0, process_y + 8.0)
             .with_mouse_btn_pressed(MouseButton::Left);
         clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
         run_game_frame(&mut game, &process_input);
@@ -2244,4 +2250,64 @@ fn phase_self_test(screenshots: &mut Vec<Snapshot>) {
 
     // Add a dummy screenshot so the count includes self-test activity
     screenshots.push(Snapshot { name: "v_self_test", bytes: vec![0u8; 4], width: 1, height: 1 });
+}
+
+// === Phase X: Text Overlap Detection ===
+
+/// Check whether any two rectangles in `rects` overlap by more than `threshold` area.
+fn check_overlaps(rects: &[(f32, f32, f32, f32)], label: &str) {
+    let threshold = 4.0; // px²
+    for (i, &(x1, y1, w1, h1)) in rects.iter().enumerate() {
+        for &(x2, y2, w2, h2) in &rects[i + 1..] {
+            let ox = (x1 + w1).min(x2 + w2) - x1.max(x2);
+            let oy = (y1 + h1).min(y2 + h2) - y1.max(y2);
+            if ox > 0.0 && oy > 0.0 {
+                let area = ox * oy;
+                if area > threshold {
+                    println!(
+                        "  [OVERLAP] {label}: ({x1:.0},{y1:.0},{w1:.0},{h1:.0}) vs ({x2:.0},{y2:.0},{w2:.0},{h2:.0}) area={area:.1}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+async fn phase_text_overlap(screenshots: &mut Vec<Snapshot>) {
+    let input = InputState::empty(0.016);
+
+    // --- Main menu ---
+    set_collect_text_rects(true);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_main_menu(&input);
+    let rects = drain_text_rects();
+    check_overlaps(&rects, "main_menu");
+    capture_screenshot(screenshots, "x_overlap_menu");
+    next_frame().await;
+
+    // --- Market modal ---
+    let mut game = Game::new(42);
+    game.active_modal = Some(Modal::Market);
+    set_collect_text_rects(true);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &input);
+    let rects = drain_text_rects();
+    check_overlaps(&rects, "market");
+    capture_screenshot(screenshots, "x_overlap_market");
+    next_frame().await;
+
+    // --- New game config ---
+    let mut settings = NewGameSettings::default();
+    set_collect_text_rects(true);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_new_game_config(&mut settings, &input);
+    let rects = drain_text_rects();
+    check_overlaps(&rects, "new_game_config");
+    capture_screenshot(screenshots, "x_overlap_config");
+    next_frame().await;
+
+    // --- Cover text_width directly ---
+    let _w = text_width("test", 20.0);
+
+    set_collect_text_rects(false);
 }

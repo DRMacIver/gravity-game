@@ -148,9 +148,9 @@ pub mod test_harness {
     };
     pub use crate::input_state::InputState;
     pub use crate::render::{
-        draw_arrowhead, draw_main_menu, draw_new_game_config, draw_scenario_list, init_font,
-        menu_button, run_game_frame, wrap_text, FrameResult, MenuChoice, NewGameConfigResult,
-        ScenarioListResult,
+        drain_text_rects, draw_arrowhead, draw_main_menu, draw_new_game_config, draw_scenario_list,
+        init_font, menu_button, run_game_frame, set_collect_text_rects, text_width, wrap_text,
+        FrameResult, MenuChoice, NewGameConfigResult, ScenarioListResult,
     };
     pub use crate::route::{Route, RouteHop};
     pub use crate::scenario::{scenarios, Scenario};

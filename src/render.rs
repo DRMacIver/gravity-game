@@ -1,4 +1,5 @@
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use macroquad::prelude::*;
 use macroquad::text::{draw_text_ex, TextParams};
@@ -25,6 +26,31 @@ pub fn init_font() {
 
 fn game_font() -> Option<&'static Font> {
     GAME_FONT.get()
+}
+
+static COLLECT_TEXT_RECTS: AtomicBool = AtomicBool::new(false);
+static TEXT_RECTS: Mutex<Vec<(f32, f32, f32, f32)>> = Mutex::new(Vec::new());
+
+/// Enable or disable text bounding-box collection for overlap detection.
+///
+/// # Panics
+///
+/// Panics if the internal mutex is poisoned.
+pub fn set_collect_text_rects(enabled: bool) {
+    COLLECT_TEXT_RECTS.store(enabled, Ordering::Relaxed);
+    if enabled {
+        TEXT_RECTS.lock().unwrap().clear();
+    }
+}
+
+/// Drain all collected text bounding boxes as `(x, y, width, height)`.
+///
+/// # Panics
+///
+/// Panics if the internal mutex is poisoned.
+pub fn drain_text_rects() -> Vec<(f32, f32, f32, f32)> {
+    let mut rects = TEXT_RECTS.lock().unwrap();
+    std::mem::take(&mut *rects)
 }
 
 const BG: Color = Color::new(0.02, 0.02, 0.05, 1.0);
@@ -102,7 +128,16 @@ pub enum FrameResult {
     BackToMenu,
 }
 
+/// Measure the rendered width of `text` at `font_size` using the game font.
+pub fn text_width(text: &str, font_size: f32) -> f32 {
+    measure_text(text, game_font(), font_size as u16, 1.0).width
+}
+
 fn bold_text(text: &str, x: f32, y: f32, font_size: f32, color: Color) {
+    if COLLECT_TEXT_RECTS.load(Ordering::Relaxed) && !text.is_empty() {
+        let dims = measure_text(text, game_font(), font_size as u16, 1.0);
+        TEXT_RECTS.lock().unwrap().push((x, y - dims.offset_y, dims.width, dims.height));
+    }
     let params = TextParams {
         font: game_font(),
         font_size: font_size as u16,
@@ -124,11 +159,25 @@ pub fn draw_main_menu(input: &InputState) -> MenuChoice {
     let cy = sh / 2.0;
 
     // Title
-    bold_text("GRAVITY", cx - 120.0, cy - 100.0, FONT_TITLE, BRIGHT);
-    bold_text("A Space Trading Game", cx - 130.0, cy - 65.0, FONT_HEADING, DIM_TEXT);
+    bold_text(
+        "GRAVITY",
+        cx - text_width("GRAVITY", FONT_TITLE) / 2.0,
+        cy - 100.0,
+        FONT_TITLE,
+        BRIGHT,
+    );
+    let subtitle = "A Space Trading Game";
+    bold_text(
+        subtitle,
+        cx - text_width(subtitle, FONT_HEADING) / 2.0,
+        cy - 65.0,
+        FONT_HEADING,
+        DIM_TEXT,
+    );
 
     // Version
-    bold_text(&format!("v{}", crate::VERSION), sw - 80.0, sh - 10.0, FONT_BODY, DIM_TEXT);
+    let ver = format!("v{}", crate::VERSION);
+    bold_text(&ver, sw - text_width(&ver, FONT_BODY) - 10.0, sh - 10.0, FONT_BODY, DIM_TEXT);
 
     let btn_x = cx - MENU_BTN_W / 2.0;
     let mut btn_y = cy - 20.0;
@@ -176,7 +225,7 @@ pub fn menu_button(
 
     draw_rectangle(x, y, w, h, bg);
     draw_rectangle_lines(x, y, w, h, 1.5, border_color);
-    let text_w = label.len() as f32 * 12.0;
+    let text_w = text_width(label, FONT_MENU_BTN);
     bold_text(label, x + (w - text_w) / 2.0, y + h / 2.0 + 8.0, FONT_MENU_BTN, text_color);
 
     hovered && input.is_mouse_button_pressed(MouseButton::Left)
@@ -846,7 +895,13 @@ fn draw_modal_frame(title: &str) -> (f32, f32, f32, f32) {
     bold_text(title, mx + 10.0, my + 23.0, FONT_MODAL_TITLE, BRIGHT);
 
     // Close indicator
-    bold_text("[Esc]", mx + mw - 55.0, my + 22.0, FONT_BODY, DIM_TEXT);
+    bold_text(
+        "[Esc]",
+        mx + mw - text_width("[Esc]", FONT_BODY) - 8.0,
+        my + 22.0,
+        FONT_BODY,
+        DIM_TEXT,
+    );
 
     (mx, my + 38.0, mw, mh - 38.0)
 }
@@ -951,7 +1006,7 @@ fn action_bar_button(
     draw_rectangle(x, y, w, h, bg);
     draw_rectangle_lines(x, y, w, h, 1.0, border);
     let tc = if active { BRIGHT } else { TEXT };
-    let text_w = label.len() as f32 * 9.0;
+    let text_w = text_width(label, FONT_BODY);
     bold_text(label, x + (w - text_w) / 2.0, y + h - 8.0, FONT_BODY, tc);
     hovered && input.is_mouse_button_pressed(MouseButton::Left)
 }
@@ -978,7 +1033,9 @@ fn simple_button(x: f32, y: f32, w: f32, h: f32, label: &str, input: &InputState
         if hovered { Color::new(0.0, 0.2, 0.1, 0.9) } else { Color::new(0.0, 0.08, 0.05, 0.9) };
     draw_rectangle(x, y, w, h, bg);
     draw_rectangle_lines(x, y, w, h, 1.0, BORDER);
-    bold_text(label, x + 4.0, y + h - 6.0, FONT_INTRO_BODY, TEXT);
+    let font_size = (h - 4.0).min(FONT_BODY);
+    let tw = text_width(label, font_size);
+    bold_text(label, x + (w - tw) / 2.0, h.mul_add(0.72, y), font_size, TEXT);
     hovered && input.is_mouse_button_pressed(MouseButton::Left)
 }
 
@@ -1073,7 +1130,8 @@ fn draw_market_modal(game: &mut Game, input: &InputState) {
                 TEXT,
             );
             if !trend_str.is_empty() {
-                let x_off = format!("{:.0}", entry.buy_price()).len() as f32 * 8.0;
+                let price_str = format!("{:.0}", entry.buy_price());
+                let x_off = text_width(&price_str, fs);
                 bold_text(&trend_str, mx + 140.0 + x_off, y + 14.0, fs, trend_color);
             }
             bold_text(&format!("{:.0}", entry.sell_price()), mx + 195.0, y + 14.0, fs, TEXT);
@@ -1133,8 +1191,8 @@ fn draw_market_modal(game: &mut Game, input: &InputState) {
                 recipe.cost_per_kg
             );
             bold_text(&label, mx + 8.0, y + 14.0, FONT_SMALL, proc_color);
-            bold_text(&format!("have:{have:.0}"), mx + 400.0, y + 14.0, FONT_SMALL, TEXT);
-            if simple_button(mx + 500.0, y - 2.0, 70.0, 20.0, "Process", input) {
+            bold_text(&format!("have:{have:.0}"), mx + mw - 180.0, y + 14.0, FONT_SMALL, TEXT);
+            if simple_button(mx + mw - 78.0, y - 2.0, 70.0, 20.0, "Process", input) {
                 game.process_resource(idx);
             }
             y += 20.0;
@@ -1712,7 +1770,13 @@ pub fn draw_new_game_config(
     let sh = screen_height();
     clear_background(BG);
 
-    bold_text("NEW GAME", sw / 2.0 - 70.0, 60.0, FONT_SCREEN_TITLE, BRIGHT);
+    bold_text(
+        "NEW GAME",
+        sw / 2.0 - text_width("NEW GAME", FONT_SCREEN_TITLE) / 2.0,
+        60.0,
+        FONT_SCREEN_TITLE,
+        BRIGHT,
+    );
 
     // Back button
     if menu_button(20.0, 20.0, 100.0, 36.0, "BACK", true, input) {
@@ -2152,7 +2216,7 @@ fn draw_hud(game: &Game) {
         "Credits: {credits:.0}  |  Fuel: {fuel_pct:.0}%  |  Cargo: {cargo_used:.0}/{cargo_cap:.0} kg  |  Ship: {}",
         game.ship.name
     );
-    bold_text(&status, 10.0, bar_y + 20.0, FONT_INTRO_BODY, TEXT);
+    bold_text(&status, 10.0, bar_y + 20.0, FONT_BODY, TEXT);
 
     // Fuel gauge bar
     let gauge_x = sw - PANEL_W - 120.0;
@@ -2226,8 +2290,15 @@ pub fn draw_scenario_list(input: &InputState) -> ScenarioListResult {
     let sw = screen_width();
     let cx = sw / 2.0;
 
-    bold_text("SCENARIOS", cx - 80.0, 60.0, FONT_SCREEN_TITLE, BRIGHT);
-    bold_text("Playtest scenarios with hand-crafted setups", cx - 200.0, 90.0, FONT_BODY, DIM_TEXT);
+    bold_text(
+        "SCENARIOS",
+        cx - text_width("SCENARIOS", FONT_SCREEN_TITLE) / 2.0,
+        60.0,
+        FONT_SCREEN_TITLE,
+        BRIGHT,
+    );
+    let subtitle = "Playtest scenarios with hand-crafted setups";
+    bold_text(subtitle, cx - text_width(subtitle, FONT_BODY) / 2.0, 90.0, FONT_BODY, DIM_TEXT);
 
     let scenarios = crate::scenario::scenarios();
     let mut y = 130.0;
@@ -2310,7 +2381,7 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
 
 #[allow(missing_docs)]
 pub fn wrap_text(text: &str, max_width: f32, font_size: f32) -> Vec<String> {
-    let char_width = font_size * 0.58;
+    let char_width = text_width("M", font_size).max(1.0);
     let max_chars = (max_width / char_width) as usize;
     if max_chars == 0 {
         return vec![text.to_string()];
