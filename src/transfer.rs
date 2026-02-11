@@ -31,6 +31,9 @@ pub struct TransferOption {
 const VERLET_STEPS: i32 = 200;
 /// Coarser step count for the travel-time search phase.
 const VERLET_STEPS_FAST: i32 = 50;
+/// Maximum time step for slingshot n-body trajectory display (~6 days).
+/// Keeps each step below 0.5 AU even at 100 km/s.
+const MAX_SLINGSHOT_DT: f64 = 5e5;
 
 /// Compute transfer options between two bodies.
 ///
@@ -265,7 +268,6 @@ fn compute_single_slingshot(
 
         let mut best_dv2 = f64::INFINITY;
         let mut best_time2 = hohmann2;
-        let mut best_vel2 = v_depart_helio;
         let mut best_arrival2 = DVec2::ZERO;
         let mut best_converged = false;
 
@@ -289,7 +291,6 @@ fn compute_single_slingshot(
             if correction < best_dv2 {
                 best_dv2 = correction;
                 best_time2 = t2;
-                best_vel2 = vel2;
                 best_arrival2 = arrival_pos;
                 best_converged = true;
             }
@@ -309,12 +310,78 @@ fn compute_single_slingshot(
         let fuel_required = ship.fuel_for_delta_v(total_dv).unwrap_or(f64::INFINITY);
         let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
 
-        // Display trajectory: two star-only Verlet legs stitched at the
-        // flyby body. The small velocity discontinuity at the junction
-        // represents the correction burn (a real maneuver).
+        // Display trajectory: two n-body Verlet legs (star + flyby body
+        // gravity) stitched at the flyby body. Position is continuous;
+        // the small velocity discontinuity at the junction represents
+        // the correction burn (a real maneuver). Star-only Lambert
+        // velocities are used as initial conditions — the n-body gravity
+        // naturally curves the trajectory near the flyby body.
+        //
+        // Step count: each step covers at most ~6 days, keeping step
+        // size < 0.5 AU even at high velocities. Minimum VERLET_STEPS
+        // per leg for adequate trajectory resolution.
         let total_travel = time1 + soi_time + best_time2;
-        let wp1 = simulate_transfer(system.star_mass, dep_pos, dep_vel1, time1);
-        let wp2 = simulate_transfer(system.star_mass, flyby_pos, best_vel2, best_time2);
+        let steps1 = ((time1 / MAX_SLINGSHOT_DT).ceil() as i32).max(VERLET_STEPS);
+        let steps2 = ((best_time2 / MAX_SLINGSHOT_DT).ceil() as i32).max(VERLET_STEPS);
+
+        // Pre-compute flyby body positions for each leg
+        let via_pos_leg1: Vec<DVec2> = (0..=steps1)
+            .map(|i| {
+                system
+                    .body_position(via_idx, depart_time + time1 * f64::from(i) / f64::from(steps1))
+            })
+            .collect();
+        let via_pos_leg2: Vec<DVec2> = (0..=steps2)
+            .map(|i| {
+                system.body_position(
+                    via_idx,
+                    flyby_depart_time + best_time2 * f64::from(i) / f64::from(steps2),
+                )
+            })
+            .collect();
+
+        let wp1 = simulate_transfer_nbody(
+            system.star_mass,
+            dep_pos,
+            dep_vel1,
+            time1,
+            &[(via_body.mass, &via_pos_leg1)],
+        );
+        let leg2_start = *wp1.last().unwrap();
+
+        // Re-solve Lambert for leg 2 from the actual n-body endpoint.
+        // The n-body leg 1 ends at a different position than the star-only
+        // solve predicted, so we need a fresh departure velocity.
+        let leg1_arrival_vel = integrate_velocity_nbody(
+            system.star_mass,
+            dep_pos,
+            dep_vel1,
+            time1,
+            &[(via_body.mass, &via_pos_leg1)],
+        );
+        let star_vel2 = solve_lambert(
+            system.star_mass,
+            leg2_start,
+            best_arrival2,
+            best_time2,
+            leg1_arrival_vel,
+            VERLET_STEPS,
+        );
+        let corrected_vel2 = newton_lambert_nbody(
+            system.star_mass,
+            leg2_start,
+            best_arrival2,
+            best_time2,
+            star_vel2,
+            &[(via_body.mass, &via_pos_leg2)],
+        );
+        let wp2 = simulate_transfer_nbody(
+            system.star_mass,
+            leg2_start,
+            corrected_vel2,
+            best_time2,
+            &[(via_body.mass, &via_pos_leg2)],
+        );
         let mut waypoints = wp1;
         waypoints.extend_from_slice(&wp2[1..]);
 
@@ -647,9 +714,11 @@ fn simulate_transfer(
     waypoints
 }
 
-/// Minimum distance from an extra body to clamp gravitational acceleration
-/// and avoid singularity during close flyby.
-const MIN_BODY_DISTANCE: f64 = 1e6;
+/// Minimum distance from an extra body to clamp gravitational acceleration.
+/// Must be large enough that `G * M_body / r_min^2 * dt` stays bounded for
+/// coarse Verlet integration (200 steps over months-long transfers).
+/// At 5e9 m from Jupiter: a ≈ 0.005 m/s², dv/step ≈ 750 m/s.
+const MIN_BODY_DISTANCE: f64 = 5e9;
 
 /// Simulate a transfer trajectory under star + extra-body gravity using Velocity Verlet.
 ///
@@ -1270,8 +1339,8 @@ mod tests {
                 assert!(opt.delta_v > 0.0);
                 assert!(opt.travel_time > 0.0);
                 assert!(!opt.waypoints.is_empty());
-                // Full n-body simulation: VERLET_STEPS * 2 + 1 = 401
-                assert_eq!(opt.waypoints.len(), 401);
+                // Each leg has >= VERLET_STEPS waypoints; total >= 2*VERLET_STEPS+1
+                assert!(opt.waypoints.len() >= 401);
             }
         }
     }
@@ -2021,7 +2090,7 @@ mod tests {
         let to = *inhabited.last().unwrap();
         let options = compute_slingshot_transfers(&system, &ship, from, to, 0.0);
         for opt in &options {
-            assert_eq!(opt.waypoints.len(), 401);
+            assert!(opt.waypoints.len() >= 401);
             for wp in &opt.waypoints {
                 assert!(wp.x.is_finite());
                 assert!(wp.y.is_finite());
@@ -2060,6 +2129,27 @@ mod tests {
                 let d = (w[1] - w[0]).length();
                 assert!(d.is_finite());
                 assert!(d > 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn test_slingshot_waypoints_no_position_jumps() {
+        // No two consecutive waypoints should be separated by more than 0.5 AU.
+        // This catches stitching bugs where segments are joined with discontinuities.
+        let system = SolarSystem::generate(42);
+        let inhabited = system.inhabited_indices();
+        let mut ship = Ship::new_starter();
+        ship.exhaust_velocity = 500_000.0;
+        ship.fuel = 100_000.0;
+        ship.fuel_capacity = 100_000.0;
+        let from = inhabited[0];
+        let to = *inhabited.last().unwrap();
+        let options = compute_slingshot_transfers(&system, &ship, from, to, 0.0);
+        for opt in &options {
+            for (i, w) in opt.waypoints.windows(2).enumerate() {
+                let d = w[0].distance(w[1]);
+                assert!(d < 0.5 * AU, "position jump at waypoint {i}: {d} m");
             }
         }
     }
