@@ -6,10 +6,10 @@
 
 use glam::DVec2;
 use gravity_game::test_harness::{
-    draw_arrowhead, draw_main_menu, draw_new_game_config, menu_button, run_game_frame, step_app,
-    window_conf, wrap_text, AppScreen, BodyType, Camera, DragState, FrameResult, Game, GameState,
-    InputState, MenuChoice, Modal, NewGameConfigResult, NewGameSettings, NotificationLevel,
-    Resource, Route, TransferOption, UiPanel,
+    draw_arrowhead, draw_main_menu, draw_new_game_config, init_font, menu_button, run_game_frame,
+    step_app, window_conf, wrap_text, AppScreen, BodyType, Camera, DragState, FrameResult, Game,
+    GameState, InputState, MenuChoice, Modal, NewGameConfigResult, NewGameSettings,
+    NotificationLevel, Resource, Route, TransferOption, UiPanel,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -152,6 +152,9 @@ async fn main() {
 
     // Initial frame to fully initialise the GL context.
     next_frame().await;
+
+    // Load bundled font for Unicode text rendering.
+    init_font();
 
     // Cover InputState::capture() — runs under xvfb with real GL context
     let _captured = InputState::capture();
@@ -2191,12 +2194,16 @@ async fn phase_scenario_list(screenshots: &mut Vec<Snapshot>) {
 
     // (c) Launch a scenario via step_app
     let mut screen = AppScreen::ScenarioList;
-    // The Launch button is at card_x + card_w - 100, y + card_h - 34
+    // The Launch button position depends on card height (dynamic from text wrap)
     let sw = screen_width();
     let card_w = 500.0_f32.min(sw - 40.0);
     let card_x = (sw - card_w) / 2.0;
+    let scenarios = gravity_game::test_harness::scenarios();
+    let desc_lines = wrap_text(scenarios[0].description, card_w - 120.0, 18.0);
+    let desc_height = desc_lines.len() as f32 * (18.0 + 2.0);
+    let card_h = 36.0 + desc_height + 10.0;
     let launch_x = card_x + card_w - 56.0;
-    let launch_y = 130.0 + 80.0 - 21.0; // y=130 + card_h(80) - 34 + 13(center)
+    let launch_y = 130.0 + card_h - 21.0; // y=130 + card_h - 34 + 13(center)
     let launch_click = InputState::empty(0.016)
         .with_mouse_pos(launch_x, launch_y)
         .with_mouse_btn_pressed(MouseButton::Left);

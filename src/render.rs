@@ -1,10 +1,31 @@
+use std::sync::OnceLock;
+
 use macroquad::prelude::*;
+use macroquad::text::{draw_text_ex, TextParams};
 
 use crate::economy::{best_sell_elsewhere, ALL_RESOURCES};
 use crate::game::{Game, GameConfig, GameState, Modal, NewGameSettings};
 use crate::input_state::InputState;
 use crate::orbit::AU;
 use crate::world::BodyType;
+
+/// Bundled monospace font with full Unicode support.
+static GAME_FONT: OnceLock<Font> = OnceLock::new();
+
+/// Initialize the game font. Must be called once before any rendering.
+///
+/// # Panics
+///
+/// Panics if the bundled font data is corrupt.
+pub fn init_font() {
+    let font_bytes = include_bytes!("../assets/font.ttf");
+    let font = load_ttf_font_from_bytes(font_bytes).expect("failed to load bundled font");
+    GAME_FONT.set(font).ok();
+}
+
+fn game_font() -> Option<&'static Font> {
+    GAME_FONT.get()
+}
 
 const BG: Color = Color::new(0.02, 0.02, 0.05, 1.0);
 const TEXT: Color = Color::new(0.1, 0.95, 0.5, 1.0);
@@ -82,8 +103,16 @@ pub enum FrameResult {
 }
 
 fn bold_text(text: &str, x: f32, y: f32, font_size: f32, color: Color) {
-    draw_text(text, x, y, font_size, color);
-    draw_text(text, x + 0.75, y, font_size, color);
+    let params = TextParams {
+        font: game_font(),
+        font_size: font_size as u16,
+        font_scale: 1.0,
+        font_scale_aspect: 1.0,
+        rotation: 0.0,
+        color,
+    };
+    draw_text_ex(text, x, y, params.clone());
+    draw_text_ex(text, x + 0.75, y, params);
 }
 
 /// Draw the main menu screen and return the user's choice.
@@ -2206,12 +2235,17 @@ pub fn draw_scenario_list(input: &InputState) -> ScenarioListResult {
     let card_x = (sw - card_w) / 2.0;
 
     for (i, scenario) in scenarios.iter().enumerate() {
-        let card_h = 80.0;
+        let desc_lines = wrap_text(scenario.description, card_w - 120.0, FONT_SMALL);
+        let desc_height = desc_lines.len() as f32 * (FONT_SMALL + 2.0);
+        let card_h = 36.0 + desc_height + 10.0;
         draw_rectangle(card_x, y, card_w, card_h, Color::new(0.0, 0.08, 0.05, 0.9));
         draw_rectangle_lines(card_x, y, card_w, card_h, 1.5, BORDER);
 
         bold_text(scenario.name, card_x + 12.0, y + 26.0, FONT_HEADING, TEXT);
-        bold_text(scenario.description, card_x + 12.0, y + 50.0, FONT_SMALL, DIM_TEXT);
+        for (li, line) in desc_lines.iter().enumerate() {
+            let ly = (li as f32).mul_add(FONT_SMALL + 2.0, y + 44.0);
+            bold_text(line, card_x + 12.0, ly, FONT_SMALL, DIM_TEXT);
+        }
 
         if simple_button(card_x + card_w - 100.0, y + card_h - 34.0, 88.0, 26.0, "Launch", input) {
             return ScenarioListResult::Launch(i);

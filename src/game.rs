@@ -668,6 +668,12 @@ impl Game {
                     );
                     options.extend(slingshots);
                 }
+                // Re-sort by fuel cost so slingshots appear in the right position
+                options.sort_by(|a, b| {
+                    a.fuel_required
+                        .partial_cmp(&b.fuel_required)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
                 let affordable = options.iter().filter(|o| o.affordable).count();
                 debug!("Transfer options: {} total, {affordable} affordable", options.len());
                 if affordable == 0 {

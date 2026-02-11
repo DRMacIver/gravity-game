@@ -109,6 +109,7 @@ pub async fn run() {
     use macroquad::prelude::*;
 
     env_logger::init();
+    render::init_font();
     let mut screen = AppScreen::MainMenu;
     let max_frames: u64 =
         std::env::var("GRAVITY_GAME_MAX_FRAMES").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -147,8 +148,8 @@ pub mod test_harness {
     };
     pub use crate::input_state::InputState;
     pub use crate::render::{
-        draw_arrowhead, draw_main_menu, draw_new_game_config, draw_scenario_list, menu_button,
-        run_game_frame, wrap_text, FrameResult, MenuChoice, NewGameConfigResult,
+        draw_arrowhead, draw_main_menu, draw_new_game_config, draw_scenario_list, init_font,
+        menu_button, run_game_frame, wrap_text, FrameResult, MenuChoice, NewGameConfigResult,
         ScenarioListResult,
     };
     pub use crate::route::{Route, RouteHop};

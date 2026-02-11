@@ -179,6 +179,45 @@ mod tests {
     }
 
     #[test]
+    fn test_slingshot_scenario_select_destination_includes_slingshots() {
+        // This is the actual game flow test: build the scenario, select
+        // Frontier Post as destination, and verify the resulting transfer
+        // options include a slingshot via Jove (not just direct transfers).
+        let mut game = build_slingshot_scenario();
+        assert_eq!(game.docked_at, Some(1)); // Docked at Kepler Station
+        assert!(matches!(game.state, crate::game::GameState::Docked));
+
+        // Select Frontier Post (index 3) as destination
+        game.select_destination(3);
+
+        // Should now be in TransferSelect state
+        if let crate::game::GameState::TransferSelect { options, .. } = &game.state {
+            // Verify at least one option mentions "Jove" (slingshot)
+            let has_slingshot = options.iter().any(|o| o.label.contains("Jove"));
+            assert!(has_slingshot);
+            // The slingshot should have via_body set to Jove (index 2)
+            let slingshot = options.iter().find(|o| o.label.contains("Jove")).unwrap();
+            assert_eq!(slingshot.via_body, Some(2));
+
+            // After sorting, slingshot should be cheapest (first option)
+            assert!(options[0].label.contains("Jove"));
+
+            // Verify the slingshot waypoints actually pass near Jove.
+            // Jove is at ~5 AU from the star. Some waypoints should be within
+            // 2 AU of Jove's position.
+            let jove_pos = game.system.body_position(2, 0.0);
+            let min_dist = slingshot
+                .waypoints
+                .iter()
+                .map(|wp| wp.distance(jove_pos))
+                .fold(f64::INFINITY, f64::min);
+            assert!(min_dist < 2.0 * AU);
+        } else {
+            unreachable!()
+        }
+    }
+
+    #[test]
     fn test_scenario_count() {
         let all = scenarios();
         assert!(!all.is_empty());
