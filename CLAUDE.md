@@ -48,6 +48,24 @@ just run             # Run the game (requires gui feature)
 
 Code that cannot be played is not relevant code. Do not mark features as complete until they are fully playable.
 
+## Physics Simulation Invariant
+
+**All ship motion must use real physics simulation.** The displayed trajectory must be computed by numerically integrating the equations of motion under actual gravitational forces. Specifically:
+
+- **No analytical shortcuts for trajectories**: Every displayed waypoint must come from Velocity Verlet (or equivalent) integration under gravity. No pre-computed analytical curves (hyperbolic arcs, patched conics waypoints, etc.) for display.
+- **N-body gravity for slingshots**: Slingshot trajectories must include the flyby body's gravity in the integration, not just the star. The flyby body's position must be time-correct at each integration step.
+- **The flyby body must be near the trajectory**: At the point of closest approach, the flyby body must actually be at the position where the trajectory curves. If the body is on the other side of its orbit, the simulation is wrong.
+- **Delta-v and fuel costs must reflect real physics**: Analytical formulas (patched conics, deflection angles) are fine as initial estimates during transfer planning/search, but the actual delta-v charged to the player should be derived from the simulated trajectory, not from separate approximations.
+
+## Code Review Checklist
+
+When reviewing transfer/trajectory code, specifically check for:
+
+1. **Trajectory shortcuts**: Any waypoint generation that doesn't go through `simulate_transfer()` or `simulate_transfer_nbody()` is suspect. Analytical formulas must not generate display waypoints.
+2. **Time-correct body positions**: Body positions used in n-body simulation must be computed at the correct time for each step, not fixed at a single time.
+3. **Position continuity**: Multi-leg trajectories must have continuous position at junctions (leg 2 starts from leg 1's endpoint, not from a separately computed position).
+4. **Step size stability**: For n-body simulation near massive bodies, verify that `MIN_BODY_DISTANCE` and step count prevent numerical blowup.
+
 ## Quality Standards
 
 - All code must have tests

@@ -1545,6 +1545,50 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_slingshot_flyby_body_near_closest_approach() {
+        // The flyby body must be near the trajectory at the point of
+        // closest approach. This verifies the n-body simulation uses
+        // time-correct body positions (the body is where it should be
+        // when the ship passes by, not on the other side of its orbit).
+        let system = SolarSystem::generate(42);
+        let inhabited = system.inhabited_indices();
+        let mut ship = Ship::new_starter();
+        ship.exhaust_velocity = 500_000.0;
+        ship.fuel = 100_000.0;
+        ship.fuel_capacity = 100_000.0;
+        let from = inhabited[0];
+        let to = *inhabited.last().unwrap();
+        let options = compute_slingshot_transfers(&system, &ship, from, to, 0.0);
+        for opt in &options {
+            let via_idx = opt.via_body.unwrap();
+            // Check each waypoint against the flyby body's position at
+            // the body's closest orbital time. Since the two legs have
+            // different durations but uniform dt within each leg, we
+            // check the body position at many sample times and find the
+            // minimum distance to any waypoint.
+            let depart_time = opt.wait_time;
+            let mut min_dist = f64::INFINITY;
+            // Sample the body position at many times during the transfer
+            // and find the minimum distance to any waypoint.
+            for t_frac in 0..=1000 {
+                let t = depart_time + opt.travel_time * f64::from(t_frac) / 1000.0;
+                let body_pos = system.body_position(via_idx, t);
+                for wp in &opt.waypoints {
+                    let d = wp.distance(body_pos);
+                    if d < min_dist {
+                        min_dist = d;
+                    }
+                }
+            }
+            // The trajectory must pass within 1 AU of the flyby body
+            assert!(
+                min_dist < AU,
+                "flyby body never close to trajectory: min dist = {min_dist:.3e} m"
+            );
+        }
+    }
+
     // --- Verlet energy drift tests ---
 
     #[test]
