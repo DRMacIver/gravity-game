@@ -214,24 +214,18 @@ fn compute_single_slingshot(
     let flyby_arrival_time = depart_time + time1;
     let flyby_pos = system.body_position(via_idx, flyby_arrival_time);
 
-    let dep_vel1 = solve_lambert(
-        system.star_mass,
-        dep_pos,
-        flyby_pos,
-        time1,
-        dep_orbital_vel,
-        VERLET_STEPS_FAST,
-    );
+    let dep_vel1 =
+        solve_lambert(system.star_mass, dep_pos, flyby_pos, time1, dep_orbital_vel, VERLET_STEPS);
 
-    // Check leg 1 convergence
-    let end1 = integrate_endpoint(system.star_mass, dep_pos, dep_vel1, time1, VERLET_STEPS_FAST);
-    if end1.distance(flyby_pos) / flyby_pos.length() > 0.1 {
+    // Check leg 1 convergence (high fidelity)
+    let end1 = integrate_endpoint(system.star_mass, dep_pos, dep_vel1, time1, VERLET_STEPS);
+    if end1.distance(flyby_pos) / flyby_pos.length() > 0.05 {
         return None;
     }
 
     // Compute arrival velocity at flyby body (heliocentric, star-only)
     let arrival_vel_helio =
-        integrate_velocity(system.star_mass, dep_pos, dep_vel1, time1, VERLET_STEPS_FAST);
+        integrate_velocity(system.star_mass, dep_pos, dep_vel1, time1, VERLET_STEPS);
     let flyby_orbital_vel = departure_velocity(system, via_idx, flyby_arrival_time);
 
     // v_inf_in = hyperbolic excess velocity (body-relative)
@@ -251,6 +245,11 @@ fn compute_single_slingshot(
     let e_hyp = 1.0 + r_periapsis * v_inf_mag * v_inf_mag / (G * via_body.mass);
     let deflection = 2.0 * (1.0 / e_hyp).asin();
 
+    // Simulate leg 1 and get actual endpoint for position continuity
+    let wp1 = simulate_transfer(system.star_mass, dep_pos, dep_vel1, time1);
+    let leg2_start = *wp1.last().unwrap();
+    let r_leg2 = leg2_start.length().max(1.0);
+
     // Try both rotation directions (prograde and retrograde flyby)
     let mut best: Option<TransferOption> = None;
 
@@ -261,10 +260,9 @@ fn compute_single_slingshot(
         // |v_inf_out| == |v_inf_in| (energy conservation)
         let v_depart_helio = v_inf_out + flyby_orbital_vel;
 
-        // Leg 2: Lambert solve from flyby position.
-        // The flyby provides v_depart_helio for free; Lambert may need a
-        // different velocity and the difference is the correction burn.
-        let a2 = (r_via + r2) / 2.0;
+        // Leg 2: Lambert solve from leg 1's actual endpoint.
+        // Position continuity: leg 2 starts where leg 1 ended.
+        let a2 = (r_leg2 + r2) / 2.0;
         let hohmann2 = PI * (a2.powi(3) / (G * system.star_mass)).sqrt();
 
         // Scan travel times to find best Lambert for leg 2
@@ -280,13 +278,13 @@ fn compute_single_slingshot(
             let arrival_pos = system.body_position(to_idx, flyby_arrival_time + t2);
             let vel2 = solve_lambert(
                 system.star_mass,
-                flyby_pos,
+                leg2_start,
                 arrival_pos,
                 t2,
                 v_depart_helio,
                 VERLET_STEPS,
             );
-            let end2 = integrate_endpoint(system.star_mass, flyby_pos, vel2, t2, VERLET_STEPS);
+            let end2 = integrate_endpoint(system.star_mass, leg2_start, vel2, t2, VERLET_STEPS);
             if end2.distance(arrival_pos) / arrival_pos.length() > 0.1 {
                 continue;
             }
@@ -314,13 +312,10 @@ fn compute_single_slingshot(
         let fuel_required = ship.fuel_for_delta_v(total_dv).unwrap_or(f64::INFINITY);
         let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
 
-        // Build waypoints: star-only Verlet for both legs (consistent with
-        // Lambert solver). The analytical deflection is implicitly visible
-        // as the velocity direction change at the flyby junction.
-        let wp1 = simulate_transfer(system.star_mass, dep_pos, dep_vel1, time1);
-        let wp2 = simulate_transfer(system.star_mass, flyby_pos, best_vel2, best_time2);
+        // Build waypoints for leg 2 (starts from leg 1's endpoint)
+        let wp2 = simulate_transfer(system.star_mass, leg2_start, best_vel2, best_time2);
 
-        let mut waypoints = wp1;
+        let mut waypoints = wp1.clone();
         waypoints.extend_from_slice(&wp2[1..]);
 
         let total_travel = time1 + best_time2;
