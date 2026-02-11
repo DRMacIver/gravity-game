@@ -53,7 +53,7 @@ fn dump_scenario(name: &str, game: &Game, from_idx: usize, to_idx: usize, time: 
     println!("    \"transfers\": [");
     for (i, opt) in options.iter().enumerate() {
         let arrival_pos = system.body_position(to_idx, time + opt.travel_time);
-        let last_wp = opt.waypoints.last().unwrap();
+        let last_wp = opt.trajectory.waypoints().last().unwrap();
         let endpoint_error_au = last_wp.distance(arrival_pos) / AU;
 
         // Energy at departure: E = v²/2 - GM/r
@@ -85,7 +85,7 @@ fn dump_scenario(name: &str, game: &Game, from_idx: usize, to_idx: usize, time: 
         // Trajectory bounds
         let mut min_r = f64::INFINITY;
         let mut max_r = 0.0_f64;
-        for wp in &opt.waypoints {
+        for wp in opt.trajectory.waypoints() {
             let r = wp.length();
             min_r = min_r.min(r);
             max_r = max_r.max(r);
@@ -95,7 +95,7 @@ fn dump_scenario(name: &str, game: &Game, from_idx: usize, to_idx: usize, time: 
 
         // Waypoints (sampled for plotting)
         print!("        \"waypoints\": [");
-        for (j, wp) in opt.waypoints.iter().step_by(5).enumerate() {
+        for (j, wp) in opt.trajectory.waypoints().iter().step_by(5).enumerate() {
             if j > 0 {
                 print!(", ");
             }

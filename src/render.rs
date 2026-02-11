@@ -369,7 +369,7 @@ fn draw_suggestions_trajectories(game: &Game) {
     }
     for sug in &game.suggested_transfers {
         let color = Color::new(0.2, 0.8, 1.0, 0.3);
-        draw_trajectory(&sug.option.waypoints, game, color);
+        draw_trajectory(sug.option.trajectory.waypoints(), game, color);
     }
 }
 
@@ -571,8 +571,6 @@ fn handle_body_click(game: &mut Game, mx: f32, my: f32, sw: f32, sh: f32) {
         let body = &game.system.bodies[idx];
         if matches!(game.state, GameState::Docked) && body.inhabited {
             game.select_destination(idx);
-        } else if matches!(game.state, GameState::InTransit { .. }) && body.inhabited {
-            game.divert_transit(idx);
         } else if !body.inhabited && body.body_type != BodyType::Star {
             let name = body.name.clone();
             game.notify(format!("{name} — uninhabited"), crate::game::NotificationLevel::Info, 3.0);
@@ -717,11 +715,11 @@ fn draw_system_map(game: &Game) {
     match &game.state {
         GameState::TransferSelect { options, selected, .. } => {
             if *selected < options.len() {
-                draw_trajectory(&options[*selected].waypoints, game, TRAJECTORY);
+                draw_trajectory(options[*selected].trajectory.waypoints(), game, TRAJECTORY);
             }
         }
         GameState::InTransit { ref transfer, .. } => {
-            draw_trajectory(&transfer.waypoints, game, TRAJECTORY);
+            draw_trajectory(transfer.trajectory.waypoints(), game, TRAJECTORY);
         }
         GameState::Docked => {}
     }
@@ -735,7 +733,7 @@ fn draw_system_map(game: &Game) {
     if let Some(route) = &game.planned_route {
         let route_color = Color::new(1.0, 0.8, 0.0, 0.4);
         for hop in &route.hops {
-            draw_trajectory(&hop.transfer.waypoints, game, route_color);
+            draw_trajectory(hop.transfer.trajectory.waypoints(), game, route_color);
             // Draw marker at intermediate stop
             let stop_pos = game.system.body_position(hop.body_idx, game.time);
             let (sx, sy) = game.camera.world_to_screen(stop_pos, sw, sh);

@@ -9,7 +9,7 @@ use gravity_game::test_harness::{
     drain_text_rects, draw_arrowhead, draw_main_menu, draw_new_game_config, init_font, menu_button,
     run_game_frame, set_collect_text_rects, step_app, text_width, window_conf, wrap_text,
     AppScreen, BodyType, Camera, DragState, FrameResult, Game, GameState, InputState, MenuChoice,
-    Modal, NewGameConfigResult, NewGameSettings, NotificationLevel, Resource, Route,
+    Modal, NewGameConfigResult, NewGameSettings, NotificationLevel, Resource, Route, Trajectory,
     TransferOption, UiPanel,
 };
 use macroquad::prelude::*;
@@ -1940,7 +1940,10 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             travel_time: 86400.0 * (jf + 1.0),
             wait_time: if j % 2 == 0 { 0.0 } else { 86400.0 * 2.0 },
             affordable: j < 5,
-            waypoints: vec![DVec2::ZERO, DVec2::new(1e10, 0.0)],
+            trajectory: Trajectory::from_waypoints(
+                vec![DVec2::ZERO, DVec2::new(1e10, 0.0)],
+                86400.0 * (jf + 1.0),
+            ),
             departure_vel: DVec2::new(1000.0, 0.0),
             orbital_vel: DVec2::new(500.0, 0.0),
             arrival_pos: DVec2::new(2e10, 0.0),
@@ -1975,7 +1978,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
         travel_time: 3600.0,
         wait_time: 0.0,
         affordable: true,
-        waypoints: vec![DVec2::ZERO, DVec2::new(1e10, 0.0)],
+        trajectory: Trajectory::from_waypoints(vec![DVec2::ZERO, DVec2::new(1e10, 0.0)], 3600.0),
         departure_vel: DVec2::new(1000.0, 0.0),
         orbital_vel: DVec2::new(500.0, 0.0),
         arrival_pos: DVec2::new(2e10, 0.0),
@@ -2095,7 +2098,10 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             travel_time: 3600.0,
             wait_time: 0.0,
             affordable: true,
-            waypoints: vec![DVec2::ZERO, DVec2::new(1e10, 0.0)],
+            trajectory: Trajectory::from_waypoints(
+                vec![DVec2::ZERO, DVec2::new(1e10, 0.0)],
+                3600.0,
+            ),
             departure_vel: DVec2::new(1000.0, 0.0),
             orbital_vel: DVec2::new(500.0, 0.0),
             arrival_pos: DVec2::new(2e10, 0.0),
@@ -2108,7 +2114,10 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             travel_time: 7200.0,
             wait_time: 0.0,
             affordable: true,
-            waypoints: vec![DVec2::ZERO, DVec2::new(2e10, 0.0)],
+            trajectory: Trajectory::from_waypoints(
+                vec![DVec2::ZERO, DVec2::new(2e10, 0.0)],
+                7200.0,
+            ),
             departure_vel: DVec2::new(2000.0, 0.0),
             orbital_vel: DVec2::new(1000.0, 0.0),
             arrival_pos: DVec2::new(3e10, 0.0),

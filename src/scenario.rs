@@ -31,14 +31,14 @@ const STAR_MASS: f64 = 1.989e30;
 /// Build the slingshot demo scenario.
 ///
 /// Three bodies plus star (params optimised via grid search over
-/// `slingshot_score`; see `grid_search_slingshot` test):
+/// `slingshot_score`; see `optimize_slingshot` test):
 /// - Kepler Station at 1.0 AU, anomaly 0 (start, inhabited)
-/// - Jove at 3.0 AU, anomaly 0.5 rad (super-Jupiter, flyby target)
-/// - Frontier Post at 30.0 AU, anomaly 5.0 rad (destination, inhabited)
+/// - Jove at 2.0 AU, anomaly 3.77 rad (Jupiter, flyby target)
+/// - Frontier Post at 50.0 AU, anomaly 0.0 rad (destination, inhabited)
 ///
 /// With engine level 2 (`v_e` = 80 km/s) and fuel tank level 1
-/// (2 000 kg capacity), every direct transfer exceeds the tank
-/// (~2 300 kg cheapest), while the slingshot via Jove costs only ~500 kg.
+/// (2 000 kg capacity), no direct transfer is affordable, while the
+/// slingshot via Jove costs only ~461 kg.
 fn build_slingshot_scenario() -> Game {
     let mut rng = Rng::new(999);
 
@@ -67,26 +67,26 @@ fn build_slingshot_scenario() -> Game {
             settlement: Some(SettlementType::Colony),
             market: Some(Market::generate(SettlementType::Colony, &mut rng)),
         },
-        // Jove — 3.0 AU circular, super-Jupiter (5× Jupiter mass, flyby target)
+        // Jove — 2.0 AU circular, Jupiter-mass gas giant (flyby target)
         Body {
             name: "Jove".to_string(),
-            mass: 9.49e27,
-            radius: 1e8,
+            mass: 1.898e27,
+            radius: 7e7,
             body_type: BodyType::GasGiant,
             parent: Some(0),
-            orbit: Some(OrbitalElements::circular(3.0 * AU, 0.5, STAR_MASS)),
+            orbit: Some(OrbitalElements::circular(2.0 * AU, 3.77, STAR_MASS)),
             inhabited: false,
             settlement: None,
             market: None,
         },
-        // Frontier Post — 30.0 AU circular, inhabited
+        // Frontier Post — 50.0 AU circular, inhabited
         Body {
             name: "Frontier Post".to_string(),
             mass: 6e24,
             radius: 6e6,
             body_type: BodyType::Rocky,
             parent: Some(0),
-            orbit: Some(OrbitalElements::circular(30.0 * AU, 5.0, STAR_MASS)),
+            orbit: Some(OrbitalElements::circular(50.0 * AU, 0.0, STAR_MASS)),
             inhabited: true,
             settlement: Some(SettlementType::TechHub),
             market: Some(Market::generate(SettlementType::TechHub, &mut rng)),
@@ -114,9 +114,9 @@ fn build_slingshot_scenario() -> Game {
 
     let mut game = Game::new_scenario(config, system);
 
-    // Wider zoom for the system (30 AU extent)
+    // Wider zoom for the system (50 AU extent)
     game.camera = Camera::new();
-    game.camera.zoom = AU * 35.0 / 600.0;
+    game.camera.zoom = AU * 55.0 / 600.0;
     game.camera.target_zoom = game.camera.zoom;
 
     game
@@ -187,7 +187,7 @@ mod tests {
             starting_credits: 50_000.0,
             fuel_fraction: 1.0,
             engine_level: 2,
-            fuel_tank_level: 2,
+            fuel_tank_level: 1,
             cargo_level: 1,
             nav_level: 3,
         });
@@ -279,8 +279,8 @@ mod tests {
         let r2 = game.system.approx_star_distance(2) / AU;
         let r3 = game.system.approx_star_distance(3) / AU;
         assert!((r1 - 1.0).abs() < 0.1);
-        assert!((r2 - 3.0).abs() < 0.1);
-        assert!((r3 - 30.0).abs() < 0.1);
+        assert!((r2 - 2.0).abs() < 0.1);
+        assert!((r3 - 50.0).abs() < 0.1);
     }
 
     #[test]
@@ -328,15 +328,27 @@ mod tests {
             assert_eq!(jove_rank, 0);
 
             // Verify the slingshot waypoints actually pass near Jove.
-            // Jove is at ~3 AU from the star. Some waypoints should be within
-            // 2 AU of Jove's position.
-            let jove_pos = game.system.body_position(2, 0.0);
-            let min_dist = slingshot
-                .waypoints
-                .iter()
-                .map(|wp| wp.distance(jove_pos))
-                .fold(f64::INFINITY, f64::min);
-            assert!(min_dist < 2.0 * AU);
+            // Check against time-correct Jove positions using SOI-based tolerance.
+            let r_via = game.system.approx_star_distance(2).max(1.0);
+            let jove_mass = game.system.bodies[2].mass;
+            let soi = r_via * (jove_mass / game.system.star_mass).powf(0.4);
+            let depart_time = slingshot.wait_time;
+            let travel_time = slingshot.travel_time;
+            let mut min_dist = f64::INFINITY;
+            // Sample Jove positions across the transfer and check against
+            // all waypoints. This avoids time-mapping issues between the
+            // waypoint array and the total travel time.
+            for t_frac in 0..=1000 {
+                let t = depart_time + travel_time * f64::from(t_frac) / 1000.0;
+                let jove_pos = game.system.body_position(2, t);
+                for wp in slingshot.trajectory.waypoints() {
+                    let d = wp.distance(jove_pos);
+                    if d < min_dist {
+                        min_dist = d;
+                    }
+                }
+            }
+            assert!(min_dist < soi * 2.0);
         } else {
             unreachable!()
         }
@@ -383,8 +395,4 @@ mod tests {
         assert!(cheapest_slingshot.affordable);
         assert!(cheapest_slingshot.fuel_required < game.ship.fuel);
     }
-
-    // To re-optimise scenario parameters, add a `#[test] #[ignore]` that
-    // calls `gradient_ascent` with `slingshot_score` (see helpers above).
-    // Run with: `cargo test --release optimize_slingshot -- --ignored --nocapture`
 }

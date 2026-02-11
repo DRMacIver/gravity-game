@@ -56,14 +56,18 @@ Code that cannot be played is not relevant code. Do not mark features as complet
 - **N-body gravity for slingshots**: Slingshot trajectories must include the flyby body's gravity in the integration, not just the star. The flyby body's position must be time-correct at each integration step.
 - **The flyby body must be near the trajectory**: At the point of closest approach, the flyby body must actually be at the position where the trajectory curves. If the body is on the other side of its orbit, the simulation is wrong.
 - **Delta-v and fuel costs must reflect real physics**: Analytical formulas (patched conics, deflection angles) are fine as initial estimates during transfer planning/search, but the actual delta-v charged to the player should be derived from the simulated trajectory, not from separate approximations.
+- **Trajectory encapsulation**: All waypoints live inside `Trajectory` (private fields). No code outside `transfer.rs` can create or modify waypoints. To change a trajectory, re-simulate from scratch.
+- **Both slingshot legs must be n-body corrected**: If leg 2 uses `newton_lambert_nbody()`, leg 1 MUST also use it. Star-only Lambert velocities are initial guesses only — they must be corrected before simulation.
+- **No position jumps**: Setting `waypoints[N] = some_position` is forbidden. Every waypoint must come from Verlet integration.
+- **No mid-flight trajectory mutation**: `divert_transit` was removed because it modified waypoints directly. If re-implementing course changes, compute a fresh trajectory from current (pos, vel) state.
 
 ## Code Review Checklist
 
 When reviewing transfer/trajectory code, specifically check for:
 
-1. **Trajectory shortcuts**: Any waypoint generation that doesn't go through `simulate_transfer()` or `simulate_transfer_nbody()` is suspect. Analytical formulas must not generate display waypoints.
+1. **Trajectory shortcuts**: Any waypoint generation that doesn't go through `Trajectory::simulate()` or `Trajectory::simulate_nbody()` is suspect. Analytical formulas must not generate display waypoints.
 2. **Time-correct body positions**: Body positions used in n-body simulation must be computed at the correct time for each step, not fixed at a single time.
-3. **Position continuity**: Multi-leg trajectories must have continuous position at junctions (leg 2 starts from leg 1's endpoint, not from a separately computed position).
+3. **Position continuity**: Multi-leg trajectories must have continuous position at junctions (leg 2 starts from leg 1's endpoint, not from a separately computed position). `Trajectory::stitch()` enforces this.
 4. **Step size stability**: For n-body simulation near massive bodies, verify that `MIN_BODY_DISTANCE` and step count prevent numerical blowup.
 
 ## Quality Standards

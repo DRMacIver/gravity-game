@@ -607,7 +607,7 @@ mod tests {
                 fuel_required: 50.0,
                 delta_v: 1000.0,
                 affordable: true,
-                waypoints: vec![],
+                trajectory: crate::transfer::Trajectory::from_waypoints(vec![], 400.0),
                 departure_vel: glam::DVec2::ZERO,
                 orbital_vel: glam::DVec2::ZERO,
                 arrival_pos: glam::DVec2::ZERO,

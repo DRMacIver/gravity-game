@@ -155,7 +155,9 @@ pub mod test_harness {
     pub use crate::route::{Route, RouteHop};
     pub use crate::scenario::{scenarios, Scenario};
     pub use crate::ship::ShipConfig;
-    pub use crate::transfer::{compute_slingshot_transfers, compute_transfers, TransferOption};
+    pub use crate::transfer::{
+        compute_slingshot_transfers, compute_transfers, Trajectory, TransferOption,
+    };
     pub use crate::world::BodyType;
     pub use crate::world::WorldConfig;
     pub use crate::{step_app, window_conf, AppScreen};

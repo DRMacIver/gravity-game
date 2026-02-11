@@ -8,9 +8,7 @@ use crate::orbit::AU;
 use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
 use crate::ship::{Ship, ShipConfig, UpgradeType};
-use crate::transfer::{
-    compute_slingshot_transfers, compute_transfers, interpolate_position, TransferOption,
-};
+use crate::transfer::{compute_slingshot_transfers, compute_transfers, TransferOption};
 use crate::world::{SolarSystem, WorldConfig};
 
 #[allow(missing_docs)]
@@ -599,7 +597,7 @@ impl Game {
                 let options =
                     compute_transfers(&self.system, &self.ship, docked, dest_idx, self.time);
                 if let Some(best) = options.iter().find(|o| o.affordable) {
-                    self.highlight_trajectory.clone_from(&best.waypoints);
+                    self.highlight_trajectory = best.trajectory.waypoints().to_vec();
                 }
             }
         }
@@ -734,11 +732,6 @@ impl Game {
                 self.notify(format!("Departing for {dest_name}"), NotificationLevel::Info, 3.0);
             }
         }
-    }
-
-    /// Change course mid-transit: compute a new trajectory to `selected_body`.
-    pub fn change_course(&mut self) -> bool {
-        self.selected_body.is_some_and(|dest| self.divert_transit(dest))
     }
 
     pub fn buy_resource(&mut self, resource: Resource) {
@@ -1014,58 +1007,6 @@ impl Game {
         settlement.can_upgrade(upgrade)
     }
 
-    /// Divert to a new destination while in transit.
-    ///
-    /// Computes a new transfer from the current position to the new
-    /// destination. Costs extra fuel proportional to the course change.
-    /// Returns `true` if the diversion was successful.
-    pub fn divert_transit(&mut self, new_dest: usize) -> bool {
-        let (from, elapsed, travel_time) = match &self.state {
-            GameState::InTransit { from, ref transfer, elapsed, .. } => {
-                (*from, *elapsed, transfer.travel_time)
-            }
-            _ => return false,
-        };
-        if !self.system.bodies[new_dest].inhabited {
-            return false;
-        }
-        // Current position along transit
-        let fraction = elapsed / travel_time;
-        let current_pos = self.ship_position();
-        // Compute transfers from current position to new destination
-        let options = compute_transfers(&self.system, &self.ship, from, new_dest, self.time);
-        // Find the cheapest affordable option
-        let best = options.iter().find(|o| o.affordable);
-        let Some(option) = best else {
-            self.notify("No affordable route to divert", NotificationLevel::Warning, 3.0);
-            return false;
-        };
-        // Apply a course correction penalty: 20% extra delta-v for mid-flight change
-        let correction_dv = option.delta_v * 0.2;
-        let total_dv = option.delta_v + correction_dv;
-        if !self.ship.burn_fuel(total_dv) {
-            self.notify("Not enough fuel for course correction", NotificationLevel::Warning, 3.0);
-            return false;
-        }
-        let dest_name = self.system.bodies[new_dest].name.clone();
-        self.stats.fuel_consumed += option.fuel_required * 1.2;
-        // Update waypoints to start from current position
-        let mut waypoints = option.waypoints.clone();
-        if !waypoints.is_empty() {
-            waypoints[0] = current_pos;
-        }
-        let corrected =
-            TransferOption { label: format!("Divert to {dest_name}"), waypoints, ..option.clone() };
-        self.state = GameState::InTransit {
-            from,
-            to: new_dest,
-            transfer: corrected,
-            elapsed: fraction * option.travel_time,
-        };
-        self.notify(format!("Course corrected to {dest_name}"), NotificationLevel::Info, 3.0);
-        true
-    }
-
     /// Whether the ship is currently in transit.
     pub const fn is_in_transit(&self) -> bool {
         matches!(self.state, GameState::InTransit { .. })
@@ -1153,7 +1094,7 @@ impl Game {
         match &self.state {
             GameState::InTransit { ref transfer, elapsed, .. } => {
                 let fraction = elapsed / transfer.travel_time;
-                interpolate_position(&transfer.waypoints, fraction)
+                transfer.trajectory.position_at(fraction)
             }
             _ => {
                 self.docked_at.map_or(DVec2::ZERO, |idx| self.system.body_position(idx, self.time))
@@ -1812,63 +1753,6 @@ mod tests {
         assert!(g.time > old_time);
     }
 
-    // === change_course / divert_transit ===
-
-    #[test]
-    fn change_course_success() {
-        let mut g = setup_transit_game();
-        let inhabited = g.system.inhabited_indices();
-        let from = g.docked_at.unwrap();
-        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.select_destination(dest);
-        g.launch_transfer();
-        g.selected_body = Some(from);
-        assert!(g.change_course());
-    }
-
-    #[test]
-    fn change_course_no_selection() {
-        let mut g = setup_transit_game();
-        let inhabited = g.system.inhabited_indices();
-        let from = g.docked_at.unwrap();
-        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.select_destination(dest);
-        g.launch_transfer();
-        g.selected_body = None;
-        assert!(!g.change_course());
-    }
-
-    #[test]
-    fn divert_transit_not_in_transit() {
-        let mut g = Game::new(42);
-        assert!(!g.divert_transit(5));
-    }
-
-    #[test]
-    fn divert_transit_uninhabited() {
-        let mut g = setup_transit_game();
-        let inhabited = g.system.inhabited_indices();
-        let from = g.docked_at.unwrap();
-        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.select_destination(dest);
-        g.launch_transfer();
-        let uninhabited = g.system.bodies.iter().position(|b| !b.inhabited).unwrap();
-        assert!(!g.divert_transit(uninhabited));
-    }
-
-    #[test]
-    fn divert_transit_no_fuel() {
-        let mut g = setup_transit_game();
-        let inhabited = g.system.inhabited_indices();
-        let from = g.docked_at.unwrap();
-        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.select_destination(dest);
-        g.launch_transfer();
-        g.ship.fuel = 0.0;
-        let other = *inhabited.iter().find(|&&i| i != from && i != dest).unwrap();
-        assert!(!g.divert_transit(other));
-    }
-
     // === buy_resource ===
 
     #[test]
@@ -2421,7 +2305,7 @@ mod tests {
                 travel_time: 1000.0,
                 wait_time: 0.0,
                 affordable: true,
-                waypoints: vec![],
+                trajectory: crate::transfer::Trajectory::from_waypoints(vec![], 1000.0),
                 departure_vel: DVec2::ZERO,
                 orbital_vel: DVec2::ZERO,
                 arrival_pos: DVec2::ZERO,
@@ -2454,26 +2338,6 @@ mod tests {
         assert!(g.planned_route.is_some());
         let remaining = g.planned_route.as_ref().unwrap().hops.len();
         assert_eq!(remaining, 2);
-    }
-
-    #[test]
-    fn divert_transit_burn_fuel_fails() {
-        let mut g = setup_transit_game();
-        let inhabited = g.system.inhabited_indices();
-        let from = g.docked_at.unwrap();
-        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        let other = *inhabited.iter().find(|&&i| i != from && i != dest).unwrap();
-        g.select_destination(dest);
-        g.launch_transfer();
-        // Find an affordable option and set fuel between 1x and 1.2x thresholds
-        let options = compute_transfers(&g.system, &g.ship, from, other, g.time);
-        let opt = options.iter().find(|o| o.affordable).expect("need affordable option");
-        let fuel_1x = g.ship.fuel_for_delta_v(opt.delta_v).unwrap();
-        let fuel_1_2x = g.ship.fuel_for_delta_v(opt.delta_v * 1.2).unwrap();
-        // Set fuel so 1x is affordable but 1.2x burn_fuel fails
-        g.ship.fuel = (fuel_1_2x - fuel_1x).mul_add(0.3, fuel_1x);
-        let result = g.divert_transit(other);
-        assert!(!result);
     }
 
     #[test]
