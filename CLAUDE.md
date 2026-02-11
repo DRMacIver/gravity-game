@@ -60,6 +60,7 @@ Code that cannot be played is not relevant code. Do not mark features as complet
 - **Both slingshot legs must be n-body corrected**: If leg 2 uses `newton_lambert_nbody()`, leg 1 MUST also use it. Star-only Lambert velocities are initial guesses only — they must be corrected before simulation.
 - **No position jumps**: Setting `waypoints[N] = some_position` is forbidden. Every waypoint must come from Verlet integration.
 - **No mid-flight trajectory mutation**: `divert_transit` was removed because it modified waypoints directly. If re-implementing course changes, compute a fresh trajectory from current (pos, vel) state.
+- **Arrival position assertion**: `game.rs` asserts on arrival that the trajectory endpoint is within 15% of the destination body's orbital radius. The game panics if this check fails — there must be no teleportation on arrival.
 
 ## Code Review Checklist
 

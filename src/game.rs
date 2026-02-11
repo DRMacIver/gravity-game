@@ -440,6 +440,8 @@ impl Game {
             .map_or(1.0, |orbit| orbit.period / 60.0)
     }
 
+    /// # Panics
+    /// Panics if a transit arrival's trajectory endpoint is far from the destination body.
     pub fn update(&mut self, dt: f64) {
         self.camera.update(dt);
 
@@ -499,6 +501,15 @@ impl Game {
             *elapsed += game_dt;
 
             if *elapsed >= transfer.travel_time {
+                // PHYSICS INVARIANT: Ship must actually be near the destination body.
+                // The trajectory endpoint must match the planned arrival position — if
+                // not, the ship would visually teleport, indicating broken trajectory
+                // physics. arrival_pos is body_position(to, depart_time + travel_time).
+                let ship_endpoint = transfer.trajectory.endpoint();
+                let arrival_error = ship_endpoint.distance(transfer.arrival_pos);
+                let body_r = transfer.arrival_pos.length().max(1.0);
+                assert!(arrival_error / body_r < 0.15);
+
                 debug!("Arrived at body {to}");
                 let dest = to;
                 self.docked_at = Some(dest);
