@@ -271,6 +271,11 @@ async fn main() {
     phase_render_coverage_gaps(&mut screenshots).await;
 
     // =========================================================
+    // PHASE W: Scenario list coverage
+    // =========================================================
+    phase_scenario_list(&mut screenshots).await;
+
+    // =========================================================
     // PHASE V: Self-test snapshot validation functions
     // =========================================================
     phase_self_test(&mut screenshots);
@@ -326,8 +331,18 @@ async fn phase_main_menu(screenshots: &mut Vec<Snapshot>) {
     assert!(matches!(choice, MenuChoice::NewGame));
     next_frame().await;
 
-    // Click on QUIT button (2nd button)
-    let quit_y = btn_y + 46.0 + 12.0;
+    // Click on SCENARIOS button (2nd button)
+    let scenarios_y = btn_y + 46.0 + 12.0;
+    let click_input = InputState::empty(0.016)
+        .with_mouse_pos(btn_x + 130.0, scenarios_y + 22.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let choice = draw_main_menu(&click_input);
+    assert!(matches!(choice, MenuChoice::Scenarios));
+    next_frame().await;
+
+    // Click on QUIT button (3rd button)
+    let quit_y = 2.0_f32.mul_add(46.0 + 12.0, btn_y);
     let click_input = InputState::empty(0.016)
         .with_mouse_pos(btn_x + 130.0, quit_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -981,9 +996,31 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
     assert!(matches!(screen, AppScreen::MainMenu));
     next_frame().await;
 
-    // Quit path
+    // Scenarios button click
     screen = AppScreen::MainMenu;
-    let quit_y = btn_y + 46.0 + 12.0;
+    let scenarios_y = btn_y + 46.0 + 12.0;
+    let scenarios_click = InputState::empty(0.016)
+        .with_mouse_pos(btn_x + 130.0, scenarios_y + 22.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    step_app(&mut screen, &scenarios_click);
+    assert!(matches!(screen, AppScreen::ScenarioList));
+    next_frame().await;
+
+    // Render scenario list with no input (covers ScenarioListResult::None)
+    let empty = InputState::empty(0.016);
+    step_app(&mut screen, &empty);
+    assert!(matches!(screen, AppScreen::ScenarioList));
+    next_frame().await;
+
+    // ScenarioList -> Back to MainMenu via Esc
+    let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
+    step_app(&mut screen, &esc_input);
+    assert!(matches!(screen, AppScreen::MainMenu));
+    next_frame().await;
+
+    // Quit path (now 2 buttons down from NEW GAME: NEW GAME + SCENARIOS + QUIT)
+    screen = AppScreen::MainMenu;
+    let quit_y = 2.0_f32.mul_add(46.0 + 12.0, btn_y);
     let quit_click = InputState::empty(0.016)
         .with_mouse_pos(btn_x + 130.0, quit_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -1469,12 +1506,20 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     game.select_destination(dest);
     game.launch_transfer();
 
-    // Try pressing Escape during transit (should not trigger BackToMenu)
+    // Render one frame of transit (no Esc — we need to keep playing)
+    let empty_input = InputState::empty(0.016);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let result = run_game_frame(&mut game, &empty_input);
+    assert!(matches!(result, FrameResult::Continue));
+    capture_screenshot(screenshots, "transit_frame");
+    next_frame().await;
+
+    // Pressing Escape during transit now returns to menu (fixed behavior)
     let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    let result = run_game_frame(&mut game, &esc_input);
-    assert!(matches!(result, FrameResult::Continue));
-    capture_screenshot(screenshots, "transit_escape_ignored");
+    let result2 = run_game_frame(&mut game, &esc_input);
+    assert!(matches!(result2, FrameResult::BackToMenu));
+    capture_screenshot(screenshots, "transit_escape_exits");
     next_frame().await;
 
     // Click transfer option to select different one
@@ -1890,6 +1935,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             departure_vel: DVec2::new(1000.0, 0.0),
             orbital_vel: DVec2::new(500.0, 0.0),
             arrival_pos: DVec2::new(2e10, 0.0),
+            via_body: None,
         });
     }
     game.state = GameState::TransferSelect { to: dest, options, selected: 6, computed_at: 0.0 };
@@ -1924,6 +1970,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
         departure_vel: DVec2::new(1000.0, 0.0),
         orbital_vel: DVec2::new(500.0, 0.0),
         arrival_pos: DVec2::new(2e10, 0.0),
+        via_body: None,
     }];
     game.state = GameState::TransferSelect {
         to: dest,
@@ -2043,6 +2090,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             departure_vel: DVec2::new(1000.0, 0.0),
             orbital_vel: DVec2::new(500.0, 0.0),
             arrival_pos: DVec2::new(2e10, 0.0),
+            via_body: None,
         },
         TransferOption {
             label: "Option B".to_string(),
@@ -2055,6 +2103,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             departure_vel: DVec2::new(2000.0, 0.0),
             orbital_vel: DVec2::new(1000.0, 0.0),
             arrival_pos: DVec2::new(3e10, 0.0),
+            via_body: None,
         },
     ];
     game.state =
@@ -2121,6 +2170,43 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     game.planned_route = None;
 }
 
+// === Phase W: Scenario list coverage ===
+
+async fn phase_scenario_list(screenshots: &mut Vec<Snapshot>) {
+    use gravity_game::test_harness::{draw_scenario_list, ScenarioListResult};
+
+    // (a) Draw scenario list with no interaction
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let result = draw_scenario_list(&InputState::empty(0.016));
+    assert!(matches!(result, ScenarioListResult::None));
+    capture_screenshot(screenshots, "w_scenario_list");
+    next_frame().await;
+
+    // (b) Esc returns Back
+    let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let result = draw_scenario_list(&esc_input);
+    assert!(matches!(result, ScenarioListResult::Back));
+    next_frame().await;
+
+    // (c) Launch a scenario via step_app
+    let mut screen = AppScreen::ScenarioList;
+    // The Launch button is at card_x + card_w - 100, y + card_h - 34
+    let sw = screen_width();
+    let card_w = 500.0_f32.min(sw - 40.0);
+    let card_x = (sw - card_w) / 2.0;
+    let launch_x = card_x + card_w - 56.0;
+    let launch_y = 130.0 + 80.0 - 21.0; // y=130 + card_h(80) - 34 + 13(center)
+    let launch_click = InputState::empty(0.016)
+        .with_mouse_pos(launch_x, launch_y)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    step_app(&mut screen, &launch_click);
+    assert!(matches!(screen, AppScreen::Playing(_)));
+    capture_screenshot(screenshots, "w_scenario_launched");
+    next_frame().await;
+}
+
 // === Phase V: Self-test snapshot validation functions ===
 
 fn phase_self_test(screenshots: &mut Vec<Snapshot>) {
@@ -2139,6 +2225,10 @@ fn phase_self_test(screenshots: &mut Vec<Snapshot>) {
     let mismatch_snap =
         Snapshot { name: "self_test_new", bytes: vec![2u8; 100], width: 10, height: 10 };
     compare_with_golden(&mismatch_snap, &golden_path);
+
+    // (d) Test compare_with_golden with same size but different content (DIFF path)
+    let diff_snap = Snapshot { name: "self_test_new", bytes: vec![99u8; 50], width: 5, height: 10 };
+    compare_with_golden(&diff_snap, &golden_path);
 
     // Clean up test artifacts
     let _ = std::fs::remove_file(&golden_path);

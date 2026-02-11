@@ -611,6 +611,7 @@ mod tests {
                 departure_vel: glam::DVec2::ZERO,
                 orbital_vel: glam::DVec2::ZERO,
                 arrival_pos: glam::DVec2::ZERO,
+                via_body: None,
             },
             fuel_cost: 50.0,
             refuel_cost: 1000.0,

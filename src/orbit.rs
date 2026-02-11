@@ -86,6 +86,14 @@ pub fn orbital_speed(parent_mass: f64, r: f64, semi_major_axis: f64) -> f64 {
     (G * parent_mass * (2.0 / r - 1.0 / semi_major_axis)).max(0.0).sqrt()
 }
 
+/// Hill sphere approximation of a body's sphere of influence.
+///
+/// Returns the radius (in meters) within which the body's gravity dominates
+/// over the parent star's gravity. Uses the formula: `r_SOI` = a × (m/M)^(2/5).
+pub fn sphere_of_influence(body_sma: f64, body_mass: f64, star_mass: f64) -> f64 {
+    body_sma * (body_mass / star_mass).powf(0.4)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -572,6 +580,24 @@ mod tests {
         let ratio = o2.period / o1.period;
         let expected = 1.5_f64.exp2();
         assert!((ratio - expected).abs() / expected < 1e-10, "ratio={ratio}, expected={expected}");
+    }
+
+    #[test]
+    fn test_sphere_of_influence_jupiter() {
+        // Jupiter: a ≈ 5.2 AU, mass ≈ 1.898e27 kg, Sun ≈ 1.989e30 kg
+        // SOI ≈ 0.32 AU
+        let soi = sphere_of_influence(5.2 * AU, 1.898e27, SUN_MASS);
+        let soi_au = soi / AU;
+        assert!((soi_au - 0.32).abs() < 0.05, "Jupiter SOI: {soi_au} AU, expected ~0.32");
+    }
+
+    #[test]
+    fn test_sphere_of_influence_earth() {
+        // Earth: a = 1 AU, mass ≈ 5.972e24 kg
+        // SOI ≈ 0.01 AU (~1.5 million km)
+        let soi = sphere_of_influence(AU, 5.972e24, SUN_MASS);
+        let soi_au = soi / AU;
+        assert!(soi_au > 0.005 && soi_au < 0.02, "Earth SOI: {soi_au} AU");
     }
 
     /// Metamorphic: velocity perpendicular to position at periapsis and apoapsis for circular orbits.

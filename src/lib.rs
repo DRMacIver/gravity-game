@@ -17,6 +17,7 @@ mod orbit;
 mod render;
 mod rng;
 mod route;
+mod scenario;
 mod ship;
 mod transfer;
 mod world;
@@ -30,6 +31,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum AppScreen {
     MainMenu,
     NewGameConfig(Box<game::NewGameSettings>),
+    ScenarioList,
     Playing(Box<game::Game>),
 }
 
@@ -42,8 +44,8 @@ pub fn step_app(screen: &mut AppScreen, input: &input_state::InputState) -> bool
     use macroquad::prelude::*;
 
     use render::{
-        draw_main_menu, draw_new_game_config, run_game_frame, FrameResult, MenuChoice,
-        NewGameConfigResult,
+        draw_main_menu, draw_new_game_config, draw_scenario_list, run_game_frame, FrameResult,
+        MenuChoice, NewGameConfigResult, ScenarioListResult,
     };
 
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
@@ -54,6 +56,9 @@ pub fn step_app(screen: &mut AppScreen, input: &input_state::InputState) -> bool
             match choice {
                 MenuChoice::NewGame => {
                     *screen = AppScreen::NewGameConfig(Box::default());
+                }
+                MenuChoice::Scenarios => {
+                    *screen = AppScreen::ScenarioList;
                 }
                 MenuChoice::Quit => {
                     return true;
@@ -69,6 +74,18 @@ pub fn step_app(screen: &mut AppScreen, input: &input_state::InputState) -> bool
                 *screen = AppScreen::MainMenu;
             }
             NewGameConfigResult::None => {}
+        },
+        AppScreen::ScenarioList => match draw_scenario_list(input) {
+            ScenarioListResult::Launch(idx) => {
+                let all = scenario::scenarios();
+                if idx < all.len() {
+                    *screen = AppScreen::Playing(Box::new((all[idx].build)()));
+                }
+            }
+            ScenarioListResult::Back => {
+                *screen = AppScreen::MainMenu;
+            }
+            ScenarioListResult::None => {}
         },
         AppScreen::Playing(ref mut game) => {
             let result = run_game_frame(game, input);
@@ -130,10 +147,12 @@ pub mod test_harness {
     };
     pub use crate::input_state::InputState;
     pub use crate::render::{
-        draw_arrowhead, draw_main_menu, draw_new_game_config, menu_button, run_game_frame,
-        wrap_text, FrameResult, MenuChoice, NewGameConfigResult,
+        draw_arrowhead, draw_main_menu, draw_new_game_config, draw_scenario_list, menu_button,
+        run_game_frame, wrap_text, FrameResult, MenuChoice, NewGameConfigResult,
+        ScenarioListResult,
     };
     pub use crate::route::{Route, RouteHop};
+    pub use crate::scenario::{scenarios, Scenario};
     pub use crate::ship::ShipConfig;
     pub use crate::transfer::{compute_slingshot_transfers, compute_transfers, TransferOption};
     pub use crate::world::BodyType;

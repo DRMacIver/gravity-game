@@ -324,6 +324,16 @@ impl Game {
         let seed = config.seed;
         debug!("Creating new game with seed {seed}");
         let system = SolarSystem::generate_with_config(seed, &config.world, &config.economy);
+        Self::from_system(config, system)
+    }
+
+    /// Create a game from a pre-built solar system (used by scenarios).
+    pub fn new_scenario(config: GameConfig, system: SolarSystem) -> Self {
+        Self::from_system(config, system)
+    }
+
+    fn from_system(config: GameConfig, system: SolarSystem) -> Self {
+        let seed = config.seed;
         let start = system.first_inhabited().unwrap_or(1);
         let rng = Rng::new(seed.wrapping_add(1000));
 
@@ -2409,6 +2419,7 @@ mod tests {
                 departure_vel: DVec2::ZERO,
                 orbital_vel: DVec2::ZERO,
                 arrival_pos: DVec2::ZERO,
+                via_body: None,
             },
             fuel_cost: 50.0,
             refuel_cost: 25.0,

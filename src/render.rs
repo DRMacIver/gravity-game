@@ -45,9 +45,21 @@ const MENU_BTN_H: f32 = 46.0;
 pub enum MenuChoice {
     /// Open new game configuration screen.
     NewGame,
+    /// Open scenario list.
+    Scenarios,
     /// Quit the game.
     Quit,
     /// No selection this frame.
+    None,
+}
+
+/// Result from the scenario list screen.
+pub enum ScenarioListResult {
+    /// Launch scenario at given index.
+    Launch(usize),
+    /// Go back to main menu.
+    Back,
+    /// No action this frame.
     None,
 }
 
@@ -99,6 +111,11 @@ pub fn draw_main_menu(input: &InputState) -> MenuChoice {
     }
     btn_y += MENU_BTN_H + 12.0;
 
+    if menu_button(btn_x, btn_y, MENU_BTN_W, MENU_BTN_H, "SCENARIOS", true, input) {
+        choice = MenuChoice::Scenarios;
+    }
+    btn_y += MENU_BTN_H + 12.0;
+
     if menu_button(btn_x, btn_y, MENU_BTN_W, MENU_BTN_H, "QUIT", true, input) {
         choice = MenuChoice::Quit;
     }
@@ -136,9 +153,11 @@ pub fn menu_button(
     hovered && input.is_mouse_button_pressed(MouseButton::Left)
 }
 
-fn handle_suggestions_input(game: &mut Game, input: &InputState) {
+/// Handle suggestion panel input. Returns `true` if Escape was consumed
+/// (so it should not also trigger `BackToMenu`).
+fn handle_suggestions_input(game: &mut Game, input: &InputState) -> bool {
     if !game.show_suggestions || game.suggested_transfers.is_empty() {
-        return;
+        return false;
     }
 
     // Number keys 1-9 to select a suggestion
@@ -159,7 +178,7 @@ fn handle_suggestions_input(game: &mut Game, input: &InputState) {
             game.show_suggestions = false;
             game.suggested_transfers.clear();
             game.select_destination(body_idx);
-            return;
+            return false;
         }
     }
 
@@ -167,7 +186,9 @@ fn handle_suggestions_input(game: &mut Game, input: &InputState) {
     if input.is_key_pressed(KeyCode::Escape) {
         game.show_suggestions = false;
         game.suggested_transfers.clear();
+        return true;
     }
+    false
 }
 
 fn draw_suggestions_panel(game: &Game) {
@@ -543,7 +564,8 @@ fn draw_system_map(game: &Game) {
 
         let min_size = match body.body_type {
             BodyType::Star => 8.0,
-            BodyType::GasGiant | BodyType::IceGiant => 5.0,
+            BodyType::GasGiant => 10.0,
+            BodyType::IceGiant => 7.0,
             BodyType::Rocky => 4.0,
             BodyType::Moon | BodyType::Planetoid => {
                 if body.inhabited {
@@ -582,6 +604,17 @@ fn draw_system_map(game: &Game) {
         }
 
         draw_circle(bx, by, size, color);
+
+        // Gas giant rings
+        if body.body_type == BodyType::GasGiant {
+            let ring_color = Color::new(color.r, color.g, color.b, 0.5);
+            draw_ellipse_lines(bx, by, size * 2.5, size * 0.7, 15.0, 1.0, ring_color);
+        }
+
+        // Ice giant atmospheric haze
+        if body.body_type == BodyType::IceGiant {
+            draw_circle(bx, by, size * 1.4, Color::new(0.3, 0.6, 0.9, 0.2));
+        }
 
         // Inhabited marker
         if body.inhabited {
@@ -2159,6 +2192,42 @@ fn draw_arrival_summary(game: &Game) {
     }
 }
 
+/// Draw the scenario selection screen.
+pub fn draw_scenario_list(input: &InputState) -> ScenarioListResult {
+    let sw = screen_width();
+    let cx = sw / 2.0;
+
+    bold_text("SCENARIOS", cx - 80.0, 60.0, FONT_SCREEN_TITLE, BRIGHT);
+    bold_text("Playtest scenarios with hand-crafted setups", cx - 200.0, 90.0, FONT_BODY, DIM_TEXT);
+
+    let scenarios = crate::scenario::scenarios();
+    let mut y = 130.0;
+    let card_w = 500.0_f32.min(sw - 40.0);
+    let card_x = (sw - card_w) / 2.0;
+
+    for (i, scenario) in scenarios.iter().enumerate() {
+        let card_h = 80.0;
+        draw_rectangle(card_x, y, card_w, card_h, Color::new(0.0, 0.08, 0.05, 0.9));
+        draw_rectangle_lines(card_x, y, card_w, card_h, 1.5, BORDER);
+
+        bold_text(scenario.name, card_x + 12.0, y + 26.0, FONT_HEADING, TEXT);
+        bold_text(scenario.description, card_x + 12.0, y + 50.0, FONT_SMALL, DIM_TEXT);
+
+        if simple_button(card_x + card_w - 100.0, y + card_h - 34.0, 88.0, 26.0, "Launch", input) {
+            return ScenarioListResult::Launch(i);
+        }
+        y += card_h + 12.0;
+    }
+
+    y += 20.0;
+    if simple_button(card_x, y, 100.0, 30.0, "Back", input) || input.is_key_pressed(KeyCode::Escape)
+    {
+        return ScenarioListResult::Back;
+    }
+
+    ScenarioListResult::None
+}
+
 /// Process one game frame. Returns whether to return to menu.
 pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     let had_modal = game.active_modal.is_some();
@@ -2172,14 +2241,14 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
             game.compute_suggestions();
         }
     }
-    handle_suggestions_input(game, input);
+    let suggestions_consumed_esc = handle_suggestions_input(game, input);
 
-    // Escape while docked, no modal, and not showing suggestions → return to menu
-    // Skip if a modal was just closed this frame (Escape consumed by modal close)
+    // Escape with no modal and suggestions didn't consume it → return to menu
+    // Works from any game state (Docked, TransferSelect, InTransit)
     if input.is_key_pressed(KeyCode::Escape)
-        && matches!(game.state, GameState::Docked)
         && !game.show_suggestions
         && !had_modal
+        && !suggestions_consumed_esc
     {
         return FrameResult::BackToMenu;
     }
