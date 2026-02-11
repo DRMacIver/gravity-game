@@ -38,7 +38,7 @@ const STAR_MASS: f64 = 1.989e30;
 ///
 /// With engine level 2 (`v_e` = 80 km/s) and fuel tank level 1
 /// (2 000 kg capacity), no direct transfer is affordable, while the
-/// slingshot via Jove costs only ~461 kg.
+/// slingshot via Jove costs only ~680 kg.
 fn build_slingshot_scenario() -> Game {
     let mut rng = Rng::new(999);
 
@@ -67,10 +67,10 @@ fn build_slingshot_scenario() -> Game {
             settlement: Some(SettlementType::Colony),
             market: Some(Market::generate(SettlementType::Colony, &mut rng)),
         },
-        // Jove — 2.0 AU circular, Jupiter-mass gas giant (flyby target)
+        // Jove — 2.0 AU circular, super-Jupiter gas giant (flyby target)
         Body {
             name: "Jove".to_string(),
-            mass: 1.898e27,
+            mass: 1.898e28,
             radius: 7e7,
             body_type: BodyType::GasGiant,
             parent: Some(0),
@@ -394,5 +394,50 @@ mod tests {
         // Slingshot must be affordable and use far less fuel
         assert!(cheapest_slingshot.affordable);
         assert!(cheapest_slingshot.fuel_required < game.ship.fuel);
+    }
+
+    /// End-to-end gameplay test: build scenario, select destination, launch
+    /// the slingshot transfer, advance to completion, and verify arrival.
+    /// This catches the bug where the trajectory appears valid but the ship
+    /// ends up nowhere near its destination.
+    #[test]
+    fn test_slingshot_scenario_full_playthrough() {
+        let mut game = build_slingshot_scenario();
+        assert_eq!(game.docked_at, Some(1));
+
+        // Select Frontier Post as destination
+        game.select_destination(3);
+
+        // Find and select the slingshot option
+        let sling_idx =
+            if let crate::game::GameState::TransferSelect { ref options, .. } = game.state {
+                let idx = options.iter().position(|o| o.label.contains("Jove")).unwrap();
+                assert!(options[idx].affordable);
+                idx
+            } else {
+                unreachable!()
+            };
+        if let crate::game::GameState::TransferSelect { ref mut selected, .. } = game.state {
+            *selected = sling_idx;
+        }
+
+        // Launch the transfer
+        game.launch_transfer();
+        assert!(matches!(game.state, crate::game::GameState::InTransit { .. }));
+
+        // Advance time to completion — the arrival assertion in update()
+        // will panic if the trajectory endpoint is far from the destination.
+        if let crate::game::GameState::InTransit { ref mut elapsed, ref transfer, .. } = game.state
+        {
+            // Also advance game.time to match the expected arrival
+            game.time += transfer.travel_time + transfer.wait_time;
+            *elapsed = transfer.travel_time + 1.0;
+        }
+        // This update triggers arrival — the assert! inside will crash
+        // if the ship's trajectory didn't actually reach the destination.
+        game.update(0.01);
+
+        assert!(matches!(game.state, crate::game::GameState::Docked));
+        assert_eq!(game.docked_at, Some(3));
     }
 }

@@ -445,20 +445,19 @@ fn compute_single_slingshot(
     let mut best_time2 = hohmann2;
     let mut best_arrival2 = DVec2::ZERO;
     let mut best_converged = false;
+    let mut best_steps2 = VERLET_STEPS;
 
     for i in 0..15 {
         let frac = 1.8_f64.mul_add(f64::from(i) / 14.0, 0.2);
         let t2 = hohmann2 * frac;
+        // Use the same step count for search and simulation — using a coarse
+        // count during search and a fine count later produces wrong trajectories
+        // because the Lambert solver compensates for Verlet integration error.
+        let steps = ((t2 / MAX_SLINGSHOT_DT).ceil() as i32).max(VERLET_STEPS);
         let arrival_pos = system.body_position(to_idx, leg2_depart_time + t2);
-        let vel2 = solve_lambert(
-            system.star_mass,
-            soi_exit_pos,
-            arrival_pos,
-            t2,
-            soi_exit_vel,
-            VERLET_STEPS,
-        );
-        let end2 = integrate_endpoint(system.star_mass, soi_exit_pos, vel2, t2, VERLET_STEPS);
+        let vel2 =
+            solve_lambert(system.star_mass, soi_exit_pos, arrival_pos, t2, soi_exit_vel, steps);
+        let end2 = integrate_endpoint(system.star_mass, soi_exit_pos, vel2, t2, steps);
         if end2.distance(arrival_pos) / arrival_pos.length() > 0.1 {
             continue;
         }
@@ -468,6 +467,7 @@ fn compute_single_slingshot(
             best_time2 = t2;
             best_arrival2 = arrival_pos;
             best_converged = true;
+            best_steps2 = steps;
         }
     }
 
@@ -478,27 +478,27 @@ fn compute_single_slingshot(
     // --- Simulation of leg 2 ---
     // Leg 2 uses star-only simulation. The ship is beyond the flyby body's
     // sphere of influence, so the body's gravity is negligible by definition.
-    // Including n-body gravity here causes numerical artifacts: during the
-    // multi-year cruise, the flyby body completes multiple orbits and can
-    // have accidental close encounters with the ship's trajectory, causing
-    // unphysical kicks that destroy trajectory accuracy.
     let total_travel = time1 + soi_time + best_time2;
 
-    // Use enough steps so consecutive waypoints are < 0.5 AU apart.
-    // Re-solve Lambert with this step count for numerical consistency
-    // (Verlet integration accuracy depends on step size; using a different
-    // count for solver vs simulation causes drift on very long transfers).
-    let steps2 = ((best_time2 / MAX_SLINGSHOT_DT).ceil() as i32).max(VERLET_STEPS);
+    // Use the same step count that was validated during search.
+    // The Lambert solver and simulation MUST use identical step counts;
+    // Verlet accuracy depends on step size, so changing it after solving
+    // produces trajectories that miss the destination entirely.
     let leg2_vel = solve_lambert(
         system.star_mass,
         soi_exit_pos,
         best_arrival2,
         best_time2,
         soi_exit_vel,
-        steps2,
+        best_steps2,
     );
-    let traj2 =
-        Trajectory::simulate_steps(system.star_mass, soi_exit_pos, leg2_vel, best_time2, steps2);
+    let traj2 = Trajectory::simulate_steps(
+        system.star_mass,
+        soi_exit_pos,
+        leg2_vel,
+        best_time2,
+        best_steps2,
+    );
 
     // Delta-v: departure burn + correction after slingshot + escape/capture.
     // dv_leg1: the departure maneuver from the origin body.
