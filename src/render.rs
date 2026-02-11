@@ -555,7 +555,7 @@ fn handle_body_click(game: &mut Game, mx: f32, my: f32, sw: f32, sh: f32) {
     let mut closest_dist = f64::MAX;
 
     for (i, _body) in game.system.bodies.iter().enumerate() {
-        let pos = game.system.body_position(i, game.time);
+        let pos = game.orrery.body_position(i);
         let (bx, by) = game.camera.world_to_screen(pos, sw, sh);
         let screen_dist = (mx - bx).hypot(my - by);
         let world_dist = click_world.distance(pos);
@@ -584,7 +584,6 @@ fn handle_body_click(game: &mut Game, mx: f32, my: f32, sw: f32, sh: f32) {
 fn draw_system_map(game: &Game) {
     let sw = screen_width();
     let sh = screen_height();
-    let time = game.time;
 
     // Determine transit origin/destination indices for orbit highlighting
     let (transit_from, transit_dest) = match &game.state {
@@ -596,7 +595,7 @@ fn draw_system_map(game: &Game) {
     // Draw orbits
     for (i, body) in game.system.bodies.iter().enumerate() {
         if let (Some(orbit), Some(parent_idx)) = (&body.orbit, body.parent) {
-            let parent_pos = game.system.body_position(parent_idx, time);
+            let parent_pos = game.orrery.body_position(parent_idx);
             let (px, py) = game.camera.world_to_screen(parent_pos, sw, sh);
 
             // Only draw if orbit is visible on screen
@@ -630,7 +629,7 @@ fn draw_system_map(game: &Game) {
 
     // Draw bodies
     for (i, body) in game.system.bodies.iter().enumerate() {
-        let pos = game.system.body_position(i, time);
+        let pos = game.orrery.body_position(i);
         let (bx, by) = game.camera.world_to_screen(pos, sw, sh);
 
         // Cull off-screen
@@ -735,7 +734,7 @@ fn draw_system_map(game: &Game) {
         for hop in &route.hops {
             draw_trajectory(hop.transfer.trajectory.waypoints(), game, route_color);
             // Draw marker at intermediate stop
-            let stop_pos = game.system.body_position(hop.body_idx, game.time);
+            let stop_pos = game.orrery.body_position(hop.body_idx);
             let (sx, sy) = game.camera.world_to_screen(stop_pos, sw, sh);
             draw_circle_lines(sx, sy, 8.0, 1.5, WARNING);
         }
@@ -1975,8 +1974,8 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
     let dest_name = game.system.bodies[to].name.clone();
     let settlement = game.system.bodies[to].settlement;
     let distance_au = game.docked_at.map(|d| {
-        let from = game.system.body_position(d, game.time);
-        let to_pos = game.system.body_position(to, game.time);
+        let from = game.orrery.body_position(d);
+        let to_pos = game.orrery.body_position(to);
         from.distance(to_pos) / AU
     });
 

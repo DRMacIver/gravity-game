@@ -1174,7 +1174,7 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
     let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
 
     // Get screen position of destination body
-    let dest_pos = game.system.body_position(dest, game.time);
+    let dest_pos = game.orrery.body_position(dest);
     let (dx, dy) = game.camera.world_to_screen(dest_pos, sw, sh);
 
     // --- Docked + inhabited click: pre-set drag.start, send released ---
@@ -1189,7 +1189,7 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
     // --- InTransit + inhabited click: divert ---
     game.launch_transfer();
     let next_dest = *inhabited.iter().find(|&&i| i != from && i != dest).unwrap();
-    let next_pos = game.system.body_position(next_dest, game.time);
+    let next_pos = game.orrery.body_position(next_dest);
     let (nx, ny) = game.camera.world_to_screen(next_pos, sw, sh);
 
     game.drag = DragState { start: Some((nx, ny)), dragging: false };
@@ -1211,7 +1211,7 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
         .iter()
         .position(|b| !b.inhabited && b.body_type != BodyType::Star)
         .unwrap();
-    let uninhabited_pos = game.system.body_position(uninhabited_idx, game.time);
+    let uninhabited_pos = game.orrery.body_position(uninhabited_idx);
     let (ux, uy) = game.camera.world_to_screen(uninhabited_pos, sw, sh);
 
     game.drag = DragState { start: Some((ux, uy)), dragging: false };
@@ -1448,7 +1448,7 @@ async fn phase_body_variations(screenshots: &mut Vec<Snapshot>) {
 
     // Center camera on gas giant if found
     if let Some(idx) = gas_giant {
-        let pos = game.system.body_position(idx, game.time);
+        let pos = game.orrery.body_position(idx);
         game.camera.center = pos;
         game.selected_body = Some(idx);
         clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
@@ -1459,7 +1459,7 @@ async fn phase_body_variations(screenshots: &mut Vec<Snapshot>) {
 
     // Center camera on ice giant if found
     if let Some(idx) = ice_giant {
-        let pos = game.system.body_position(idx, game.time);
+        let pos = game.orrery.body_position(idx);
         game.camera.center = pos;
         game.selected_body = Some(idx);
         clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
@@ -1804,7 +1804,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     let inhabited = game.system.inhabited_indices();
     let from = game.docked_at.unwrap();
     let highlight_idx = *inhabited.iter().find(|&&i| i != from).unwrap();
-    let hpos = game.system.body_position(highlight_idx, game.time);
+    let hpos = game.orrery.body_position(highlight_idx);
     game.camera.center = hpos;
     game.highlighted_body = Some(highlight_idx);
     game.highlight_trajectory =
@@ -2146,7 +2146,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     assert!(matches!(game.state, GameState::InTransit { .. }));
 
     let divert_target = *inhabited.iter().find(|&&i| i != from && i != divert_dest).unwrap();
-    let target_pos = game.system.body_position(divert_target, game.time);
+    let target_pos = game.orrery.body_position(divert_target);
     // Position target body at screen x=200 (left of panel at x=395)
     game.camera.center = DVec2::new(200.0f64.mul_add(game.camera.zoom, target_pos.x), target_pos.y);
     let (tx, ty) = game.camera.world_to_screen(target_pos, sw, sh);

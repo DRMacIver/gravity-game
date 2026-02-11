@@ -3,6 +3,7 @@ use std::f64::consts::PI;
 use glam::DVec2;
 
 use crate::orbit::{orbital_speed, G};
+use crate::orrery::Orrery;
 use crate::ship::{nav_options, Ship};
 use crate::world::{BodyType, SolarSystem};
 
@@ -58,15 +59,17 @@ impl Trajectory {
         Self { waypoints, travel_time }
     }
 
-    /// Create a trajectory by integrating under star + extra body gravity.
-    fn simulate_nbody(
-        star_mass: f64,
+    /// Create a trajectory by integrating under full N-body gravity via an Orrery.
+    ///
+    /// The orrery is cloned internally so the caller's orrery is not advanced.
+    fn simulate_orrery(
+        orrery: &Orrery,
         pos: DVec2,
         vel: DVec2,
         travel_time: f64,
-        extra_bodies: &[(f64, &[DVec2])],
+        steps: i32,
     ) -> Self {
-        let waypoints = simulate_transfer_nbody(star_mass, pos, vel, travel_time, extra_bodies);
+        let (waypoints, _) = simulate_with_orrery(orrery, pos, vel, travel_time, steps);
         Self { waypoints, travel_time }
     }
 
@@ -219,9 +222,20 @@ pub fn compute_transfers(
                 VERLET_STEPS,
             );
 
-            // Delta-v = change from orbital velocity + moon escape/capture
-            let transfer_dv = (dep_vel - depart_orbital_vel).length();
-            let delta_v = (transfer_dv + escape_dv + capture_dv).max(100.0);
+            // Delta-v = departure burn + arrival burn + moon escape/capture.
+            // Arrival burn: velocity change needed to match the destination's
+            // orbital velocity (braking/insertion).
+            let departure_dv = (dep_vel - depart_orbital_vel).length();
+            let arrival_vel = integrate_velocity(
+                system.star_mass,
+                depart_pos,
+                dep_vel,
+                travel_time,
+                VERLET_STEPS,
+            );
+            let dest_orbital_vel = departure_velocity(system, to_idx, depart_time + travel_time);
+            let arrival_dv = (arrival_vel - dest_orbital_vel).length();
+            let delta_v = (departure_dv + arrival_dv + escape_dv + capture_dv).max(100.0);
             let fuel_required = ship.fuel_for_delta_v(delta_v).unwrap_or(f64::INFINITY);
             let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
 
@@ -345,7 +359,7 @@ fn compute_single_slingshot(
         return None;
     }
 
-    // --- N-body simulation of leg 1 ---
+    // --- N-body simulation of leg 1 via Orrery ---
     // Use the star-only Lambert velocity directly. The Lambert solve aims
     // at the flyby body under star gravity; under n-body gravity (star +
     // flyby body), the trajectory curves toward the flyby body (attracted
@@ -353,24 +367,14 @@ fn compute_single_slingshot(
     // body's center. This is physically correct: in a real slingshot the
     // ship passes near the body, not through it.
     //
-    // Do NOT apply newton_lambert_nbody to "correct" leg 1 toward the
-    // body center — that drives the ship INTO the planet (146 km from
-    // center in testing), making leg 2's Lambert problem intractable
-    // because Jove's gravity dominates at that range.
+    // The Orrery automatically includes all significant bodies' gravity,
+    // so no explicit "extra bodies" arrays are needed.
     let steps1 = ((time1 / MAX_SLINGSHOT_DT).ceil() as i32).max(VERLET_STEPS);
-    let via_pos_leg1: Vec<DVec2> = (0..=steps1)
-        .map(|i| {
-            system.body_position(via_idx, depart_time + time1 * f64::from(i) / f64::from(steps1))
-        })
-        .collect();
+    let orrery_leg1 = Orrery::new(system, depart_time);
 
-    let traj1 = Trajectory::simulate_nbody(
-        system.star_mass,
-        dep_pos,
-        dep_vel1,
-        time1,
-        &[(via_body.mass, &via_pos_leg1)],
-    );
+    let (traj1_wps, leg1_arrival_vel) =
+        simulate_with_orrery(&orrery_leg1, dep_pos, dep_vel1, time1, steps1);
+    let traj1 = Trajectory { waypoints: traj1_wps, travel_time: time1 };
     let leg1_endpoint = traj1.endpoint();
 
     // Flyby proximity check: trajectory must pass within 2× SOI of the flyby body.
@@ -389,17 +393,7 @@ fn compute_single_slingshot(
         return None;
     }
 
-    // Leg 1 arrival velocity (from the n-body simulation — already includes
-    // the slingshot deflection, no analytical rotation needed).
-    let leg1_arrival_vel = integrate_velocity_nbody(
-        system.star_mass,
-        dep_pos,
-        dep_vel1,
-        time1,
-        &[(via_body.mass, &via_pos_leg1)],
-    );
-
-    // --- SOI transit ---
+    // --- SOI transit via Orrery ---
     // Continue n-body simulation from the leg 1 endpoint through the
     // flyby body's sphere of influence. This segment captures the actual
     // slingshot deflection under real n-body gravity. Leg 2 starts from
@@ -407,30 +401,12 @@ fn compute_single_slingshot(
     let soi_speed = leg1_arrival_vel.length().max(1.0);
     let soi_time = 3.0 * soi / soi_speed;
     let soi_steps = ((soi_time / MAX_SLINGSHOT_DT).ceil() as i32).max(VERLET_STEPS);
-    let via_pos_soi: Vec<DVec2> = (0..=soi_steps)
-        .map(|i| {
-            system.body_position(
-                via_idx,
-                flyby_arrival_time + soi_time * f64::from(i) / f64::from(soi_steps),
-            )
-        })
-        .collect();
+    let orrery_soi = Orrery::new(system, flyby_arrival_time);
 
-    let soi_traj = Trajectory::simulate_nbody(
-        system.star_mass,
-        leg1_endpoint,
-        leg1_arrival_vel,
-        soi_time,
-        &[(via_body.mass, &via_pos_soi)],
-    );
+    let (soi_wps, soi_exit_vel) =
+        simulate_with_orrery(&orrery_soi, leg1_endpoint, leg1_arrival_vel, soi_time, soi_steps);
+    let soi_traj = Trajectory { waypoints: soi_wps, travel_time: soi_time };
     let soi_exit_pos = soi_traj.endpoint();
-    let soi_exit_vel = integrate_velocity_nbody(
-        system.star_mass,
-        leg1_endpoint,
-        leg1_arrival_vel,
-        soi_time,
-        &[(via_body.mass, &via_pos_soi)],
-    );
 
     // --- Leg 2 search ---
     // Search from the SOI exit point (where star gravity dominates) toward
@@ -500,21 +476,33 @@ fn compute_single_slingshot(
         best_steps2,
     );
 
-    // Delta-v: departure burn + correction after slingshot + escape/capture.
+    // Delta-v: departure burn + correction after slingshot + arrival burn + escape/capture.
     // dv_leg1: the departure maneuver from the origin body.
     // dv_correction: course adjustment after the slingshot — the difference
     // between the needed leg 2 velocity and the actual SOI exit velocity.
+    // arrival_dv: braking/insertion burn to match destination's orbital velocity.
     // The slingshot deflection itself is free (gravity assist).
     let dv_leg1 = (dep_vel1 - dep_orbital_vel).length();
     let dv_correction = (leg2_vel - soi_exit_vel).length();
+    let leg2_arrival_vel =
+        integrate_velocity(system.star_mass, soi_exit_pos, leg2_vel, best_time2, best_steps2);
+    let dest_orbital_vel = departure_velocity(system, to_idx, leg2_depart_time + best_time2);
+    let arrival_dv = (leg2_arrival_vel - dest_orbital_vel).length();
     let escape_from = escape_delta_v(system, from_idx);
     let capture_to = escape_delta_v(system, to_idx);
-    let total_dv = (dv_leg1 + dv_correction + escape_from + capture_to).max(100.0);
+    let total_dv = (dv_leg1 + dv_correction + arrival_dv + escape_from + capture_to).max(100.0);
 
     let fuel_required = ship.fuel_for_delta_v(total_dv).unwrap_or(f64::INFINITY);
     let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
 
     let via_name = &via_body.name;
+    #[cfg(test)]
+    eprintln!(
+        "Slingshot legs: traj1={}, soi={}, traj2={}, steps1={steps1}, soi_steps={soi_steps}, steps2={best_steps2}",
+        traj1.waypoints().len(),
+        soi_traj.waypoints().len(),
+        traj2.waypoints().len(),
+    );
     let traj_12 = Trajectory::stitch(&traj1, &soi_traj);
     let trajectory = Trajectory::stitch(&traj_12, &traj2);
 
@@ -839,181 +827,37 @@ fn simulate_transfer(
     waypoints
 }
 
-/// Minimum distance from an extra body to clamp gravitational acceleration.
-/// Must be large enough that `G * M_body / r_min^2 * dt` stays bounded for
-/// coarse Verlet integration (200 steps over months-long transfers).
-/// At 5e9 m from Jupiter: a ≈ 0.005 m/s², dv/step ≈ 750 m/s.
-const MIN_BODY_DISTANCE: f64 = 5e9;
-
-/// Simulate a transfer trajectory under star + extra-body gravity using Velocity Verlet.
+/// Simulate a trajectory under full N-body gravity via an Orrery.
 ///
-/// Each extra body has a mass and pre-computed positions. The step count is
-/// inferred from the body positions array length (`positions.len() - 1`).
-/// Returns `steps + 1` waypoints.
-fn simulate_transfer_nbody(
-    star_mass: f64,
-    departure_pos: DVec2,
-    departure_vel: DVec2,
+/// Returns (waypoints, `final_velocity`). Steps the orrery and ship together.
+/// The orrery is cloned so the caller's orrery is not advanced.
+///
+/// Uses split Velocity Verlet: gravity before the position update comes from
+/// the orrery at time t, gravity after comes from the orrery at time t+dt.
+fn simulate_with_orrery(
+    orrery: &Orrery,
+    pos: DVec2,
+    vel: DVec2,
     travel_time: f64,
-    extra_bodies: &[(f64, &[DVec2])],
-) -> Vec<DVec2> {
-    let steps = extra_bodies.first().map_or(VERLET_STEPS, |(_, p)| (p.len() - 1) as i32);
+    steps: i32,
+) -> (Vec<DVec2>, DVec2) {
     let dt = travel_time / f64::from(steps);
-    let mut pos = departure_pos;
-    let mut vel = departure_vel;
+    let mut orrery = orrery.clone();
+    let mut pos = pos;
+    let mut vel = vel;
     let mut waypoints = Vec::with_capacity(steps as usize + 1);
     waypoints.push(pos);
 
-    for i in 0..steps {
-        let accel = nbody_accel(pos, star_mass, extra_bodies, i as usize);
+    for _ in 0..steps {
+        let accel = orrery.gravity_at(pos);
         let half_vel = vel + accel * (dt * 0.5);
         pos += half_vel * dt;
-        let accel_new = nbody_accel(pos, star_mass, extra_bodies, (i + 1) as usize);
+        orrery.step(dt);
+        let accel_new = orrery.gravity_at(pos);
         vel = half_vel + accel_new * (dt * 0.5);
         waypoints.push(pos);
     }
-    waypoints
-}
-
-/// Integrate under star + extra-body gravity and return only the final position.
-fn integrate_endpoint_nbody(
-    star_mass: f64,
-    departure_pos: DVec2,
-    departure_vel: DVec2,
-    travel_time: f64,
-    extra_bodies: &[(f64, &[DVec2])],
-) -> DVec2 {
-    let steps = extra_bodies.first().map_or(VERLET_STEPS, |(_, p)| (p.len() - 1) as i32);
-    let dt = travel_time / f64::from(steps);
-    let mut pos = departure_pos;
-    let mut vel = departure_vel;
-
-    for i in 0..steps {
-        let accel = nbody_accel(pos, star_mass, extra_bodies, i as usize);
-        let half_vel = vel + accel * (dt * 0.5);
-        pos += half_vel * dt;
-        let accel_new = nbody_accel(pos, star_mass, extra_bodies, (i + 1) as usize);
-        vel = half_vel + accel_new * (dt * 0.5);
-    }
-    pos
-}
-
-/// Integrate under star + extra-body gravity and return only the final velocity.
-fn integrate_velocity_nbody(
-    star_mass: f64,
-    departure_pos: DVec2,
-    departure_vel: DVec2,
-    travel_time: f64,
-    extra_bodies: &[(f64, &[DVec2])],
-) -> DVec2 {
-    let steps = extra_bodies.first().map_or(VERLET_STEPS, |(_, p)| (p.len() - 1) as i32);
-    let dt = travel_time / f64::from(steps);
-    let mut pos = departure_pos;
-    let mut vel = departure_vel;
-
-    for i in 0..steps {
-        let accel = nbody_accel(pos, star_mass, extra_bodies, i as usize);
-        let half_vel = vel + accel * (dt * 0.5);
-        pos += half_vel * dt;
-        let accel_new = nbody_accel(pos, star_mass, extra_bodies, (i + 1) as usize);
-        vel = half_vel + accel_new * (dt * 0.5);
-    }
-    vel
-}
-
-/// Compute gravitational acceleration from the star plus extra bodies at a given step.
-fn nbody_accel(pos: DVec2, star_mass: f64, extra_bodies: &[(f64, &[DVec2])], step: usize) -> DVec2 {
-    // Star gravity
-    let r_sq = pos.length_squared();
-    let r_len = r_sq.sqrt();
-    let mut accel = -pos * (G * star_mass / (r_len * r_sq));
-
-    // Extra body gravity
-    for &(mass, positions) in extra_bodies {
-        let body_pos = positions[step];
-        let diff = body_pos - pos;
-        let dist = diff.length().max(MIN_BODY_DISTANCE);
-        let dist_cubed = dist * dist * dist;
-        accel += diff * (G * mass / dist_cubed);
-    }
-    accel
-}
-
-/// Newton-Raphson correction of departure velocity so that n-body integration
-/// (star + extra bodies) reaches `to_pos`. Uses the same numerical Jacobian
-/// approach as [`newton_lambert`] but integrates with n-body gravity.
-///
-/// Step sizes are bounded relative to the **initial** velocity magnitude (not
-/// the current velocity). This prevents the solver from drifting to a different
-/// solution branch (e.g., multi-revolution orbits) when the flyby body creates
-/// strong perturbations near closest approach.
-fn newton_lambert_nbody(
-    star_mass: f64,
-    from_pos: DVec2,
-    to_pos: DVec2,
-    travel_time: f64,
-    initial_vel: DVec2,
-    extra_bodies: &[(f64, &[DVec2])],
-) -> DVec2 {
-    let mut vel = initial_vel;
-    let initial_speed = initial_vel.length();
-    let mut prev_error = f64::INFINITY;
-
-    for _ in 0..30 {
-        let end = integrate_endpoint_nbody(star_mass, from_pos, vel, travel_time, extra_bodies);
-        let error = end - to_pos;
-        let err_len = error.length();
-
-        if err_len < 1e6 || err_len > prev_error * 2.0 {
-            break;
-        }
-        prev_error = err_len;
-
-        // Numerical Jacobian using n-body integration
-        let h = vel.length() * 1e-7;
-        let end_x = integrate_endpoint_nbody(
-            star_mass,
-            from_pos,
-            vel + DVec2::new(h, 0.0),
-            travel_time,
-            extra_bodies,
-        );
-        let end_y = integrate_endpoint_nbody(
-            star_mass,
-            from_pos,
-            vel + DVec2::new(0.0, h),
-            travel_time,
-            extra_bodies,
-        );
-        let j11 = (end_x.x - end.x) / h;
-        let j12 = (end_y.x - end.x) / h;
-        let j21 = (end_x.y - end.y) / h;
-        let j22 = (end_y.y - end.y) / h;
-        let det = j11.mul_add(j22, -(j12 * j21));
-        if det.abs() < 1e-30 {
-            break;
-        }
-
-        let dvx = j22.mul_add(error.x, -(j12 * error.y)) / det;
-        let dvy = j11.mul_add(error.y, -(j21 * error.x)) / det;
-
-        // Bound each step relative to INITIAL velocity magnitude.
-        // Using initial_speed (not vel.length()) prevents positive feedback:
-        // if the velocity drifts, the step limit doesn't grow with it.
-        let dv_mag = dvx.hypot(dvy);
-        let max_step = initial_speed * 0.1;
-        let scale = if dv_mag > max_step { max_step / dv_mag } else { 1.0 };
-        vel.x -= dvx * scale;
-        vel.y -= dvy * scale;
-
-        // Clamp velocity MAGNITUDE to prevent multi-orbit solutions.
-        // N-body corrections mostly change direction, not speed. Multi-orbit
-        // solutions have fundamentally different speeds than single-revolution.
-        let speed = vel.length();
-        let max_speed = initial_speed * 1.5;
-        vel *= (max_speed / speed).min(1.0);
-    }
-    vel
+    (waypoints, vel)
 }
 
 #[cfg(test)]
@@ -2116,81 +1960,63 @@ mod tests {
     // --- N-body simulation tests ---
 
     #[test]
-    fn test_simulate_nbody_matches_twobody_no_extras() {
-        // With no extra bodies, nbody should produce identical results to star-only
-        let star_mass = 1.989e30;
+    fn test_orrery_simulate_near_star_only_for_tutorial() {
+        // With a tutorial system (no gas giants), Orrery simulation should
+        // produce results close to star-only since planetary perturbations are tiny.
+        let system = SolarSystem::generate_tutorial();
         let (pos, vel) = hohmann_departure(AU, 2.0 * AU);
         let travel_time = 1e7;
 
-        let star_only = simulate_transfer(star_mass, pos, vel, travel_time);
-        let with_extras = simulate_transfer_nbody(star_mass, pos, vel, travel_time, &[]);
+        let star_only = simulate_transfer(system.star_mass, pos, vel, travel_time);
+        let orrery = Orrery::new(&system, 0.0);
+        let (orrery_wps, _) = simulate_with_orrery(&orrery, pos, vel, travel_time, VERLET_STEPS);
 
-        assert_eq!(star_only.len(), with_extras.len());
-        for (a, b) in star_only.iter().zip(with_extras.iter()) {
-            assert!((a.x - b.x).abs() < 1.0);
-            assert!((a.y - b.y).abs() < 1.0);
-        }
-    }
-
-    #[test]
-    fn test_simulate_nbody_deflects_near_massive_body() {
-        // A ship passing near a massive body should be deflected compared to star-only
-        let star_mass = 1.989e30;
-        let r1 = AU;
-        let r2 = 2.0 * AU;
-        let (pos, vel) = hohmann_departure(r1, r2);
-        let a_t = (r1 + r2) / 2.0;
-        let travel_time = PI * (a_t.powi(3) / (G * star_mass)).sqrt();
-
-        let star_only = simulate_transfer(star_mass, pos, vel, travel_time);
-
-        // Place a Jupiter-mass body near the trajectory's midpoint
-        let body_mass = 1.898e27;
-        // Midpoint of Hohmann transfer is at ~1.5 AU, place body just off-path
-        let mid_pos = star_only[100];
-        let body_pos = mid_pos + DVec2::new(0.05 * AU, 0.0);
-        let body_positions: Vec<DVec2> = (0..=VERLET_STEPS).map(|_| body_pos).collect();
-        let with_body = simulate_transfer_nbody(
-            star_mass,
-            pos,
-            vel,
-            travel_time,
-            &[(body_mass, &body_positions)],
-        );
-
-        // Final positions should differ due to gravitational deflection
+        assert_eq!(star_only.len(), orrery_wps.len());
+        // Orrery includes all significant bodies (star + planets), so results
+        // should be close but not identical to star-only.
         let end_star = *star_only.last().unwrap();
-        let end_body = *with_body.last().unwrap();
-        let deflection = end_star.distance(end_body);
-        assert!(deflection > 1e8);
+        let end_orrery = *orrery_wps.last().unwrap();
+        assert!(end_star.distance(end_orrery) / AU < 0.05);
     }
 
     #[test]
-    fn test_integrate_endpoint_nbody_matches_simulate() {
-        let star_mass = 1.989e30;
-        let (pos, vel) = hohmann_departure(AU, 2.0 * AU);
-        let travel_time = 1e7;
+    fn test_orrery_simulate_deflects_in_full_system() {
+        // In a full system with gas giants, Orrery-based simulation should
+        // differ from star-only due to planetary gravity.
+        let system = SolarSystem::generate(42);
+        let (pos, vel) = hohmann_departure(AU, 5.0 * AU);
+        let r1 = AU;
+        let r2 = 5.0 * AU;
+        let a_t = (r1 + r2) / 2.0;
+        let travel_time = PI * (a_t.powi(3) / (G * system.star_mass)).sqrt();
 
-        let body_mass = 1.898e27;
-        let body_pos = DVec2::new(0.0, 2.0 * AU);
-        let body_positions: Vec<DVec2> = (0..=VERLET_STEPS).map(|_| body_pos).collect();
+        let star_only = simulate_transfer(system.star_mass, pos, vel, travel_time);
+        let orrery = Orrery::new(&system, 0.0);
+        let (orrery_wps, _) = simulate_with_orrery(&orrery, pos, vel, travel_time, VERLET_STEPS);
 
-        let wp = simulate_transfer_nbody(
-            star_mass,
-            pos,
-            vel,
-            travel_time,
-            &[(body_mass, &body_positions)],
-        );
-        let endpoint = integrate_endpoint_nbody(
-            star_mass,
-            pos,
-            vel,
-            travel_time,
-            &[(body_mass, &body_positions)],
-        );
-        let last = *wp.last().unwrap();
-        assert!((endpoint - last).length() < 1.0);
+        let end_star = *star_only.last().unwrap();
+        let end_orrery = *orrery_wps.last().unwrap();
+        // Gas giant perturbations should cause measurable deflection
+        let deflection = end_star.distance(end_orrery);
+        assert!(deflection > 1e6);
+    }
+
+    #[test]
+    fn test_orrery_simulate_returns_final_velocity() {
+        // simulate_with_orrery should return both waypoints and final velocity
+        let system = SolarSystem::generate_tutorial();
+        let r = AU;
+        let speed = orbital_speed(system.star_mass, r, r);
+        let pos = DVec2::new(r, 0.0);
+        let vel = DVec2::new(0.0, speed);
+        let period = 2.0 * PI * (r.powi(3) / (G * system.star_mass)).sqrt();
+
+        let orrery = Orrery::new(&system, 0.0);
+        let (wps, final_vel) = simulate_with_orrery(&orrery, pos, vel, period, VERLET_STEPS);
+
+        assert_eq!(wps.len(), VERLET_STEPS as usize + 1);
+        // Circular orbit: final speed should be close to initial speed
+        assert!((final_vel.length() - speed).abs() / speed < 0.01);
     }
 
     #[test]
@@ -2294,75 +2120,36 @@ mod tests {
     }
 
     #[test]
-    fn test_integrate_velocity_nbody_circular() {
-        let star_mass = 1.989e30;
+    fn test_orrery_simulate_energy_conservation() {
+        // For a circular orbit under Orrery gravity, energy should be conserved.
+        let system = SolarSystem::generate_tutorial();
         let r = AU;
-        let speed = orbital_speed(star_mass, r, r);
+        let speed = orbital_speed(system.star_mass, r, r);
         let pos = DVec2::new(r, 0.0);
         let vel = DVec2::new(0.0, speed);
-        let period = 2.0 * PI * (r.powi(3) / (G * star_mass)).sqrt();
-        // With no extra bodies, should match star-only integrate_velocity
-        let final_vel = integrate_velocity_nbody(star_mass, pos, vel, period, &[]);
-        assert!((final_vel.length() - speed).abs() / speed < 0.01);
+        let period = 2.0 * PI * (r.powi(3) / (G * system.star_mass)).sqrt();
+
+        let orrery = Orrery::new(&system, 0.0);
+        let (wps, final_vel) = simulate_with_orrery(&orrery, pos, vel, period, VERLET_STEPS);
+
+        let e_start = speed.powi(2) / 2.0 - G * system.star_mass / r;
+        let r_end = wps.last().unwrap().length();
+        let e_end = final_vel.length_squared() / 2.0 - G * system.star_mass / r_end;
+        let drift = (e_end - e_start).abs() / e_start.abs();
+        assert!(drift < 0.01);
     }
 
     #[test]
-    fn test_newton_lambert_nbody_converges() {
-        // N-body correction should converge to the target when a massive body
-        // is near the trajectory, and match star-only when no extra bodies.
-        let star_mass = 1.989e30;
-        let from_pos = DVec2::new(AU, 0.0);
-        let to_pos = DVec2::new(0.0, 5.0 * AU);
-        let r1 = from_pos.length();
-        let r2 = to_pos.length();
-        let a_t = (r1 + r2) / 2.0;
-        let travel_time = PI * (a_t.powi(3) / (G * star_mass)).sqrt();
-        let orbital_vel = DVec2::new(0.0, orbital_speed(star_mass, r1, r1));
+    fn test_trajectory_simulate_orrery() {
+        // Trajectory::simulate_orrery should produce a valid trajectory.
+        let system = SolarSystem::generate_tutorial();
+        let (pos, vel) = hohmann_departure(AU, 2.0 * AU);
+        let orrery = Orrery::new(&system, 0.0);
+        let traj = Trajectory::simulate_orrery(&orrery, pos, vel, 1e7, VERLET_STEPS);
 
-        // Star-only Lambert as initial guess
-        let initial =
-            solve_lambert(star_mass, from_pos, to_pos, travel_time, orbital_vel, VERLET_STEPS);
-
-        // With no extra bodies, should return nearly the same velocity
-        let corrected_empty =
-            newton_lambert_nbody(star_mass, from_pos, to_pos, travel_time, initial, &[]);
-        assert!((corrected_empty - initial).length() / initial.length() < 0.01);
-
-        // With a massive body along the path, the corrected velocity should differ
-        let body_mass = 1.898e27; // Jupiter mass
-        let body_pos = DVec2::new(AU, 3.0 * AU);
-        let body_positions: Vec<DVec2> = (0..=VERLET_STEPS).map(|_| body_pos).collect();
-        let corrected = newton_lambert_nbody(
-            star_mass,
-            from_pos,
-            to_pos,
-            travel_time,
-            initial,
-            &[(body_mass, &body_positions)],
-        );
-
-        // Corrected should reach the target under n-body dynamics
-        let endpoint = integrate_endpoint_nbody(
-            star_mass,
-            from_pos,
-            corrected,
-            travel_time,
-            &[(body_mass, &body_positions)],
-        );
-        let error = endpoint.distance(to_pos) / AU;
-        assert!(error < 0.05);
-    }
-
-    #[test]
-    fn test_newton_lambert_nbody_singular_jacobian() {
-        // Near-zero velocity should not panic
-        let star_mass = 1.989e30;
-        let from_pos = DVec2::new(AU, 0.0);
-        let to_pos = DVec2::new(-AU, 0.0);
-        let initial = DVec2::new(1e-20, 1e-20);
-        let result = newton_lambert_nbody(star_mass, from_pos, to_pos, 1e7, initial, &[]);
-        assert!(result.x.is_finite());
-        assert!(result.y.is_finite());
+        assert_eq!(traj.waypoints().len(), VERLET_STEPS as usize + 1);
+        assert!((traj.travel_time() - 1e7).abs() < 1.0);
+        assert!(traj.endpoint().length() > AU * 0.5);
     }
 
     #[test]

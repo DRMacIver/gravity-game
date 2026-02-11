@@ -5,9 +5,11 @@ use log::debug;
 
 use crate::economy::{EconomyConfig, Resource};
 use crate::orbit::AU;
+use crate::orrery::Orrery;
 use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
 use crate::ship::{Ship, ShipConfig, UpgradeType};
+use crate::ship_position::ShipPosition;
 use crate::transfer::{compute_slingshot_transfers, compute_transfers, TransferOption};
 use crate::world::{SolarSystem, WorldConfig};
 
@@ -265,14 +267,26 @@ impl Default for GameStats {
 #[allow(missing_docs)]
 pub enum GameState {
     Docked,
-    TransferSelect { to: usize, options: Vec<TransferOption>, selected: usize, computed_at: f64 },
-    InTransit { from: usize, to: usize, transfer: TransferOption, elapsed: f64 },
+    TransferSelect {
+        to: usize,
+        options: Vec<TransferOption>,
+        selected: usize,
+        computed_at: f64,
+    },
+    InTransit {
+        from: usize,
+        to: usize,
+        transfer: TransferOption,
+        elapsed: f64,
+        ship_pos: ShipPosition,
+    },
 }
 
 #[allow(missing_docs)]
 pub struct Game {
     pub seed: u64,
     pub system: SolarSystem,
+    pub orrery: Orrery,
     pub ship: Ship,
     pub state: GameState,
     pub camera: Camera,
@@ -334,10 +348,12 @@ impl Game {
         let seed = config.seed;
         let start = system.first_inhabited().unwrap_or(1);
         let rng = Rng::new(seed.wrapping_add(1000));
+        let orrery = Orrery::new(&system, 0.0);
 
         let mut game = Self {
             seed,
             system,
+            orrery,
             ship: Ship::new_from_config(&config.ship),
             state: GameState::Docked,
             camera: Camera::new(),
@@ -379,6 +395,7 @@ impl Game {
         let system = SolarSystem::generate_tutorial();
         let start = system.first_inhabited().unwrap_or(1);
         let rng = Rng::new(100);
+        let orrery = Orrery::new(&system, 0.0);
 
         let mut ship = Ship::new_starter();
         ship.fuel = ship.fuel_capacity; // Start with full fuel
@@ -392,6 +409,7 @@ impl Game {
         let mut game = Self {
             seed: 0,
             system,
+            orrery,
             ship,
             state: GameState::Docked,
             camera,
@@ -464,6 +482,14 @@ impl Game {
         self.time += game_dt;
         self.stats.play_time += dt;
 
+        // Step orrery with sub-stepping (1-hour max) to handle high time warp
+        let max_orrery_step = 3600.0;
+        let orrery_steps = (game_dt / max_orrery_step).ceil().max(1.0) as u32;
+        let orrery_dt = game_dt / f64::from(orrery_steps);
+        for _ in 0..orrery_steps {
+            self.orrery.step(orrery_dt);
+        }
+
         // Age the player
         self.player_age.advance(game_dt, 1.0);
 
@@ -497,8 +523,18 @@ impl Game {
             }
         }
 
-        if let GameState::InTransit { to, ref transfer, ref mut elapsed, .. } = self.state {
+        if let GameState::InTransit {
+            to, ref transfer, ref mut elapsed, ref mut ship_pos, ..
+        } = self.state
+        {
             *elapsed += game_dt;
+
+            // Step ship physics in sync with orrery (zero thrust for coasting)
+            let ship_steps = (game_dt / 3600.0).ceil().max(1.0) as u32;
+            let ship_dt = game_dt / f64::from(ship_steps);
+            for _ in 0..ship_steps {
+                ship_pos.step(&self.orrery, DVec2::ZERO, ship_dt);
+            }
 
             if *elapsed >= transfer.travel_time {
                 // PHYSICS INVARIANT: Ship must actually be near the destination body.
@@ -545,8 +581,7 @@ impl Game {
                 self.advance_route(dest);
 
                 // Focus camera on destination
-                let pos = self.system.body_position(dest, self.time);
-                self.camera.center = pos;
+                self.camera.center = self.orrery.body_position(dest);
                 self.ui_panel = Some(UiPanel::Market);
             }
         }
@@ -727,13 +762,22 @@ impl Game {
                 let dest_name = self.system.bodies[to].name.clone();
                 self.stats.fuel_consumed += option.fuel_required;
                 let travel_time = option.travel_time;
-                // Advance time by wait period (instant skip)
+                // Advance time by wait period (instant skip).
+                // Rebuild orrery from Keplerian to avoid accumulated N-body drift.
                 if option.wait_time > 0.0 {
                     self.time += option.wait_time;
+                    self.orrery = Orrery::new(&self.system, self.time);
                 }
                 debug!("Launching transfer to {dest_name}");
-                self.state =
-                    GameState::InTransit { from, to, transfer: option.clone(), elapsed: 0.0 };
+                let dep_pos = self.orrery.body_position(from);
+                let ship_pos = ShipPosition::new(dep_pos, option.departure_vel);
+                self.state = GameState::InTransit {
+                    from,
+                    to,
+                    transfer: option.clone(),
+                    elapsed: 0.0,
+                    ship_pos,
+                };
                 self.docked_at = None;
                 self.paused = false;
                 let min_warp = travel_time / 60.0;
@@ -1103,13 +1147,8 @@ impl Game {
 
     pub fn ship_position(&self) -> DVec2 {
         match &self.state {
-            GameState::InTransit { ref transfer, elapsed, .. } => {
-                let fraction = elapsed / transfer.travel_time;
-                transfer.trajectory.position_at(fraction)
-            }
-            _ => {
-                self.docked_at.map_or(DVec2::ZERO, |idx| self.system.body_position(idx, self.time))
-            }
+            GameState::InTransit { ref ship_pos, .. } => ship_pos.position(),
+            _ => self.docked_at.map_or(DVec2::ZERO, |idx| self.orrery.body_position(idx)),
         }
     }
 
