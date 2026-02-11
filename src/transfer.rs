@@ -217,13 +217,13 @@ fn compute_single_slingshot(
     let dep_vel1 =
         solve_lambert(system.star_mass, dep_pos, flyby_pos, time1, dep_orbital_vel, VERLET_STEPS);
 
-    // Check leg 1 convergence (high fidelity)
+    // Check leg 1 convergence (star-only, high fidelity)
     let end1 = integrate_endpoint(system.star_mass, dep_pos, dep_vel1, time1, VERLET_STEPS);
     if end1.distance(flyby_pos) / flyby_pos.length() > 0.05 {
         return None;
     }
 
-    // Compute arrival velocity at flyby body (heliocentric, star-only)
+    // Compute arrival velocity at flyby body (star-only for patched conics)
     let arrival_vel_helio =
         integrate_velocity(system.star_mass, dep_pos, dep_vel1, time1, VERLET_STEPS);
     let flyby_orbital_vel = departure_velocity(system, via_idx, flyby_arrival_time);
@@ -233,9 +233,8 @@ fn compute_single_slingshot(
     let v_inf_mag = v_inf_in.length();
 
     if v_inf_mag < 1.0 {
-        // Lambert convergence check above prevents this in practice:
-        // a converged transfer between well-separated orbits always
-        // yields v_inf >> 1 m/s.
+        // Star-only convergence check prevents this: a converged transfer
+        // between well-separated orbits always yields v_inf >> 1 m/s.
         unreachable!()
     }
 
@@ -245,8 +244,35 @@ fn compute_single_slingshot(
     let e_hyp = 1.0 + r_periapsis * v_inf_mag * v_inf_mag / (G * via_body.mass);
     let deflection = 2.0 * (1.0 / e_hyp).asin();
 
-    // Simulate leg 1 and get actual endpoint for position continuity
-    let wp1 = simulate_transfer(system.star_mass, dep_pos, dep_vel1, time1);
+    // Pre-compute flyby body positions for n-body leg 1 display
+    let via_positions: Vec<DVec2> = (0..=VERLET_STEPS)
+        .map(|i| {
+            system.body_position(
+                via_idx,
+                depart_time + time1 * f64::from(i) / f64::from(VERLET_STEPS),
+            )
+        })
+        .collect();
+
+    // Correct departure velocity so n-body integration reaches flyby_pos
+    // (used for display only — delta-v uses star-only dep_vel1)
+    let dep_vel1_nbody = newton_lambert_nbody(
+        system.star_mass,
+        dep_pos,
+        flyby_pos,
+        time1,
+        dep_vel1,
+        &[(via_body.mass, &via_positions)],
+    );
+
+    // Simulate leg 1 under star + flyby body gravity for smooth flyby curve
+    let wp1 = simulate_transfer_nbody(
+        system.star_mass,
+        dep_pos,
+        dep_vel1_nbody,
+        time1,
+        &[(via_body.mass, &via_positions)],
+    );
     let leg2_start = *wp1.last().unwrap();
     let r_leg2 = leg2_start.length().max(1.0);
 
@@ -303,6 +329,7 @@ fn compute_single_slingshot(
         }
 
         // Delta-v: leg 1 departure + correction burn at flyby + escape/capture
+        // (uses star-only dep_vel1 — n-body correction is display-only)
         let dv_leg1 = (dep_vel1 - dep_orbital_vel).length();
         let dv_correction = best_dv2;
         let escape_from = escape_delta_v(system, from_idx);
@@ -744,6 +771,71 @@ fn nbody_accel(pos: DVec2, star_mass: f64, extra_bodies: &[(f64, &[DVec2])], ste
         accel += diff * (G * mass / dist_cubed);
     }
     accel
+}
+
+/// Newton-Raphson correction of departure velocity so that n-body integration
+/// (star + extra bodies) reaches `to_pos`. Uses the same numerical Jacobian
+/// approach as [`newton_lambert`] but integrates with n-body gravity.
+fn newton_lambert_nbody(
+    star_mass: f64,
+    from_pos: DVec2,
+    to_pos: DVec2,
+    travel_time: f64,
+    initial_vel: DVec2,
+    extra_bodies: &[(f64, &[DVec2])],
+) -> DVec2 {
+    let mut vel = initial_vel;
+    let mut prev_error = f64::INFINITY;
+
+    for _ in 0..30 {
+        let end = integrate_endpoint_nbody(star_mass, from_pos, vel, travel_time, extra_bodies);
+        let error = end - to_pos;
+        let err_len = error.length();
+
+        if err_len < 1e6 {
+            break;
+        }
+
+        if err_len > prev_error * 2.0 {
+            break;
+        }
+        prev_error = err_len;
+
+        // Numerical Jacobian using n-body integration
+        let h = vel.length() * 1e-7;
+        let end_x = integrate_endpoint_nbody(
+            star_mass,
+            from_pos,
+            vel + DVec2::new(h, 0.0),
+            travel_time,
+            extra_bodies,
+        );
+        let end_y = integrate_endpoint_nbody(
+            star_mass,
+            from_pos,
+            vel + DVec2::new(0.0, h),
+            travel_time,
+            extra_bodies,
+        );
+        let j11 = (end_x.x - end.x) / h;
+        let j12 = (end_y.x - end.x) / h;
+        let j21 = (end_x.y - end.y) / h;
+        let j22 = (end_y.y - end.y) / h;
+        let det = j11.mul_add(j22, -(j12 * j21));
+        if det.abs() < 1e-30 {
+            break;
+        }
+
+        let dvx = j22.mul_add(error.x, -(j12 * error.y)) / det;
+        let dvy = j11.mul_add(error.y, -(j21 * error.x)) / det;
+
+        let dv_mag = dvx.hypot(dvy);
+        let max_step = vel.length() * 0.5;
+        let scale = if dv_mag > max_step { max_step / dv_mag } else { 1.0 };
+        vel.x -= dvx * scale;
+        vel.y -= dvy * scale;
+    }
+    vel
 }
 
 /// Interpolate ship position along a transfer at a given fraction (0.0 to 1.0).
@@ -2051,6 +2143,65 @@ mod tests {
         // With no extra bodies, should match star-only integrate_velocity
         let final_vel = integrate_velocity_nbody(star_mass, pos, vel, period, &[]);
         assert!((final_vel.length() - speed).abs() / speed < 0.01);
+    }
+
+    #[test]
+    fn test_newton_lambert_nbody_converges() {
+        // N-body correction should converge to the target when a massive body
+        // is near the trajectory, and match star-only when no extra bodies.
+        let star_mass = 1.989e30;
+        let from_pos = DVec2::new(AU, 0.0);
+        let to_pos = DVec2::new(0.0, 5.0 * AU);
+        let r1 = from_pos.length();
+        let r2 = to_pos.length();
+        let a_t = (r1 + r2) / 2.0;
+        let travel_time = PI * (a_t.powi(3) / (G * star_mass)).sqrt();
+        let orbital_vel = DVec2::new(0.0, orbital_speed(star_mass, r1, r1));
+
+        // Star-only Lambert as initial guess
+        let initial =
+            solve_lambert(star_mass, from_pos, to_pos, travel_time, orbital_vel, VERLET_STEPS);
+
+        // With no extra bodies, should return nearly the same velocity
+        let corrected_empty =
+            newton_lambert_nbody(star_mass, from_pos, to_pos, travel_time, initial, &[]);
+        assert!((corrected_empty - initial).length() / initial.length() < 0.01);
+
+        // With a massive body along the path, the corrected velocity should differ
+        let body_mass = 1.898e27; // Jupiter mass
+        let body_pos = DVec2::new(AU, 3.0 * AU);
+        let body_positions: Vec<DVec2> = (0..=VERLET_STEPS).map(|_| body_pos).collect();
+        let corrected = newton_lambert_nbody(
+            star_mass,
+            from_pos,
+            to_pos,
+            travel_time,
+            initial,
+            &[(body_mass, &body_positions)],
+        );
+
+        // Corrected should reach the target under n-body dynamics
+        let endpoint = integrate_endpoint_nbody(
+            star_mass,
+            from_pos,
+            corrected,
+            travel_time,
+            &[(body_mass, &body_positions)],
+        );
+        let error = endpoint.distance(to_pos) / AU;
+        assert!(error < 0.05);
+    }
+
+    #[test]
+    fn test_newton_lambert_nbody_singular_jacobian() {
+        // Near-zero velocity should not panic
+        let star_mass = 1.989e30;
+        let from_pos = DVec2::new(AU, 0.0);
+        let to_pos = DVec2::new(-AU, 0.0);
+        let initial = DVec2::new(1e-20, 1e-20);
+        let result = newton_lambert_nbody(star_mass, from_pos, to_pos, 1e7, initial, &[]);
+        assert!(result.x.is_finite());
+        assert!(result.y.is_finite());
     }
 
     mod proptests {
