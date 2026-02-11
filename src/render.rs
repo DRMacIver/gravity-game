@@ -45,8 +45,6 @@ const MENU_BTN_H: f32 = 46.0;
 pub enum MenuChoice {
     /// Open new game configuration screen.
     NewGame,
-    /// Continue from save.
-    Continue,
     /// Quit the game.
     Quit,
     /// No selection this frame.
@@ -67,8 +65,8 @@ pub enum NewGameConfigResult {
 pub enum FrameResult {
     /// Keep running.
     Continue,
-    /// Save and return to main menu.
-    SaveAndMenu,
+    /// Return to main menu.
+    BackToMenu,
 }
 
 fn bold_text(text: &str, x: f32, y: f32, font_size: f32, color: Color) {
@@ -78,7 +76,7 @@ fn bold_text(text: &str, x: f32, y: f32, font_size: f32, color: Color) {
 
 /// Draw the main menu screen and return the user's choice.
 #[allow(clippy::useless_let_if_seq)]
-pub fn draw_main_menu(has_save: bool, input: &InputState) -> MenuChoice {
+pub fn draw_main_menu(input: &InputState) -> MenuChoice {
     let sw = screen_width();
     let sh = screen_height();
     let cx = sw / 2.0;
@@ -98,11 +96,6 @@ pub fn draw_main_menu(has_save: bool, input: &InputState) -> MenuChoice {
 
     if menu_button(btn_x, btn_y, MENU_BTN_W, MENU_BTN_H, "NEW GAME", true, input) {
         choice = MenuChoice::NewGame;
-    }
-    btn_y += MENU_BTN_H + 12.0;
-
-    if menu_button(btn_x, btn_y, MENU_BTN_W, MENU_BTN_H, "CONTINUE", has_save, input) {
-        choice = MenuChoice::Continue;
     }
     btn_y += MENU_BTN_H + 12.0;
 
@@ -1645,7 +1638,7 @@ fn draw_arrival_summary(game: &Game) {
     }
 }
 
-/// Process one game frame. Returns whether to save-and-menu.
+/// Process one game frame. Returns whether to go back to menu.
 pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     let had_modal = game.active_modal.is_some();
     handle_input(game, input);
@@ -1667,7 +1660,7 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
         && !game.show_suggestions
         && !had_modal
     {
-        return FrameResult::SaveAndMenu;
+        return FrameResult::BackToMenu;
     }
 
     game.update(f64::from(input.frame_time()));

@@ -17,7 +17,6 @@ mod orbit;
 mod render;
 mod rng;
 mod route;
-mod save;
 mod ship;
 mod transfer;
 mod world;
@@ -39,14 +38,9 @@ pub enum AppScreen {
 /// Returns `true` if the application should exit (Quit selected).
 #[cfg(feature = "gui")]
 #[allow(missing_docs)]
-pub fn step_app(
-    screen: &mut AppScreen,
-    input: &input_state::InputState,
-    save_path: &std::path::Path,
-) -> bool {
+pub fn step_app(screen: &mut AppScreen, input: &input_state::InputState) -> bool {
     use macroquad::prelude::*;
 
-    use game::NotificationLevel;
     use render::{
         draw_main_menu, draw_new_game_config, run_game_frame, FrameResult, MenuChoice,
         NewGameConfigResult,
@@ -56,27 +50,10 @@ pub fn step_app(
 
     match screen {
         AppScreen::MainMenu => {
-            let has_save = save::save_exists(save_path);
-            let choice = draw_main_menu(has_save, input);
+            let choice = draw_main_menu(input);
             match choice {
                 MenuChoice::NewGame => {
                     *screen = AppScreen::NewGameConfig(game::NewGameSettings::default());
-                }
-                MenuChoice::Continue => {
-                    if has_save {
-                        match save::load_game(save_path) {
-                            Ok(game) => *screen = AppScreen::Playing(Box::new(game)),
-                            Err(e) => {
-                                draw_text(
-                                    &format!("Load failed: {e}"),
-                                    screen_width() / 2.0 - 100.0,
-                                    screen_height() / 2.0 + 140.0,
-                                    20.0,
-                                    Color::new(1.0, 0.2, 0.2, 1.0),
-                                );
-                            }
-                        }
-                    }
                 }
                 MenuChoice::Quit => {
                     return true;
@@ -95,17 +72,8 @@ pub fn step_app(
         },
         AppScreen::Playing(ref mut game) => {
             let result = run_game_frame(game, input);
-            let ctrl =
-                input.is_key_down(KeyCode::LeftControl) || input.is_key_down(KeyCode::RightControl);
-            if (ctrl && input.is_key_pressed(KeyCode::S)) || input.is_key_pressed(KeyCode::F5) {
-                let _ = save::save_game(game, save_path);
-                game.notify("Game saved", NotificationLevel::Info, 3.0);
-            }
             match result {
-                FrameResult::SaveAndMenu => {
-                    if let AppScreen::Playing(ref mut g) = screen {
-                        let _ = save::save_game(g, save_path);
-                    }
+                FrameResult::BackToMenu => {
                     *screen = AppScreen::MainMenu;
                 }
                 FrameResult::Continue => {}
@@ -124,7 +92,6 @@ pub async fn run() {
     use macroquad::prelude::*;
 
     env_logger::init();
-    let save_path = save::default_save_path();
     let mut screen = AppScreen::MainMenu;
     let max_frames: u64 =
         std::env::var("GRAVITY_GAME_MAX_FRAMES").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -133,9 +100,7 @@ pub async fn run() {
     loop {
         let input = input_state::InputState::capture();
         frame_count += 1;
-        if step_app(&mut screen, &input, &save_path)
-            || (max_frames > 0 && frame_count >= max_frames)
-        {
+        if step_app(&mut screen, &input) || (max_frames > 0 && frame_count >= max_frames) {
             break;
         }
         next_frame().await;
@@ -168,7 +133,6 @@ pub mod test_harness {
         wrap_text, FrameResult, MenuChoice, NewGameConfigResult,
     };
     pub use crate::route::{Route, RouteHop};
-    pub use crate::save::{default_save_path, save_exists, save_game};
     pub use crate::transfer::{compute_slingshot_transfers, compute_transfers, TransferOption};
     pub use crate::world::BodyType;
     pub use crate::{step_app, window_conf, AppScreen};

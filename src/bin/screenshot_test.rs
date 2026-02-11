@@ -6,11 +6,10 @@
 
 use glam::DVec2;
 use gravity_game::test_harness::{
-    default_save_path, draw_arrowhead, draw_main_menu, draw_new_game_config, menu_button,
-    run_game_frame, save_exists, save_game, step_app, window_conf, wrap_text, AppScreen, BodyType,
-    Camera, DragState, FrameResult, Game, GameState, InputState, MenuChoice, Modal,
-    NewGameConfigResult, NewGameSettings, NotificationLevel, Resource, Route, TransferOption,
-    UiPanel,
+    draw_arrowhead, draw_main_menu, draw_new_game_config, menu_button, run_game_frame, step_app,
+    window_conf, wrap_text, AppScreen, BodyType, Camera, DragState, FrameResult, Game, GameState,
+    InputState, MenuChoice, Modal, NewGameConfigResult, NewGameSettings, NotificationLevel,
+    Resource, Route, TransferOption, UiPanel,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -207,17 +206,12 @@ async fn main() {
     phase_upgrades(&mut screenshots).await;
 
     // =========================================================
-    // PHASE H: Save and load
-    // =========================================================
-    phase_save_load(&mut screenshots).await;
-
-    // =========================================================
-    // PHASE I: Route planning
+    // PHASE H: Route planning
     // =========================================================
     phase_route_planning(&mut screenshots).await;
 
     // =========================================================
-    // PHASE J: step_app() and window_conf() coverage
+    // PHASE I: step_app() and window_conf() coverage
     // =========================================================
     Box::pin(phase_step_app(&mut screenshots)).await;
 
@@ -293,18 +287,11 @@ async fn main() {
 async fn phase_main_menu(screenshots: &mut Vec<Snapshot>) {
     let input = InputState::empty(0.016);
 
-    // No-save path
+    // Main menu
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    let choice = draw_main_menu(false, &input);
+    let choice = draw_main_menu(&input);
     assert!(matches!(choice, MenuChoice::None));
-    capture_screenshot(screenshots, "menu_no_save");
-    next_frame().await;
-
-    // Has-save path
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    let choice = draw_main_menu(true, &input);
-    assert!(matches!(choice, MenuChoice::None));
-    capture_screenshot(screenshots, "menu_has_save");
+    capture_screenshot(screenshots, "menu_main");
     next_frame().await;
 
     // Menu button coverage: disabled, enabled non-hovered, hovered, clicked
@@ -335,27 +322,17 @@ async fn phase_main_menu(screenshots: &mut Vec<Snapshot>) {
         .with_mouse_pos(btn_x + 130.0, btn_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    let choice = draw_main_menu(false, &click_input);
+    let choice = draw_main_menu(&click_input);
     assert!(matches!(choice, MenuChoice::NewGame));
     next_frame().await;
 
-    // Click on CONTINUE button (2nd button, with save)
-    let cont_y = btn_y + 46.0 + 12.0;
-    let click_input = InputState::empty(0.016)
-        .with_mouse_pos(btn_x + 130.0, cont_y + 22.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    let choice = draw_main_menu(true, &click_input);
-    assert!(matches!(choice, MenuChoice::Continue));
-    next_frame().await;
-
-    // Click on QUIT button (3rd button)
-    let quit_y = 2.0f32.mul_add(46.0 + 12.0, btn_y);
+    // Click on QUIT button (2nd button)
+    let quit_y = btn_y + 46.0 + 12.0;
     let click_input = InputState::empty(0.016)
         .with_mouse_pos(btn_x + 130.0, quit_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    let choice = draw_main_menu(true, &click_input);
+    let choice = draw_main_menu(&click_input);
     assert!(matches!(choice, MenuChoice::Quit));
     next_frame().await;
 }
@@ -647,35 +624,7 @@ async fn phase_upgrades(screenshots: &mut Vec<Snapshot>) {
 
 // === Phase H: Save and Load ===
 
-async fn phase_save_load(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
-    game.ship.credits = 50_000.0;
-    game.ship.add_cargo(Resource::Water, 100.0);
-    game.time = 10_000.0;
-
-    let save_path = std::path::PathBuf::from("/tmp/screenshot_test_save.db");
-    let _ = std::fs::remove_file(&save_path);
-
-    // Save
-    save_game(&mut game, &save_path).unwrap();
-    assert!(save_exists(&save_path));
-
-    // Verify default_save_path works
-    let _default = default_save_path();
-
-    // Load via step_app Playing path
-    let mut screen = AppScreen::Playing(Box::new(game));
-    let input = InputState::empty(0.016);
-    let quit = step_app(&mut screen, &input, &save_path);
-    assert!(!quit);
-
-    capture_screenshot(screenshots, "game_save_load");
-    next_frame().await;
-
-    let _ = std::fs::remove_file(&save_path);
-}
-
-// === Phase I: Route Planning ===
+// === Phase H: Route Planning ===
 
 async fn phase_route_planning(screenshots: &mut Vec<Snapshot>) {
     let mut game = Game::new(42);
@@ -707,12 +656,9 @@ async fn phase_route_planning(screenshots: &mut Vec<Snapshot>) {
     game.cheapest_route = None;
 }
 
-// === Phase J: step_app() coverage ===
+// === Phase I: step_app() coverage ===
 
 async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
-    let save_path = std::path::PathBuf::from("/tmp/screenshot_test_step.db");
-    let _ = std::fs::remove_file(&save_path);
-
     // Verify window_conf
     let conf = window_conf();
     assert_eq!(conf.window_title, "Gravity Game");
@@ -721,7 +667,7 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
 
     // MainMenu screen
     let mut screen = AppScreen::MainMenu;
-    let quit = step_app(&mut screen, &input, &save_path);
+    let quit = step_app(&mut screen, &input);
     assert!(!quit);
     capture_screenshot(screenshots, "step_app_menu");
     next_frame().await;
@@ -738,7 +684,7 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
     let new_game_click = InputState::empty(0.016)
         .with_mouse_pos(btn_x + 130.0, btn_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    step_app(&mut screen, &new_game_click, &save_path);
+    step_app(&mut screen, &new_game_click);
     assert!(matches!(screen, AppScreen::NewGameConfig(_)));
     next_frame().await;
 
@@ -746,12 +692,12 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
     let back_input = InputState::empty(0.016)
         .with_mouse_pos(50.0, 40.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    step_app(&mut screen, &back_input, &save_path);
+    step_app(&mut screen, &back_input);
     assert!(matches!(screen, AppScreen::MainMenu));
     next_frame().await;
 
     // NewGameConfig -> Start Game
-    step_app(&mut screen, &new_game_click, &save_path);
+    step_app(&mut screen, &new_game_click);
     if let AppScreen::NewGameConfig(ref mut settings) = screen {
         settings.seed_text = "42".to_string();
     }
@@ -759,75 +705,38 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
     let start_click = InputState::empty(0.016)
         .with_mouse_pos(cx, start_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    step_app(&mut screen, &start_click, &save_path);
+    step_app(&mut screen, &start_click);
     assert!(matches!(screen, AppScreen::Playing(_)));
     next_frame().await;
 
     // Playing — run a normal frame
-    step_app(&mut screen, &input, &save_path);
+    step_app(&mut screen, &input);
     capture_screenshot(screenshots, "step_app_playing");
     next_frame().await;
 
-    // Save with F5
-    let f5_input = InputState::empty(0.016).with_key_pressed(KeyCode::F5);
-    step_app(&mut screen, &f5_input, &save_path);
-    assert!(save_exists(&save_path));
-    next_frame().await;
-
-    // Save with Ctrl+S
-    let ctrl_s =
-        InputState::empty(0.016).with_key_pressed(KeyCode::S).with_key_down(KeyCode::LeftControl);
-    step_app(&mut screen, &ctrl_s, &save_path);
-    next_frame().await;
-
-    // Escape while docked -> SaveAndMenu
+    // Escape while docked -> BackToMenu
     let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
-    step_app(&mut screen, &esc_input, &save_path);
+    step_app(&mut screen, &esc_input);
     assert!(matches!(screen, AppScreen::MainMenu));
-    next_frame().await;
-
-    // Continue from save
-    let cont_y = btn_y + 46.0 + 12.0;
-    let cont_click = InputState::empty(0.016)
-        .with_mouse_pos(btn_x + 130.0, cont_y + 22.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    step_app(&mut screen, &cont_click, &save_path);
-    assert!(matches!(screen, AppScreen::Playing(_)));
     next_frame().await;
 
     // Quit path
     screen = AppScreen::MainMenu;
-    let quit_y = 2.0f32.mul_add(46.0 + 12.0, btn_y);
+    let quit_y = btn_y + 46.0 + 12.0;
     let quit_click = InputState::empty(0.016)
         .with_mouse_pos(btn_x + 130.0, quit_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-    let quit = step_app(&mut screen, &quit_click, &save_path);
+    let quit = step_app(&mut screen, &quit_click);
     assert!(quit);
 
     capture_screenshot(screenshots, "step_app_coverage");
     next_frame().await;
 
-    // Cover NewGameConfigResult::None through step_app (lib.rs:94)
+    // Cover NewGameConfigResult::None through step_app
     screen = AppScreen::NewGameConfig(NewGameSettings::default());
-    step_app(&mut screen, &input, &save_path);
+    step_app(&mut screen, &input);
     assert!(matches!(screen, AppScreen::NewGameConfig(_)));
     next_frame().await;
-
-    // Cover load failed error path (lib.rs:69-75)
-    screen = AppScreen::MainMenu;
-    // Write corrupted data to save file
-    std::fs::write(&save_path, b"corrupted data that is not valid bincode").unwrap();
-    // Click Continue to trigger load
-    let cont_y2 = btn_y + 46.0 + 12.0;
-    let cont_click2 = InputState::empty(0.016)
-        .with_mouse_pos(btn_x + 130.0, cont_y2 + 22.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    step_app(&mut screen, &cont_click2, &save_path);
-    // Load should fail, screen stays on MainMenu
-    assert!(matches!(screen, AppScreen::MainMenu));
-    next_frame().await;
-
-    let _ = std::fs::remove_file(&save_path);
 }
 
 // === Phase K: Modal interactions ===
@@ -1299,7 +1208,7 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     game.select_destination(dest);
     game.launch_transfer();
 
-    // Try pressing Escape during transit (should not trigger SaveAndMenu)
+    // Try pressing Escape during transit (should not trigger BackToMenu)
     let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     let result = run_game_frame(&mut game, &esc_input);
