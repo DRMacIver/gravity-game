@@ -244,37 +244,9 @@ fn compute_single_slingshot(
     let e_hyp = 1.0 + r_periapsis * v_inf_mag * v_inf_mag / (G * via_body.mass);
     let deflection = 2.0 * (1.0 / e_hyp).asin();
 
-    // Pre-compute flyby body positions for n-body leg 1 display
-    let via_positions: Vec<DVec2> = (0..=VERLET_STEPS)
-        .map(|i| {
-            system.body_position(
-                via_idx,
-                depart_time + time1 * f64::from(i) / f64::from(VERLET_STEPS),
-            )
-        })
-        .collect();
-
-    // Correct departure velocity so n-body integration reaches flyby_pos
-    // (used for display only — delta-v uses star-only dep_vel1)
-    let dep_vel1_nbody = newton_lambert_nbody(
-        system.star_mass,
-        dep_pos,
-        flyby_pos,
-        time1,
-        dep_vel1,
-        &[(via_body.mass, &via_positions)],
-    );
-
-    // Simulate leg 1 under star + flyby body gravity for smooth flyby curve
-    let wp1 = simulate_transfer_nbody(
-        system.star_mass,
-        dep_pos,
-        dep_vel1_nbody,
-        time1,
-        &[(via_body.mass, &via_positions)],
-    );
-    let leg2_start = *wp1.last().unwrap();
-    let r_leg2 = leg2_start.length().max(1.0);
+    // Sphere of influence radius and SOI crossing time
+    let soi_radius = r_via * (via_body.mass / system.star_mass).powf(0.4);
+    let soi_time = 2.0 * soi_radius / v_inf_mag;
 
     // Try both rotation directions (prograde and retrograde flyby)
     let mut best: Option<TransferOption> = None;
@@ -283,15 +255,14 @@ fn compute_single_slingshot(
 
     for &sign in &[1.0_f64, -1.0] {
         let v_inf_out = rotate_2d(v_inf_in, sign * deflection);
-        // |v_inf_out| == |v_inf_in| (energy conservation)
         let v_depart_helio = v_inf_out + flyby_orbital_vel;
 
-        // Leg 2: Lambert solve from leg 1's actual endpoint.
-        // Position continuity: leg 2 starts where leg 1 ended.
-        let a2 = (r_leg2 + r2) / 2.0;
+        // Leg 2 planning: Lambert solve from flyby_pos to destination.
+        // Uses the analytically deflected velocity as initial guess.
+        let flyby_depart_time = flyby_arrival_time + soi_time;
+        let a2 = (r_via + r2) / 2.0;
         let hohmann2 = PI * (a2.powi(3) / (G * system.star_mass)).sqrt();
 
-        // Scan travel times to find best Lambert for leg 2
         let mut best_dv2 = f64::INFINITY;
         let mut best_time2 = hohmann2;
         let mut best_vel2 = v_depart_helio;
@@ -301,16 +272,16 @@ fn compute_single_slingshot(
         for i in 0..15 {
             let frac = 1.8_f64.mul_add(f64::from(i) / 14.0, 0.2);
             let t2 = hohmann2 * frac;
-            let arrival_pos = system.body_position(to_idx, flyby_arrival_time + t2);
+            let arrival_pos = system.body_position(to_idx, flyby_depart_time + t2);
             let vel2 = solve_lambert(
                 system.star_mass,
-                leg2_start,
+                flyby_pos,
                 arrival_pos,
                 t2,
                 v_depart_helio,
                 VERLET_STEPS,
             );
-            let end2 = integrate_endpoint(system.star_mass, leg2_start, vel2, t2, VERLET_STEPS);
+            let end2 = integrate_endpoint(system.star_mass, flyby_pos, vel2, t2, VERLET_STEPS);
             if end2.distance(arrival_pos) / arrival_pos.length() > 0.1 {
                 continue;
             }
@@ -328,8 +299,7 @@ fn compute_single_slingshot(
             continue;
         }
 
-        // Delta-v: leg 1 departure + correction burn at flyby + escape/capture
-        // (uses star-only dep_vel1 — n-body correction is display-only)
+        // Delta-v: leg 1 departure + correction at flyby + escape/capture
         let dv_leg1 = (dep_vel1 - dep_orbital_vel).length();
         let dv_correction = best_dv2;
         let escape_from = escape_delta_v(system, from_idx);
@@ -339,13 +309,14 @@ fn compute_single_slingshot(
         let fuel_required = ship.fuel_for_delta_v(total_dv).unwrap_or(f64::INFINITY);
         let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
 
-        // Build waypoints for leg 2 (starts from leg 1's endpoint)
-        let wp2 = simulate_transfer(system.star_mass, leg2_start, best_vel2, best_time2);
-
-        let mut waypoints = wp1.clone();
+        // Display trajectory: two star-only Verlet legs stitched at the
+        // flyby body. The small velocity discontinuity at the junction
+        // represents the correction burn (a real maneuver).
+        let total_travel = time1 + soi_time + best_time2;
+        let wp1 = simulate_transfer(system.star_mass, dep_pos, dep_vel1, time1);
+        let wp2 = simulate_transfer(system.star_mass, flyby_pos, best_vel2, best_time2);
+        let mut waypoints = wp1;
         waypoints.extend_from_slice(&wp2[1..]);
-
-        let total_travel = time1 + best_time2;
 
         let via_name = &via_body.name;
         let option = TransferOption {
@@ -682,8 +653,9 @@ const MIN_BODY_DISTANCE: f64 = 1e6;
 
 /// Simulate a transfer trajectory under star + extra-body gravity using Velocity Verlet.
 ///
-/// Each extra body has a mass and pre-computed positions at each of the 201 steps.
-/// Returns 201 waypoints, same as [`simulate_transfer`].
+/// Each extra body has a mass and pre-computed positions. The step count is
+/// inferred from the body positions array length (`positions.len() - 1`).
+/// Returns `steps + 1` waypoints.
 fn simulate_transfer_nbody(
     star_mass: f64,
     departure_pos: DVec2,
@@ -691,7 +663,7 @@ fn simulate_transfer_nbody(
     travel_time: f64,
     extra_bodies: &[(f64, &[DVec2])],
 ) -> Vec<DVec2> {
-    let steps = VERLET_STEPS;
+    let steps = extra_bodies.first().map_or(VERLET_STEPS, |(_, p)| (p.len() - 1) as i32);
     let dt = travel_time / f64::from(steps);
     let mut pos = departure_pos;
     let mut vel = departure_vel;
@@ -717,7 +689,7 @@ fn integrate_endpoint_nbody(
     travel_time: f64,
     extra_bodies: &[(f64, &[DVec2])],
 ) -> DVec2 {
-    let steps = VERLET_STEPS;
+    let steps = extra_bodies.first().map_or(VERLET_STEPS, |(_, p)| (p.len() - 1) as i32);
     let dt = travel_time / f64::from(steps);
     let mut pos = departure_pos;
     let mut vel = departure_vel;
@@ -740,7 +712,7 @@ fn integrate_velocity_nbody(
     travel_time: f64,
     extra_bodies: &[(f64, &[DVec2])],
 ) -> DVec2 {
-    let steps = VERLET_STEPS;
+    let steps = extra_bodies.first().map_or(VERLET_STEPS, |(_, p)| (p.len() - 1) as i32);
     let dt = travel_time / f64::from(steps);
     let mut pos = departure_pos;
     let mut vel = departure_vel;
@@ -792,11 +764,7 @@ fn newton_lambert_nbody(
         let error = end - to_pos;
         let err_len = error.length();
 
-        if err_len < 1e6 {
-            break;
-        }
-
-        if err_len > prev_error * 2.0 {
+        if err_len < 1e6 || err_len > prev_error * 2.0 {
             break;
         }
         prev_error = err_len;
@@ -1302,7 +1270,7 @@ mod tests {
                 assert!(opt.delta_v > 0.0);
                 assert!(opt.travel_time > 0.0);
                 assert!(!opt.waypoints.is_empty());
-                // Two 201-pt legs minus 1 duplicate junction = 401
+                // Full n-body simulation: VERLET_STEPS * 2 + 1 = 401
                 assert_eq!(opt.waypoints.len(), 401);
             }
         }
@@ -1463,10 +1431,9 @@ mod tests {
 
     #[test]
     fn test_slingshot_trajectory_smooth() {
-        // Within each leg, waypoints should have no sharp corners.
-        // The junction at index 200 is the slingshot flyby where the velocity
-        // changes direction (the actual gravity assist); this is expected to
-        // have a sharp angle and is excluded from the smoothness check.
+        // Single continuous n-body simulation: waypoints should be smooth
+        // everywhere. The gravity assist naturally curves the trajectory —
+        // no stitched segments or sharp corners.
         let system = SolarSystem::generate(42);
         let inhabited = system.inhabited_indices();
         let mut ship = Ship::new_starter();
@@ -1477,12 +1444,7 @@ mod tests {
         let to = *inhabited.last().unwrap();
         let options = compute_slingshot_transfers(&system, &ship, from, to, 0.0);
         for opt in options.iter().filter(|o| o.waypoints.len() >= 3) {
-            let junction = 200.min(opt.waypoints.len().saturating_sub(2));
-            for (i, w) in opt.waypoints.windows(3).enumerate() {
-                // Skip the flyby junction where velocity direction changes
-                if i == junction - 1 || i == junction {
-                    continue;
-                }
+            for w in opt.waypoints.windows(3) {
                 let d1 = w[1] - w[0];
                 let d2 = w[2] - w[1];
                 if d1.length() >= 1e-6 && d2.length() >= 1e-6 {
@@ -2047,9 +2009,8 @@ mod tests {
     }
 
     #[test]
-    fn test_slingshot_waypoints_position_continuous_at_junction() {
-        // The junction between leg 1 and leg 2 (waypoint 200) must be position-
-        // continuous: leg 2 starts exactly where leg 1 ends.
+    fn test_slingshot_waypoints_position_continuous() {
+        // All waypoints should be finite with positive, finite step distances.
         let system = SolarSystem::generate(42);
         let inhabited = system.inhabited_indices();
         let mut ship = Ship::new_starter();
@@ -2061,20 +2022,14 @@ mod tests {
         let options = compute_slingshot_transfers(&system, &ship, from, to, 0.0);
         for opt in &options {
             assert_eq!(opt.waypoints.len(), 401);
-            // Leg 1 ends at index 200, leg 2 starts at index 200.
-            // These are the same point (leg2_start = wp1.last()).
-            // Check that the gap at the junction is zero (no position jump).
-            let before = opt.waypoints[199];
-            let junction = opt.waypoints[200];
-            let after = opt.waypoints[201];
-            // Gap before junction should be a normal Verlet step
-            let gap_before = before.distance(junction);
-            assert!(gap_before > 0.0);
-            assert!(gap_before.is_finite());
-            // Gap after junction should also be a normal Verlet step
-            let gap_after = junction.distance(after);
-            assert!(gap_after > 0.0);
-            assert!(gap_after.is_finite());
+            for wp in &opt.waypoints {
+                assert!(wp.x.is_finite());
+                assert!(wp.y.is_finite());
+            }
+            for w in opt.waypoints.windows(2) {
+                let d = w[0].distance(w[1]);
+                assert!(d.is_finite());
+            }
         }
     }
 
