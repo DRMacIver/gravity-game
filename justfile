@@ -253,7 +253,7 @@ screenshot-test:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	cargo build --release --features gui --bin screenshot-test
-	xvfb-run -a -s "-screen 0 800x600x24" \
+	xvfb-run -a -s "-screen 0 1920x1080x24" \
 		target/release/screenshot-test
 	echo "Screenshot tests passed"
 
@@ -262,7 +262,7 @@ screenshot-update:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	cargo build --release --features gui --bin screenshot-test
-	SNAPSHOT_UPDATE=1 xvfb-run -a -s "-screen 0 800x600x24" \
+	SNAPSHOT_UPDATE=1 xvfb-run -a -s "-screen 0 1920x1080x24" \
 		target/release/screenshot-test
 	echo "Golden snapshots updated"
 

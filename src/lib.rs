@@ -29,7 +29,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[allow(missing_docs)]
 pub enum AppScreen {
     MainMenu,
-    NewGameConfig(game::NewGameSettings),
+    NewGameConfig(Box<game::NewGameSettings>),
     Playing(Box<game::Game>),
 }
 
@@ -53,7 +53,7 @@ pub fn step_app(screen: &mut AppScreen, input: &input_state::InputState) -> bool
             let choice = draw_main_menu(input);
             match choice {
                 MenuChoice::NewGame => {
-                    *screen = AppScreen::NewGameConfig(game::NewGameSettings::default());
+                    *screen = AppScreen::NewGameConfig(Box::default());
                 }
                 MenuChoice::Quit => {
                     return true;
@@ -62,8 +62,8 @@ pub fn step_app(screen: &mut AppScreen, input: &input_state::InputState) -> bool
             }
         }
         AppScreen::NewGameConfig(ref mut settings) => match draw_new_game_config(settings, input) {
-            NewGameConfigResult::Start(seed) => {
-                *screen = AppScreen::Playing(Box::new(game::Game::new(seed)));
+            NewGameConfigResult::Start(config) => {
+                *screen = AppScreen::Playing(Box::new(game::Game::new_with_config(config)));
             }
             NewGameConfigResult::Back => {
                 *screen = AppScreen::MainMenu;
@@ -122,9 +122,10 @@ pub fn window_conf() -> macroquad::prelude::Conf {
 #[doc(hidden)]
 #[allow(missing_docs)]
 pub mod test_harness {
+    pub use crate::economy::EconomyConfig;
     pub use crate::economy::{Market, ProcessingRecipe, Resource, SettlementType};
     pub use crate::game::{
-        Camera, DragState, Game, GameState, Modal, NewGameSettings, NotificationLevel,
+        Camera, DragState, Game, GameConfig, GameState, Modal, NewGameSettings, NotificationLevel,
         PendingTrade, SuggestedTransfer, UiPanel,
     };
     pub use crate::input_state::InputState;
@@ -133,7 +134,9 @@ pub mod test_harness {
         wrap_text, FrameResult, MenuChoice, NewGameConfigResult,
     };
     pub use crate::route::{Route, RouteHop};
+    pub use crate::ship::ShipConfig;
     pub use crate::transfer::{compute_slingshot_transfers, compute_transfers, TransferOption};
     pub use crate::world::BodyType;
+    pub use crate::world::WorldConfig;
     pub use crate::{step_app, window_conf, AppScreen};
 }

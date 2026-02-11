@@ -149,7 +149,7 @@ def run_coverage() -> Path:
     # Step 2: Run unit tests (lib + bins, all features) — collects profdata
     run_command(
         [
-            "xvfb-run", "-a", "-s", "-screen 0 800x600x24",
+            "xvfb-run", "-a", "-s", "-screen 0 1920x1080x24",
             "cargo", "llvm-cov", "--no-report", "--lib", "--bins", "--all-features",
         ],
         "Running unit tests with coverage",
@@ -158,7 +158,7 @@ def run_coverage() -> Path:
     # Step 3: Run screenshot binary under xvfb — collects profdata
     run_command(
         [
-            "xvfb-run", "-a", "-s", "-screen 0 800x600x24",
+            "xvfb-run", "-a", "-s", "-screen 0 1920x1080x24",
             "cargo", "llvm-cov", "run", "--no-report", "--features", "gui",
             "--bin", "screenshot-test",
         ],
@@ -170,7 +170,7 @@ def run_coverage() -> Path:
     env_max_frames = {**dict(os.environ), "GRAVITY_GAME_MAX_FRAMES": "3"}
     result = subprocess.run(
         [
-            "xvfb-run", "-a", "-s", "-screen 0 800x600x24",
+            "xvfb-run", "-a", "-s", "-screen 0 1920x1080x24",
             "cargo", "llvm-cov", "run", "--no-report", "--features", "gui",
             "--bin", "gravity-game",
         ],

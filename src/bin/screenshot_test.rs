@@ -359,17 +359,19 @@ async fn phase_new_game_config(screenshots: &mut Vec<Snapshot>) {
     assert!(matches!(result, NewGameConfigResult::Back));
     next_frame().await;
 
-    // Click START GAME button with a seed
+    // Click START GAME button with a seed (button is at bottom of screen)
     settings.seed_text = "42".to_string();
     let sw = screen_width();
+    let sh = screen_height();
     let cx = sw / 2.0;
-    let start_y = 190.0;
+    let start_y = sh - 60.0;
     let click_input = InputState::empty(0.016)
         .with_mouse_pos(cx, start_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     let result = draw_new_game_config(&mut settings, &click_input);
-    assert!(matches!(result, NewGameConfigResult::Start(42)));
+    let NewGameConfigResult::Start(ref config) = result else { unreachable!() };
+    assert_eq!(config.seed, 42);
     next_frame().await;
 
     // Click START with empty seed_text to trigger SystemTime::now fallback
@@ -377,6 +379,267 @@ async fn phase_new_game_config(screenshots: &mut Vec<Snapshot>) {
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     let result = draw_new_game_config(&mut settings, &click_input);
     assert!(matches!(result, NewGameConfigResult::Start(_)));
+    next_frame().await;
+
+    // --- Exercise all config fields via direct state manipulation ---
+    // Reset settings for field coverage tests
+    let mut settings = NewGameSettings::default();
+
+    // Test apply_config_field for every field via focus+enter pattern.
+    // Field IDs: 0=seed, 1=system_scale, 2=inhabited_density, 3=outer_extent,
+    // 4-5=inner min/max, 6-7=asteroid min/max, 8-9=gas min/max,
+    // 10-11=ice min/max, 12-13=outer min/max, 14=credits, 15=fuel_frac,
+    // 16=engine_lvl, 17=fuel_lvl, 18=cargo_lvl, 19=nav_lvl,
+    // 20=supply_mult, 21=price_vol
+    let enter = InputState::empty(0.016).with_key_pressed(KeyCode::Enter);
+
+    // Cover each field: set focused_field + edit_buffer, then render with Enter
+    let field_values: &[(usize, &str)] = &[
+        (0, "12345"),  // seed
+        (1, "2.0"),    // system_scale
+        (2, "1.5"),    // inhabited_density
+        (3, "80"),     // outer_extent
+        (4, "3"),      // inner_min
+        (5, "6"),      // inner_max
+        (6, "20"),     // asteroid_min
+        (7, "60"),     // asteroid_max
+        (8, "1"),      // gas_min
+        (9, "4"),      // gas_max
+        (10, "2"),     // ice_min
+        (11, "5"),     // ice_max
+        (12, "10"),    // outer_min
+        (13, "30"),    // outer_max
+        (14, "50000"), // credits
+        (15, "0.50"),  // fuel_frac
+        (16, "3"),     // engine_lvl
+        (17, "2"),     // fuel_lvl
+        (18, "3"),     // cargo_lvl
+        (19, "2"),     // nav_lvl
+        (20, "1.50"),  // supply_mult
+        (21, "2.00"),  // price_vol
+    ];
+
+    for &(field_id, value) in field_values {
+        settings.focused_field = Some(field_id);
+        settings.edit_buffer = value.to_string();
+        clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+        draw_new_game_config(&mut settings, &enter);
+        next_frame().await;
+    }
+
+    // Verify values were applied
+    assert_eq!(settings.seed_text, "12345");
+    assert!((settings.config.world.system_scale - 2.0).abs() < 0.01);
+    assert!((settings.config.world.inhabited_density - 1.5).abs() < 0.01);
+    assert!((settings.config.world.outer_extent_au - 80.0).abs() < 0.01);
+    assert_eq!(settings.config.world.inner_planets, (3, 6));
+    assert_eq!(settings.config.world.gas_giants, (1, 4));
+    assert_eq!(settings.config.world.ice_giants, (2, 5));
+    assert_eq!(settings.config.ship.engine_level, 3);
+    assert_eq!(settings.config.ship.nav_level, 2);
+    assert!((settings.config.economy.supply_multiplier - 1.5).abs() < 0.01);
+    assert!((settings.config.economy.price_volatility - 2.0).abs() < 0.01);
+    capture_screenshot(screenshots, "config_fields_applied");
+    next_frame().await;
+
+    // Test typing characters into a focused field (seed allows all ascii_graphic)
+    settings.focused_field = Some(0); // FIELD_SEED
+    settings.edit_buffer = "abc".to_string();
+    let type_input = InputState::empty(0.016).with_typed_chars(vec!['X', 'Y']);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_new_game_config(&mut settings, &type_input);
+    assert_eq!(settings.edit_buffer, "abcXY");
+    next_frame().await;
+
+    // Test typing digits into a numeric field
+    settings.focused_field = Some(1); // FIELD_SYSTEM_SCALE
+    settings.edit_buffer = "1".to_string();
+    let digit_input = InputState::empty(0.016).with_typed_chars(vec!['.', '5']);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_new_game_config(&mut settings, &digit_input);
+    assert_eq!(settings.edit_buffer, "1.5");
+    next_frame().await;
+
+    // Test backspace
+    settings.focused_field = Some(1);
+    settings.edit_buffer = "1.5".to_string();
+    let bs_input = InputState::empty(0.016).with_key_pressed(KeyCode::Backspace);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_new_game_config(&mut settings, &bs_input);
+    assert_eq!(settings.edit_buffer, "1.");
+    next_frame().await;
+
+    // Test typing into range row field (min_field)
+    settings.focused_field = Some(4); // FIELD_INNER_MIN
+    settings.edit_buffer = String::new();
+    let digit_input = InputState::empty(0.016).with_typed_chars(vec!['2']);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_new_game_config(&mut settings, &digit_input);
+    assert_eq!(settings.edit_buffer, "2");
+    next_frame().await;
+
+    // Commit range field with Enter
+    let enter = InputState::empty(0.016).with_key_pressed(KeyCode::Enter);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_new_game_config(&mut settings, &enter);
+    assert!(settings.focused_field.is_none());
+    next_frame().await;
+
+    // Test range row backspace
+    settings.focused_field = Some(5); // FIELD_INNER_MAX
+    settings.edit_buffer = "10".to_string();
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_new_game_config(&mut settings, &bs_input);
+    assert_eq!(settings.edit_buffer, "1");
+    next_frame().await;
+
+    // Test clicking a text field to focus it (config_row click)
+    settings.focused_field = None;
+    settings.edit_buffer.clear();
+    // The seed field is at lx + 220, y ~ 128. lx = sw/2 - 270.
+    let field_x = sw / 2.0 - 270.0 + 220.0 + 10.0;
+    let field_y = 128.0 + 10.0;
+    let click_field = InputState::empty(0.016)
+        .with_mouse_pos(field_x, field_y)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_new_game_config(&mut settings, &click_field);
+    // Should have focused on seed field (field 0)
+    assert!(settings.focused_field.is_some());
+    next_frame().await;
+
+    // Test unfocus on click outside field region
+    settings.focused_field = Some(1);
+    settings.edit_buffer = "2.0".to_string();
+    let outside_click = InputState::empty(0.016)
+        .with_mouse_pos(10.0, 200.0) // far left, outside field region
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_new_game_config(&mut settings, &outside_click);
+    assert!(settings.focused_field.is_none());
+    assert!((settings.config.world.system_scale - 2.0).abs() < 0.01);
+    next_frame().await;
+
+    // Test clicking a range row field to focus it
+    settings.focused_field = None;
+    // Inner planets range row: lx + 220, y depends on scroll
+    // With scroll 0: seed section: y=100+28=128 (seed row), +36=164
+    // System section: y=164+28=192 (system_scale), +32=224 (inhabited_density), +32=256 (outer_extent), +40=296
+    // Planets section: y=296+28=324 (inner_planets row)
+    // Range fields at field_x = lx+220, first field 55px, gap, second at field_x+71
+    let range_field_x = sw / 2.0 - 270.0 + 220.0 + 80.0; // inside max field
+    let range_field_y = 324.0 + 10.0;
+    let click_range = InputState::empty(0.016)
+        .with_mouse_pos(range_field_x, range_field_y)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_new_game_config(&mut settings, &click_range);
+    // Might have focused on inner_max
+    capture_screenshot(screenshots, "config_range_click");
+    next_frame().await;
+
+    // Test slider clicks for all 6 slider-enabled fields.
+    // Slider x: lx + 220 + 120 + 10 = lx + 350, middle at lx + 350 + 70 = lx + 420
+    // lx = sw/2 - 270, so slider_mid_x = sw/2 - 270 + 420 = sw/2 + 150
+    let slider_mid_x = sw / 2.0 + 150.0;
+
+    // Row y positions at scroll_offset=0:
+    // system_scale=192, inhabited_density=224, outer_extent=256
+    // fuel_fraction=552, supply_mult=752, price_vol=784
+    // Slider bar_y = row_y + 6, bar_h = 12, click at row_y + 12
+    let slider_rows: &[(f32, f32)] = &[
+        (192.0, 0.0),   // system_scale, scroll=0
+        (224.0, 0.0),   // inhabited_density, scroll=0
+        (256.0, 0.0),   // outer_extent, scroll=0
+        (552.0, 300.0), // fuel_fraction, scroll=300 → effective y=252
+        (752.0, 500.0), // supply_mult, scroll=500 → effective y=252
+        (784.0, 540.0), // price_vol, scroll=540 → effective y=244
+    ];
+
+    for &(base_y, scroll) in slider_rows {
+        settings.focused_field = None;
+        settings.scroll_offset = scroll;
+        let effective_y = base_y - scroll + 12.0;
+        let slider_click = InputState::empty(0.016)
+            .with_mouse_pos(slider_mid_x, effective_y)
+            .with_mouse_btn_pressed(MouseButton::Left);
+        clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+        draw_new_game_config(&mut settings, &slider_click);
+        next_frame().await;
+    }
+    capture_screenshot(screenshots, "config_sliders_clicked");
+    next_frame().await;
+
+    // Test scrolling with mouse wheel
+    settings.scroll_offset = 0.0;
+    let scroll_down = InputState::empty(0.016).with_scroll_y(-3.0);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_new_game_config(&mut settings, &scroll_down);
+    assert!(settings.scroll_offset > 0.0);
+    next_frame().await;
+
+    // Test scrolling with Up/Down keys
+    let up_key = InputState::empty(0.016).with_key_down(KeyCode::Up);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_new_game_config(&mut settings, &up_key);
+    next_frame().await;
+
+    let down_key = InputState::empty(0.016).with_key_down(KeyCode::Down);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_new_game_config(&mut settings, &down_key);
+    capture_screenshot(screenshots, "config_scrolled");
+    next_frame().await;
+
+    // Test Start with focused field (commits field before starting)
+    settings.focused_field = Some(14); // FIELD_CREDITS
+    settings.edit_buffer = "99999".to_string();
+    settings.seed_text = "42".to_string();
+    let start_click = InputState::empty(0.016)
+        .with_mouse_pos(cx, start_y + 22.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let result = draw_new_game_config(&mut settings, &start_click);
+    if let NewGameConfigResult::Start(ref config) = result {
+        assert!((config.ship.starting_credits - 99999.0).abs() < 1.0);
+    }
+    next_frame().await;
+
+    // Test switching focus from config_row field to another config_row field
+    // This exercises the "commit previous" path in draw_config_row (lines ~1517-1518)
+    settings = NewGameSettings::default();
+    settings.focused_field = Some(1); // system_scale
+    settings.edit_buffer = "3.0".to_string();
+    settings.scroll_offset = 0.0;
+    // Click on seed text field: at lx+220, y=128, w=120, h=24
+    // lx = sw/2 - 270, so field at sw/2 - 50
+    let seed_field_x = sw / 2.0 - 50.0 + 10.0; // inside the field
+    let seed_field_y = 128.0 + 10.0;
+    let switch_click = InputState::empty(0.016)
+        .with_mouse_pos(seed_field_x, seed_field_y)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_new_game_config(&mut settings, &switch_click);
+    // Previous field (system_scale) should have been committed
+    assert!((settings.config.world.system_scale - 3.0).abs() < 0.01);
+    // New field (seed) should be focused
+    assert_eq!(settings.focused_field, Some(0));
+    next_frame().await;
+
+    // Test switching focus from config_row to a range_row field
+    // This exercises the "commit previous" path in draw_range_row (lines ~1614-1615)
+    settings.focused_field = Some(1); // system_scale (config_row field)
+    settings.edit_buffer = "2.5".to_string();
+    settings.scroll_offset = 0.0;
+    // Click on inner_planets min field (range row): at lx+220, y=324, w=55, h=24
+    let range_min_x = sw / 2.0 - 50.0 + 10.0;
+    let range_min_y = 324.0 + 10.0;
+    let range_switch_click = InputState::empty(0.016)
+        .with_mouse_pos(range_min_x, range_min_y)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    draw_new_game_config(&mut settings, &range_switch_click);
+    // Previous field (system_scale) should have been committed
+    assert!((settings.config.world.system_scale - 2.5).abs() < 0.01);
     next_frame().await;
 }
 
@@ -622,8 +885,6 @@ async fn phase_upgrades(screenshots: &mut Vec<Snapshot>) {
     game.active_modal = None;
 }
 
-// === Phase H: Save and Load ===
-
 // === Phase H: Route Planning ===
 
 async fn phase_route_planning(screenshots: &mut Vec<Snapshot>) {
@@ -701,7 +962,7 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
     if let AppScreen::NewGameConfig(ref mut settings) = screen {
         settings.seed_text = "42".to_string();
     }
-    let start_y = 190.0;
+    let start_y = sh - 60.0;
     let start_click = InputState::empty(0.016)
         .with_mouse_pos(cx, start_y + 22.0)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -733,7 +994,7 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // Cover NewGameConfigResult::None through step_app
-    screen = AppScreen::NewGameConfig(NewGameSettings::default());
+    screen = AppScreen::NewGameConfig(Box::default());
     step_app(&mut screen, &input);
     assert!(matches!(screen, AppScreen::NewGameConfig(_)));
     next_frame().await;

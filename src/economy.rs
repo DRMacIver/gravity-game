@@ -310,6 +310,21 @@ impl MarketEntry {
     }
 }
 
+/// Configuration for market and economy generation.
+#[derive(Clone, Debug)]
+pub struct EconomyConfig {
+    /// Multiplier for initial market supply levels (default 1.0).
+    pub supply_multiplier: f64,
+    /// Scales the range of producer/consumer price modifiers (default 1.0).
+    pub price_volatility: f64,
+}
+
+impl Default for EconomyConfig {
+    fn default() -> Self {
+        Self { supply_multiplier: 1.0, price_volatility: 1.0 }
+    }
+}
+
 #[allow(missing_docs)]
 #[derive(Clone, Debug)]
 pub struct Market {
@@ -319,6 +334,14 @@ pub struct Market {
 #[allow(missing_docs)]
 impl Market {
     pub fn generate(settlement: SettlementType, rng: &mut Rng) -> Self {
+        Self::generate_with_config(settlement, rng, &EconomyConfig::default())
+    }
+
+    pub fn generate_with_config(
+        settlement: SettlementType,
+        rng: &mut Rng,
+        config: &EconomyConfig,
+    ) -> Self {
         let produces = settlement.produces();
         let consumes = settlement.consumes();
 
@@ -327,22 +350,33 @@ impl Market {
             .map(|&resource| {
                 let base = resource.base_price();
                 let modifier = if produces.contains(&resource) {
-                    rng.gen_range(0.4, 0.7)
+                    let half = (0.15 * config.price_volatility).max(0.001);
+                    rng.gen_range(0.55 - half, 0.55 + half)
                 } else if consumes.contains(&resource) {
-                    rng.gen_range(1.3, 1.8)
+                    let half = (0.25 * config.price_volatility).max(0.001);
+                    rng.gen_range(1.55 - half, 1.55 + half)
                 } else {
-                    rng.gen_range(0.85, 1.15)
+                    let half = (0.15 * config.price_volatility).max(0.001);
+                    rng.gen_range(1.0 - half, 1.0 + half)
                 };
                 let base_buy = base * modifier;
                 let base_sell = base_buy * rng.gen_range(0.75, 0.85);
 
                 // Initial supply: producers start high, consumers start low
-                let (supply, production, consumption) = if produces.contains(&resource) {
-                    (800.0, rng.gen_range(0.5, 2.0), rng.gen_range(0.1, 0.3))
+                let base_supply = if produces.contains(&resource) {
+                    800.0
                 } else if consumes.contains(&resource) {
-                    (200.0, rng.gen_range(0.05, 0.2), rng.gen_range(0.5, 2.0))
+                    200.0
                 } else {
-                    (500.0, rng.gen_range(0.1, 0.4), rng.gen_range(0.1, 0.4))
+                    500.0
+                };
+                let supply = (base_supply * config.supply_multiplier).min(5000.0);
+                let (production, consumption) = if produces.contains(&resource) {
+                    (rng.gen_range(0.5, 2.0), rng.gen_range(0.1, 0.3))
+                } else if consumes.contains(&resource) {
+                    (rng.gen_range(0.05, 0.2), rng.gen_range(0.5, 2.0))
+                } else {
+                    (rng.gen_range(0.1, 0.4), rng.gen_range(0.1, 0.4))
                 };
 
                 MarketEntry { resource, base_buy, base_sell, supply, production, consumption }

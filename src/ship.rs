@@ -1,5 +1,30 @@
 use crate::economy::Resource;
 
+/// Configuration for starting ship stats.
+#[allow(missing_docs)]
+#[derive(Clone, Debug)]
+pub struct ShipConfig {
+    pub starting_credits: f64,
+    pub fuel_fraction: f64,
+    pub engine_level: u32,
+    pub fuel_tank_level: u32,
+    pub cargo_level: u32,
+    pub nav_level: u32,
+}
+
+impl Default for ShipConfig {
+    fn default() -> Self {
+        Self {
+            starting_credits: 10_000.0,
+            fuel_fraction: 0.75,
+            engine_level: 1,
+            fuel_tank_level: 1,
+            cargo_level: 1,
+            nav_level: 1,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CargoItem {
     pub resource: Resource,
@@ -24,19 +49,24 @@ pub struct Ship {
 
 impl Ship {
     pub fn new_starter() -> Self {
+        Self::new_from_config(&ShipConfig::default())
+    }
+
+    pub fn new_from_config(config: &ShipConfig) -> Self {
+        let fuel_cap = fuel_capacity(config.fuel_tank_level);
         Self {
             name: "Rustbucket".to_string(),
             dry_mass: 5000.0,
-            fuel: 1500.0,
-            fuel_capacity: 2000.0,
+            fuel: fuel_cap * config.fuel_fraction,
+            fuel_capacity: fuel_cap,
             cargo: Vec::new(),
-            cargo_capacity: 1000.0,
-            exhaust_velocity: 50_000.0,
-            credits: 10_000.0,
-            engine_level: 1,
-            fuel_tank_level: 1,
-            cargo_level: 1,
-            nav_level: 1,
+            cargo_capacity: cargo_capacity(config.cargo_level),
+            exhaust_velocity: engine_ve(config.engine_level),
+            credits: config.starting_credits,
+            engine_level: config.engine_level,
+            fuel_tank_level: config.fuel_tank_level,
+            cargo_level: config.cargo_level,
+            nav_level: config.nav_level,
         }
     }
 

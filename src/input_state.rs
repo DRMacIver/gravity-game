@@ -16,6 +16,7 @@ pub struct InputState {
     mouse_btn_released: HashSet<MouseButton>,
     scroll_y: f32,
     dt: f32,
+    typed_chars: Vec<char>,
 }
 
 /// All `KeyCode` variants the game listens for.
@@ -51,6 +52,8 @@ const CHECKED_KEYS: &[KeyCode] = &[
     KeyCode::LeftControl,
     KeyCode::RightControl,
     KeyCode::F5,
+    KeyCode::Backspace,
+    KeyCode::Delete,
 ];
 
 const CHECKED_BUTTONS: &[MouseButton] = &[MouseButton::Left, MouseButton::Right];
@@ -70,6 +73,8 @@ impl InputState {
         let mouse_btn_released: HashSet<MouseButton> =
             CHECKED_BUTTONS.iter().copied().filter(|&b| is_mouse_button_released(b)).collect();
 
+        let typed_chars = std::iter::from_fn(get_char_pressed).collect();
+
         Self {
             keys_pressed,
             keys_down,
@@ -79,6 +84,7 @@ impl InputState {
             mouse_btn_released,
             scroll_y: mouse_wheel().1,
             dt: get_frame_time(),
+            typed_chars,
         }
     }
 
@@ -93,6 +99,7 @@ impl InputState {
             mouse_btn_released: HashSet::new(),
             scroll_y: 0.0,
             dt,
+            typed_chars: Vec::new(),
         }
     }
 
@@ -126,6 +133,10 @@ impl InputState {
 
     pub const fn frame_time(&self) -> f32 {
         self.dt
+    }
+
+    pub fn typed_chars(&self) -> &[char] {
+        &self.typed_chars
     }
 
     // Builder methods for tests
@@ -171,6 +182,12 @@ impl InputState {
     #[must_use]
     pub const fn with_scroll_y(mut self, y: f32) -> Self {
         self.scroll_y = y;
+        self
+    }
+
+    #[must_use]
+    pub fn with_typed_chars(mut self, chars: Vec<char>) -> Self {
+        self.typed_chars = chars;
         self
     }
 }
@@ -253,5 +270,17 @@ mod tests {
         assert_eq!(input.mouse_position(), (50.0, 60.0));
         assert!((input.mouse_wheel_y() - -1.0).abs() < f32::EPSILON);
         assert!((input.frame_time() - 0.1).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_with_typed_chars() {
+        let input = InputState::empty(0.016).with_typed_chars(vec!['a', 'b', 'c']);
+        assert_eq!(input.typed_chars(), &['a', 'b', 'c']);
+    }
+
+    #[test]
+    fn test_typed_chars_empty_by_default() {
+        let input = InputState::empty(0.016);
+        assert!(input.typed_chars().is_empty());
     }
 }

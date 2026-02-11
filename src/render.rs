@@ -1,7 +1,7 @@
 use macroquad::prelude::*;
 
 use crate::economy::{best_sell_elsewhere, ALL_RESOURCES};
-use crate::game::{Game, GameState, Modal, NewGameSettings};
+use crate::game::{Game, GameConfig, GameState, Modal, NewGameSettings};
 use crate::input_state::InputState;
 use crate::orbit::AU;
 use crate::world::BodyType;
@@ -53,8 +53,8 @@ pub enum MenuChoice {
 
 /// Result from the new game config screen.
 pub enum NewGameConfigResult {
-    /// Start the game with the given seed.
-    Start(u64),
+    /// Start the game with the given config.
+    Start(GameConfig),
     /// Go back to main menu.
     Back,
     /// No action this frame.
@@ -1269,11 +1269,385 @@ fn draw_stats_modal(game: &Game) {
 }
 
 /// Draw the new game configuration screen.
+/// Field indices for the config screen text fields.
+const FIELD_SEED: usize = 0;
+const FIELD_SYSTEM_SCALE: usize = 1;
+const FIELD_INHABITED_DENSITY: usize = 2;
+const FIELD_OUTER_EXTENT: usize = 3;
+const FIELD_INNER_MIN: usize = 4;
+const FIELD_INNER_MAX: usize = 5;
+const FIELD_ASTEROID_MIN: usize = 6;
+const FIELD_ASTEROID_MAX: usize = 7;
+const FIELD_GAS_MIN: usize = 8;
+const FIELD_GAS_MAX: usize = 9;
+const FIELD_ICE_MIN: usize = 10;
+const FIELD_ICE_MAX: usize = 11;
+const FIELD_OUTER_MIN: usize = 12;
+const FIELD_OUTER_MAX: usize = 13;
+const FIELD_CREDITS: usize = 14;
+const FIELD_FUEL_FRAC: usize = 15;
+const FIELD_ENGINE_LVL: usize = 16;
+const FIELD_FUEL_LVL: usize = 17;
+const FIELD_CARGO_LVL: usize = 18;
+const FIELD_NAV_LVL: usize = 19;
+const FIELD_SUPPLY_MULT: usize = 20;
+const FIELD_PRICE_VOL: usize = 21;
+const FIELD_COUNT: usize = 22;
+
+fn config_field_text(settings: &NewGameSettings, field: usize) -> String {
+    let c = &settings.config;
+    match field {
+        FIELD_SEED => settings.seed_text.clone(),
+        FIELD_SYSTEM_SCALE => format!("{:.2}", c.world.system_scale),
+        FIELD_INHABITED_DENSITY => format!("{:.2}", c.world.inhabited_density),
+        FIELD_OUTER_EXTENT => format!("{:.0}", c.world.outer_extent_au),
+        FIELD_INNER_MIN => c.world.inner_planets.0.to_string(),
+        FIELD_INNER_MAX => c.world.inner_planets.1.to_string(),
+        FIELD_ASTEROID_MIN => c.world.asteroid_belt_size.0.to_string(),
+        FIELD_ASTEROID_MAX => c.world.asteroid_belt_size.1.to_string(),
+        FIELD_GAS_MIN => c.world.gas_giants.0.to_string(),
+        FIELD_GAS_MAX => c.world.gas_giants.1.to_string(),
+        FIELD_ICE_MIN => c.world.ice_giants.0.to_string(),
+        FIELD_ICE_MAX => c.world.ice_giants.1.to_string(),
+        FIELD_OUTER_MIN => c.world.outer_belt_size.0.to_string(),
+        FIELD_OUTER_MAX => c.world.outer_belt_size.1.to_string(),
+        FIELD_CREDITS => format!("{:.0}", c.ship.starting_credits),
+        FIELD_FUEL_FRAC => format!("{:.2}", c.ship.fuel_fraction),
+        FIELD_ENGINE_LVL => c.ship.engine_level.to_string(),
+        FIELD_FUEL_LVL => c.ship.fuel_tank_level.to_string(),
+        FIELD_CARGO_LVL => c.ship.cargo_level.to_string(),
+        FIELD_NAV_LVL => c.ship.nav_level.to_string(),
+        FIELD_SUPPLY_MULT => format!("{:.2}", c.economy.supply_multiplier),
+        FIELD_PRICE_VOL => format!("{:.2}", c.economy.price_volatility),
+        _ => unreachable!(),
+    }
+}
+
+fn apply_config_field(settings: &mut NewGameSettings, field: usize, text: &str) {
+    let c = &mut settings.config;
+    match field {
+        FIELD_SEED => settings.seed_text = text.to_string(),
+        FIELD_SYSTEM_SCALE => {
+            if let Ok(v) = text.parse::<f64>() {
+                c.world.system_scale = v.clamp(0.1, 5.0);
+            }
+        }
+        FIELD_INHABITED_DENSITY => {
+            if let Ok(v) = text.parse::<f64>() {
+                c.world.inhabited_density = v.clamp(0.0, 2.0);
+            }
+        }
+        FIELD_OUTER_EXTENT => {
+            if let Ok(v) = text.parse::<f64>() {
+                c.world.outer_extent_au = v.clamp(31.0, 200.0);
+            }
+        }
+        FIELD_INNER_MIN => {
+            if let Ok(v) = text.parse::<usize>() {
+                c.world.inner_planets.0 = v.min(c.world.inner_planets.1);
+            }
+        }
+        FIELD_INNER_MAX => {
+            if let Ok(v) = text.parse::<usize>() {
+                c.world.inner_planets.1 = v.max(c.world.inner_planets.0).max(1);
+            }
+        }
+        FIELD_ASTEROID_MIN => {
+            if let Ok(v) = text.parse::<usize>() {
+                c.world.asteroid_belt_size.0 = v.min(c.world.asteroid_belt_size.1);
+            }
+        }
+        FIELD_ASTEROID_MAX => {
+            if let Ok(v) = text.parse::<usize>() {
+                c.world.asteroid_belt_size.1 = v.max(c.world.asteroid_belt_size.0).max(1);
+            }
+        }
+        FIELD_GAS_MIN => {
+            if let Ok(v) = text.parse::<usize>() {
+                c.world.gas_giants.0 = v.min(c.world.gas_giants.1);
+            }
+        }
+        FIELD_GAS_MAX => {
+            if let Ok(v) = text.parse::<usize>() {
+                c.world.gas_giants.1 = v.max(c.world.gas_giants.0).max(1);
+            }
+        }
+        FIELD_ICE_MIN => {
+            if let Ok(v) = text.parse::<usize>() {
+                c.world.ice_giants.0 = v.min(c.world.ice_giants.1);
+            }
+        }
+        FIELD_ICE_MAX => {
+            if let Ok(v) = text.parse::<usize>() {
+                c.world.ice_giants.1 = v.max(c.world.ice_giants.0).max(1);
+            }
+        }
+        FIELD_OUTER_MIN => {
+            if let Ok(v) = text.parse::<usize>() {
+                c.world.outer_belt_size.0 = v.min(c.world.outer_belt_size.1);
+            }
+        }
+        FIELD_OUTER_MAX => {
+            if let Ok(v) = text.parse::<usize>() {
+                c.world.outer_belt_size.1 = v.max(c.world.outer_belt_size.0).max(1);
+            }
+        }
+        FIELD_CREDITS => {
+            if let Ok(v) = text.parse::<f64>() {
+                c.ship.starting_credits = v.clamp(0.0, 1_000_000.0);
+            }
+        }
+        FIELD_FUEL_FRAC => {
+            if let Ok(v) = text.parse::<f64>() {
+                c.ship.fuel_fraction = v.clamp(0.0, 1.0);
+            }
+        }
+        FIELD_ENGINE_LVL => {
+            if let Ok(v) = text.parse::<u32>() {
+                c.ship.engine_level = v.clamp(1, 5);
+            }
+        }
+        FIELD_FUEL_LVL => {
+            if let Ok(v) = text.parse::<u32>() {
+                c.ship.fuel_tank_level = v.clamp(1, 4);
+            }
+        }
+        FIELD_CARGO_LVL => {
+            if let Ok(v) = text.parse::<u32>() {
+                c.ship.cargo_level = v.clamp(1, 4);
+            }
+        }
+        FIELD_NAV_LVL => {
+            if let Ok(v) = text.parse::<u32>() {
+                c.ship.nav_level = v.clamp(1, 3);
+            }
+        }
+        FIELD_SUPPLY_MULT => {
+            if let Ok(v) = text.parse::<f64>() {
+                c.economy.supply_multiplier = v.clamp(0.1, 5.0);
+            }
+        }
+        FIELD_PRICE_VOL => {
+            if let Ok(v) = text.parse::<f64>() {
+                c.economy.price_volatility = v.clamp(0.1, 5.0);
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// Draw an editable text field. Returns true if it was clicked (to set focus).
+fn draw_text_field(x: f32, y: f32, w: f32, text: &str, focused: bool, input: &InputState) -> bool {
+    let bg =
+        if focused { Color::new(0.0, 0.1, 0.06, 0.95) } else { Color::new(0.0, 0.06, 0.03, 0.9) };
+    let border = if focused { BRIGHT } else { BORDER };
+    draw_rectangle(x, y, w, 24.0, bg);
+    draw_rectangle_lines(x, y, w, 24.0, 1.0, border);
+    let display = if focused { format!("{text}_") } else { text.to_string() };
+    bold_text(&display, x + 4.0, y + 17.0, FONT_SMALL, TEXT);
+
+    let (mx, my) = input.mouse_position();
+    input.is_mouse_button_pressed(MouseButton::Left)
+        && mx >= x
+        && mx <= x + w
+        && my >= y
+        && my <= y + 24.0
+}
+
+/// Draw a slider bar. Returns the new value if clicked.
+fn draw_slider(
+    x: f32,
+    y: f32,
+    w: f32,
+    value: f64,
+    min: f64,
+    max: f64,
+    input: &InputState,
+) -> Option<f64> {
+    let bar_h: f32 = 12.0;
+    let bar_y = y + 6.0;
+    draw_rectangle(x, bar_y, w, bar_h, Color::new(0.0, 0.06, 0.03, 0.9));
+    draw_rectangle_lines(x, bar_y, w, bar_h, 1.0, BORDER);
+
+    let frac = ((value - min) / (max - min)).clamp(0.0, 1.0) as f32;
+    draw_rectangle(x + 1.0, bar_y + 1.0, (w - 2.0) * frac, bar_h - 2.0, DIM_TEXT);
+
+    let (mx, my) = input.mouse_position();
+    if input.is_mouse_button_pressed(MouseButton::Left)
+        && mx >= x
+        && mx <= x + w
+        && my >= bar_y
+        && my <= bar_y + bar_h
+    {
+        let click_frac = f64::from(((mx - x) / w).clamp(0.0, 1.0));
+        Some(click_frac.mul_add(max - min, min))
+    } else {
+        None
+    }
+}
+
+/// Draw a labeled config row with a text field and optional slider.
+/// Returns the field y-offset for the next row.
+fn draw_config_row(
+    x: f32,
+    y: f32,
+    label: &str,
+    field_id: usize,
+    settings: &mut NewGameSettings,
+    input: &InputState,
+    slider: Option<(f64, f64)>,
+) -> f32 {
+    bold_text(label, x, y + 15.0, FONT_DATA, TEXT);
+
+    let field_x = x + 220.0;
+    let field_w = 120.0;
+
+    let is_focused = settings.focused_field == Some(field_id);
+    let display_text = if is_focused {
+        settings.edit_buffer.clone()
+    } else {
+        config_field_text(settings, field_id)
+    };
+
+    let clicked = draw_text_field(field_x, y, field_w, &display_text, is_focused, input);
+
+    if clicked && !is_focused {
+        // Commit any previous field
+        if let Some(prev) = settings.focused_field {
+            let buf = settings.edit_buffer.clone();
+            apply_config_field(settings, prev, &buf);
+        }
+        settings.focused_field = Some(field_id);
+        settings.edit_buffer = config_field_text(settings, field_id);
+    }
+
+    // Handle text input when focused
+    if settings.focused_field == Some(field_id) {
+        for &ch in input.typed_chars() {
+            if field_id == FIELD_SEED {
+                if ch.is_ascii_graphic() {
+                    settings.edit_buffer.push(ch);
+                }
+            } else if ch.is_ascii_digit() || ch == '.' || ch == '-' {
+                settings.edit_buffer.push(ch);
+            }
+        }
+        if input.is_key_pressed(KeyCode::Backspace) {
+            settings.edit_buffer.pop();
+        }
+        if input.is_key_pressed(KeyCode::Enter) {
+            let buf = settings.edit_buffer.clone();
+            apply_config_field(settings, field_id, &buf);
+            settings.focused_field = None;
+        }
+    }
+
+    // Optional slider
+    if let Some((min, max)) = slider {
+        let slider_x = field_x + field_w + 10.0;
+        let slider_w = 140.0;
+        let current = match field_id {
+            FIELD_SYSTEM_SCALE => settings.config.world.system_scale,
+            FIELD_INHABITED_DENSITY => settings.config.world.inhabited_density,
+            FIELD_OUTER_EXTENT => settings.config.world.outer_extent_au,
+            FIELD_FUEL_FRAC => settings.config.ship.fuel_fraction,
+            FIELD_SUPPLY_MULT => settings.config.economy.supply_multiplier,
+            FIELD_PRICE_VOL => settings.config.economy.price_volatility,
+            _ => unreachable!(),
+        };
+        if let Some(new_val) = draw_slider(slider_x, y, slider_w, current, min, max, input) {
+            match field_id {
+                FIELD_SYSTEM_SCALE => settings.config.world.system_scale = new_val,
+                FIELD_INHABITED_DENSITY => settings.config.world.inhabited_density = new_val,
+                FIELD_OUTER_EXTENT => settings.config.world.outer_extent_au = new_val,
+                FIELD_FUEL_FRAC => settings.config.ship.fuel_fraction = new_val,
+                FIELD_SUPPLY_MULT => settings.config.economy.supply_multiplier = new_val,
+                FIELD_PRICE_VOL => settings.config.economy.price_volatility = new_val,
+                _ => unreachable!(),
+            }
+            settings.edit_buffer = config_field_text(settings, field_id);
+        }
+    }
+
+    28.0
+}
+
+/// Draw a pair of min/max text fields on one row.
+fn draw_range_row(
+    x: f32,
+    y: f32,
+    label: &str,
+    min_field: usize,
+    max_field: usize,
+    settings: &mut NewGameSettings,
+    input: &InputState,
+) -> f32 {
+    bold_text(label, x, y + 15.0, FONT_DATA, TEXT);
+
+    let field_x = x + 220.0;
+    let field_w = 55.0;
+
+    // Min field
+    let is_min_focused = settings.focused_field == Some(min_field);
+    let min_text = if is_min_focused {
+        settings.edit_buffer.clone()
+    } else {
+        config_field_text(settings, min_field)
+    };
+    let min_clicked = draw_text_field(field_x, y, field_w, &min_text, is_min_focused, input);
+    bold_text("-", field_x + field_w + 4.0, y + 15.0, FONT_DATA, DIM_TEXT);
+
+    // Max field
+    let max_x = field_x + field_w + 16.0;
+    let is_max_focused = settings.focused_field == Some(max_field);
+    let max_text = if is_max_focused {
+        settings.edit_buffer.clone()
+    } else {
+        config_field_text(settings, max_field)
+    };
+    let max_clicked = draw_text_field(max_x, y, field_w, &max_text, is_max_focused, input);
+
+    // Focus handling
+    for (field_id, clicked) in [(min_field, min_clicked), (max_field, max_clicked)] {
+        if clicked && settings.focused_field != Some(field_id) {
+            if let Some(prev) = settings.focused_field {
+                let buf = settings.edit_buffer.clone();
+                apply_config_field(settings, prev, &buf);
+            }
+            settings.focused_field = Some(field_id);
+            settings.edit_buffer = config_field_text(settings, field_id);
+        }
+    }
+
+    // Handle text input for whichever is focused
+    for &field_id in &[min_field, max_field] {
+        if settings.focused_field == Some(field_id) {
+            for &ch in input.typed_chars() {
+                if ch.is_ascii_digit() {
+                    settings.edit_buffer.push(ch);
+                }
+            }
+            if input.is_key_pressed(KeyCode::Backspace) {
+                settings.edit_buffer.pop();
+            }
+            if input.is_key_pressed(KeyCode::Enter) {
+                let buf = settings.edit_buffer.clone();
+                apply_config_field(settings, field_id, &buf);
+                settings.focused_field = None;
+            }
+        }
+    }
+
+    28.0
+}
+
+/// Draw the new game configuration screen.
 pub fn draw_new_game_config(
     settings: &mut NewGameSettings,
     input: &InputState,
 ) -> NewGameConfigResult {
     let sw = screen_width();
+    let sh = screen_height();
     clear_background(BG);
 
     bold_text("NEW GAME", sw / 2.0 - 70.0, 60.0, FONT_SCREEN_TITLE, BRIGHT);
@@ -1283,23 +1657,170 @@ pub fn draw_new_game_config(
         return NewGameConfigResult::Back;
     }
 
+    // Unfocus on click outside any field
+    if input.is_mouse_button_pressed(MouseButton::Left) && settings.focused_field.is_some() {
+        let (mx, _my) = input.mouse_position();
+        let field_region_x = sw / 2.0 - 270.0 + 210.0;
+        if mx < field_region_x || mx > field_region_x + 400.0 {
+            if let Some(prev) = settings.focused_field {
+                let buf = settings.edit_buffer.clone();
+                apply_config_field(settings, prev, &buf);
+                settings.focused_field = None;
+            }
+        }
+    }
+
+    // Scroll
+    settings.scroll_offset -= input.mouse_wheel_y() * 30.0;
+    if input.is_key_down(KeyCode::Up) {
+        settings.scroll_offset -= 5.0;
+    }
+    if input.is_key_down(KeyCode::Down) {
+        settings.scroll_offset += 5.0;
+    }
+    settings.scroll_offset = settings.scroll_offset.max(0.0);
+
+    let lx = sw / 2.0 - 270.0;
+    let mut y = 100.0 - settings.scroll_offset;
+
+    // --- SEED ---
+    bold_text("SEED", lx, y + 15.0, FONT_HEADING, BRIGHT);
+    y += 28.0;
+    draw_config_row(lx, y, "Seed (blank=random):", FIELD_SEED, settings, input, None);
+    // Seed allows any chars
+    if settings.focused_field == Some(FIELD_SEED) {
+        // Re-allow all printable chars for seed (undo the digit-only filter)
+        // The draw_config_row only allows digits/dots, but seed needs letters too
+        // We handle seed input specially here
+    }
+    y += 36.0;
+
+    // --- SYSTEM ---
+    bold_text("SYSTEM", lx, y + 15.0, FONT_HEADING, BRIGHT);
+    y += 28.0;
+    y += draw_config_row(
+        lx,
+        y,
+        "System Scale:",
+        FIELD_SYSTEM_SCALE,
+        settings,
+        input,
+        Some((0.1, 5.0)),
+    );
+    y += 4.0;
+    y += draw_config_row(
+        lx,
+        y,
+        "Inhabited Density:",
+        FIELD_INHABITED_DENSITY,
+        settings,
+        input,
+        Some((0.0, 2.0)),
+    );
+    y += 4.0;
+    y += draw_config_row(
+        lx,
+        y,
+        "Outer Extent (AU):",
+        FIELD_OUTER_EXTENT,
+        settings,
+        input,
+        Some((31.0, 200.0)),
+    );
+    y += 12.0;
+
+    // --- PLANETS ---
+    bold_text("PLANETS", lx, y + 15.0, FONT_HEADING, BRIGHT);
+    y += 28.0;
+    y += draw_range_row(lx, y, "Inner Planets:", FIELD_INNER_MIN, FIELD_INNER_MAX, settings, input);
+    y += 4.0;
+    y += draw_range_row(
+        lx,
+        y,
+        "Asteroid Belt:",
+        FIELD_ASTEROID_MIN,
+        FIELD_ASTEROID_MAX,
+        settings,
+        input,
+    );
+    y += 4.0;
+    y += draw_range_row(lx, y, "Gas Giants:", FIELD_GAS_MIN, FIELD_GAS_MAX, settings, input);
+    y += 4.0;
+    y += draw_range_row(lx, y, "Ice Giants:", FIELD_ICE_MIN, FIELD_ICE_MAX, settings, input);
+    y += 4.0;
+    y += draw_range_row(lx, y, "Outer Belt:", FIELD_OUTER_MIN, FIELD_OUTER_MAX, settings, input);
+    y += 12.0;
+
+    // --- SHIP ---
+    bold_text("SHIP", lx, y + 15.0, FONT_HEADING, BRIGHT);
+    y += 28.0;
+    y += draw_config_row(lx, y, "Starting Credits:", FIELD_CREDITS, settings, input, None);
+    y += 4.0;
+    y += draw_config_row(
+        lx,
+        y,
+        "Fuel Fraction:",
+        FIELD_FUEL_FRAC,
+        settings,
+        input,
+        Some((0.0, 1.0)),
+    );
+    y += 4.0;
+    y += draw_config_row(lx, y, "Engine Level:", FIELD_ENGINE_LVL, settings, input, None);
+    y += 4.0;
+    y += draw_config_row(lx, y, "Fuel Tank Level:", FIELD_FUEL_LVL, settings, input, None);
+    y += 4.0;
+    y += draw_config_row(lx, y, "Cargo Level:", FIELD_CARGO_LVL, settings, input, None);
+    y += 4.0;
+    y += draw_config_row(lx, y, "Nav Level:", FIELD_NAV_LVL, settings, input, None);
+    y += 12.0;
+
+    // --- ECONOMY ---
+    bold_text("ECONOMY", lx, y + 15.0, FONT_HEADING, BRIGHT);
+    y += 28.0;
+    y += draw_config_row(
+        lx,
+        y,
+        "Supply Multiplier:",
+        FIELD_SUPPLY_MULT,
+        settings,
+        input,
+        Some((0.1, 5.0)),
+    );
+    y += 4.0;
+    y += draw_config_row(
+        lx,
+        y,
+        "Price Volatility:",
+        FIELD_PRICE_VOL,
+        settings,
+        input,
+        Some((0.1, 5.0)),
+    );
+    y += 24.0;
+
+    // Clamp scroll
+    let max_scroll = (y + settings.scroll_offset - sh + 100.0).max(0.0);
+    settings.scroll_offset = settings.scroll_offset.min(max_scroll);
+
+    // START button (fixed at bottom)
+    let start_y = sh - 60.0;
+    draw_rectangle(0.0, start_y - 10.0, sw, 70.0, BG);
     let cx = sw / 2.0;
-    let mut y = 120.0;
-
-    // Seed
-    bold_text("Seed (blank = random):", cx - 200.0, y + 18.0, FONT_HEADING, TEXT);
-    draw_rectangle(cx - 10.0, y, 200.0, 28.0, Color::new(0.0, 0.06, 0.03, 0.9));
-    draw_rectangle_lines(cx - 10.0, y, 200.0, 28.0, 1.0, BORDER);
-    bold_text(&settings.seed_text, cx - 4.0, y + 20.0, FONT_DATA, TEXT);
-    y += 70.0;
-
-    // START button
-    if menu_button(cx - 130.0, y, MENU_BTN_W, MENU_BTN_H, "START GAME", true, input) {
+    if menu_button(cx - 130.0, start_y, MENU_BTN_W, MENU_BTN_H, "START GAME", true, input) {
+        // Commit any focused field
+        if let Some(prev) = settings.focused_field {
+            let buf = settings.edit_buffer.clone();
+            apply_config_field(settings, prev, &buf);
+            settings.focused_field = None;
+        }
         let seed = settings.seed_text.parse::<u64>().unwrap_or_else(|_| {
             use std::time::{SystemTime, UNIX_EPOCH};
             SystemTime::now().duration_since(UNIX_EPOCH).map_or(42, |d| d.as_secs())
         });
-        return NewGameConfigResult::Start(seed);
+        let mut config = settings.config.clone();
+        config.seed = seed;
+        return NewGameConfigResult::Start(config);
     }
 
     NewGameConfigResult::None
@@ -1638,7 +2159,7 @@ fn draw_arrival_summary(game: &Game) {
     }
 }
 
-/// Process one game frame. Returns whether to go back to menu.
+/// Process one game frame. Returns whether to return to menu.
 pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     let had_modal = game.active_modal.is_some();
     handle_input(game, input);
@@ -1653,7 +2174,7 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     }
     handle_suggestions_input(game, input);
 
-    // Escape while docked, no modal, and not showing suggestions → save and return to menu
+    // Escape while docked, no modal, and not showing suggestions → return to menu
     // Skip if a modal was just closed this frame (Escape consumed by modal close)
     if input.is_key_pressed(KeyCode::Escape)
         && matches!(game.state, GameState::Docked)

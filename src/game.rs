@@ -3,15 +3,15 @@ use std::collections::{HashMap, HashSet};
 use glam::DVec2;
 use log::debug;
 
-use crate::economy::Resource;
+use crate::economy::{EconomyConfig, Resource};
 use crate::orbit::AU;
 use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
-use crate::ship::{Ship, UpgradeType};
+use crate::ship::{Ship, ShipConfig, UpgradeType};
 use crate::transfer::{
     compute_slingshot_transfers, compute_transfers, interpolate_position, TransferOption,
 };
-use crate::world::SolarSystem;
+use crate::world::{SolarSystem, WorldConfig};
 
 #[allow(missing_docs)]
 /// Tracks mouse drag state to disambiguate clicks from drags.
@@ -109,11 +109,48 @@ impl PendingTrade {
     }
 }
 
+/// Full configuration for creating a new game.
+#[allow(missing_docs)]
+#[derive(Clone, Debug)]
+pub struct GameConfig {
+    pub seed: u64,
+    pub world: WorldConfig,
+    pub ship: ShipConfig,
+    pub economy: EconomyConfig,
+}
+
+impl Default for GameConfig {
+    fn default() -> Self {
+        Self {
+            seed: 42,
+            world: WorldConfig::default(),
+            ship: ShipConfig::default(),
+            economy: EconomyConfig::default(),
+        }
+    }
+}
+
 /// Configuration for a new game, used by the config screen.
 #[allow(missing_docs)]
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct NewGameSettings {
     pub seed_text: String,
+    pub config: GameConfig,
+    pub scroll_offset: f32,
+    pub focused_field: Option<usize>,
+    pub edit_buffer: String,
+}
+
+impl Default for NewGameSettings {
+    fn default() -> Self {
+        Self {
+            seed_text: String::new(),
+            config: GameConfig::default(),
+            scroll_offset: 0.0,
+            focused_field: None,
+            edit_buffer: String::new(),
+        }
+    }
 }
 
 #[allow(missing_docs)]
@@ -273,20 +310,27 @@ pub struct Game {
     pub is_tutorial: bool,
     /// Player aging tracker.
     pub player_age: PlayerAge,
+    /// The configuration used to create this game.
+    pub config: GameConfig,
 }
 
 #[allow(missing_docs)]
 impl Game {
     pub fn new(seed: u64) -> Self {
+        Self::new_with_config(GameConfig { seed, ..GameConfig::default() })
+    }
+
+    pub fn new_with_config(config: GameConfig) -> Self {
+        let seed = config.seed;
         debug!("Creating new game with seed {seed}");
-        let system = SolarSystem::generate(seed);
+        let system = SolarSystem::generate_with_config(seed, &config.world, &config.economy);
         let start = system.first_inhabited().unwrap_or(1);
         let rng = Rng::new(seed.wrapping_add(1000));
 
         let mut game = Self {
             seed,
             system,
-            ship: Ship::new_starter(),
+            ship: Ship::new_from_config(&config.ship),
             state: GameState::Docked,
             camera: Camera::new(),
             time: 0.0,
@@ -315,6 +359,7 @@ impl Game {
             compare_mode: false,
             is_tutorial: false,
             player_age: PlayerAge::default(),
+            config,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -368,6 +413,7 @@ impl Game {
             compare_mode: false,
             is_tutorial: true,
             player_age: PlayerAge::new(25.0),
+            config: GameConfig::default(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();

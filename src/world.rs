@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use crate::economy::{Market, SettlementType, ALL_SETTLEMENTS};
+use crate::economy::{EconomyConfig, Market, SettlementType, ALL_SETTLEMENTS};
 use glam::DVec2;
 
 use crate::orbit::{OrbitalElements, AU};
@@ -59,6 +59,46 @@ pub struct Body {
     pub market: Option<Market>,
 }
 
+/// Configuration for solar system generation.
+#[derive(Clone, Debug)]
+pub struct WorldConfig {
+    /// Multiplier for all zone body counts (default 1.0).
+    pub system_scale: f64,
+    /// Multiplier for each zone's inhabited probability (default 1.0).
+    pub inhabited_density: f64,
+    /// Range for inner rocky planet count (exclusive upper bound).
+    pub inner_planets: (usize, usize),
+    /// Range for asteroid belt body count (exclusive upper bound).
+    pub asteroid_belt_size: (usize, usize),
+    /// Range for gas giant count (exclusive upper bound).
+    pub gas_giants: (usize, usize),
+    /// Range for ice giant count (exclusive upper bound).
+    pub ice_giants: (usize, usize),
+    /// Range for outer belt body count (exclusive upper bound).
+    pub outer_belt_size: (usize, usize),
+    /// Maximum AU for outer belt distance.
+    pub outer_extent_au: f64,
+}
+
+impl Default for WorldConfig {
+    fn default() -> Self {
+        Self {
+            system_scale: 1.0,
+            inhabited_density: 1.0,
+            inner_planets: (2, 4),
+            asteroid_belt_size: (35, 50),
+            gas_giants: (2, 4),
+            ice_giants: (1, 3),
+            outer_belt_size: (15, 25),
+            outer_extent_au: 50.0,
+        }
+    }
+}
+
+fn scale_count(count: usize, scale: f64) -> usize {
+    ((count as f64) * scale).round().max(0.0) as usize
+}
+
 pub struct SolarSystem {
     pub bodies: Vec<Body>,
     pub star_mass: f64,
@@ -66,6 +106,10 @@ pub struct SolarSystem {
 
 impl SolarSystem {
     pub fn generate(seed: u64) -> Self {
+        Self::generate_with_config(seed, &WorldConfig::default(), &EconomyConfig::default())
+    }
+
+    pub fn generate_with_config(seed: u64, config: &WorldConfig, economy: &EconomyConfig) -> Self {
         use std::collections::HashSet;
         let mut rng = Rng::new(seed);
         let mut bodies = Vec::with_capacity(500);
@@ -86,7 +130,8 @@ impl SolarSystem {
         });
 
         // Inner rocky planets (0.4 - 1.8 AU)
-        let inner_count = rng.gen_usize(2, 4);
+        let raw_inner = rng.gen_usize(config.inner_planets.0, config.inner_planets.1);
+        let inner_count = scale_count(raw_inner, config.system_scale);
         for i in 0..inner_count {
             let dist =
                 AU * rng.gen_range(0.4f64.mul_add(i as f64, 0.4), 0.4f64.mul_add(i as f64, 0.7));
@@ -115,9 +160,9 @@ impl SolarSystem {
             for j in 0..moon_count {
                 let moon_dist = 3e8 * rng.gen_range(1.0 + j as f64, 2.0 + j as f64);
                 let parent_mass = bodies[planet_idx].mass;
-                let inhabited = rng.gen_bool(0.6);
+                let inhabited = rng.gen_bool(0.6 * config.inhabited_density);
                 let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
-                let market = settlement.map(|s| Market::generate(s, &mut rng));
+                let market = settlement.map(|s| Market::generate_with_config(s, &mut rng, economy));
                 bodies.push(Body {
                     name: format!("{}-{}", bodies[planet_idx].name, roman(j + 1)),
                     mass: 7.35e22 * rng.gen_range(0.1, 1.5),
@@ -139,12 +184,13 @@ impl SolarSystem {
         }
 
         // Asteroid belt (2.2 - 3.5 AU)
-        let asteroid_count = rng.gen_usize(35, 50);
+        let raw_asteroid = rng.gen_usize(config.asteroid_belt_size.0, config.asteroid_belt_size.1);
+        let asteroid_count = scale_count(raw_asteroid, config.system_scale);
         for _ in 0..asteroid_count {
             let dist = AU * rng.gen_range(2.2, 3.5);
-            let inhabited = rng.gen_bool(0.85);
+            let inhabited = rng.gen_bool(0.85 * config.inhabited_density);
             let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
-            let market = settlement.map(|s| Market::generate(s, &mut rng));
+            let market = settlement.map(|s| Market::generate_with_config(s, &mut rng, economy));
             bodies.push(Body {
                 name: unique_name(&mut rng, &mut used_names),
                 mass: 1e18 * rng.gen_range(0.1, 100.0),
@@ -165,7 +211,8 @@ impl SolarSystem {
         }
 
         // Gas giants (4.5 - 12 AU)
-        let giant_count = rng.gen_usize(2, 4);
+        let raw_giant = rng.gen_usize(config.gas_giants.0, config.gas_giants.1);
+        let giant_count = scale_count(raw_giant, config.system_scale);
         for i in 0..giant_count {
             let dist =
                 AU * rng.gen_range(2.5f64.mul_add(i as f64, 4.5), 2.5f64.mul_add(i as f64, 6.0));
@@ -195,9 +242,9 @@ impl SolarSystem {
             for j in 0..moon_count {
                 let moon_dist = 4e8
                     * rng.gen_range(0.8f64.mul_add(j as f64, 1.0), 0.8f64.mul_add(j as f64, 1.8));
-                let inhabited = rng.gen_bool(0.7);
+                let inhabited = rng.gen_bool(0.7 * config.inhabited_density);
                 let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
-                let market = settlement.map(|s| Market::generate(s, &mut rng));
+                let market = settlement.map(|s| Market::generate_with_config(s, &mut rng, economy));
                 let moon_name = format!("{}-{}", bodies[planet_idx].name, roman(j + 1));
                 used_names.insert(moon_name.clone());
                 bodies.push(Body {
@@ -221,7 +268,8 @@ impl SolarSystem {
         }
 
         // Ice giants (14 - 25 AU)
-        let ice_count = rng.gen_usize(1, 3);
+        let raw_ice = rng.gen_usize(config.ice_giants.0, config.ice_giants.1);
+        let ice_count = scale_count(raw_ice, config.system_scale);
         for i in 0..ice_count {
             let dist =
                 AU * rng.gen_range(5.0f64.mul_add(i as f64, 14.0), 5.0f64.mul_add(i as f64, 18.0));
@@ -251,9 +299,9 @@ impl SolarSystem {
             for j in 0..moon_count {
                 let moon_dist = 3e8
                     * rng.gen_range(0.7f64.mul_add(j as f64, 1.0), 0.7f64.mul_add(j as f64, 1.6));
-                let inhabited = rng.gen_bool(0.6);
+                let inhabited = rng.gen_bool(0.6 * config.inhabited_density);
                 let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
-                let market = settlement.map(|s| Market::generate(s, &mut rng));
+                let market = settlement.map(|s| Market::generate_with_config(s, &mut rng, economy));
                 let moon_name = format!("{}-{}", bodies[planet_idx].name, roman(j + 1));
                 used_names.insert(moon_name.clone());
                 bodies.push(Body {
@@ -276,13 +324,14 @@ impl SolarSystem {
             }
         }
 
-        // Outer belt / TNOs (30 - 50 AU)
-        let outer_count = rng.gen_usize(15, 25);
+        // Outer belt / TNOs (30 - outer_extent AU)
+        let raw_outer = rng.gen_usize(config.outer_belt_size.0, config.outer_belt_size.1);
+        let outer_count = scale_count(raw_outer, config.system_scale);
         for _ in 0..outer_count {
-            let dist = AU * rng.gen_range(30.0, 50.0);
-            let inhabited = rng.gen_bool(0.7);
+            let dist = AU * rng.gen_range(30.0, config.outer_extent_au);
+            let inhabited = rng.gen_bool(0.7 * config.inhabited_density);
             let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
-            let market = settlement.map(|s| Market::generate(s, &mut rng));
+            let market = settlement.map(|s| Market::generate_with_config(s, &mut rng, economy));
             bodies.push(Body {
                 name: unique_name(&mut rng, &mut used_names),
                 mass: 1e18 * rng.gen_range(0.1, 50.0),
