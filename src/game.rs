@@ -10,7 +10,9 @@ use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
 use crate::ship::{Ship, ShipConfig, UpgradeType};
 use crate::ship_position::ShipPosition;
-use crate::transfer::{compute_slingshot_transfers, compute_transfers, TransferOption};
+use crate::transfer::{
+    compute_slingshot_transfers, compute_transfers, correct_departure_for_nbody, TransferOption,
+};
 use crate::world::{SolarSystem, WorldConfig};
 
 #[allow(missing_docs)]
@@ -278,7 +280,10 @@ pub enum GameState {
         to: usize,
         transfer: TransferOption,
         elapsed: f64,
-        ship_pos: ShipPosition,
+        /// The physics-simulated path, computed at departure using the
+        /// same [`ShipPosition::step`] + orrery integration used everywhere.
+        /// This is what gets drawn and what determines the ship's position.
+        actual_path: Vec<DVec2>,
     },
 }
 
@@ -523,28 +528,25 @@ impl Game {
             }
         }
 
-        if let GameState::InTransit {
-            to, ref transfer, ref mut elapsed, ref mut ship_pos, ..
-        } = self.state
+        if let GameState::InTransit { to, ref transfer, ref mut elapsed, ref actual_path, .. } =
+            self.state
         {
             *elapsed += game_dt;
 
-            // Step ship physics in sync with orrery (zero thrust for coasting)
-            let ship_steps = (game_dt / 3600.0).ceil().max(1.0) as u32;
-            let ship_dt = game_dt / f64::from(ship_steps);
-            for _ in 0..ship_steps {
-                ship_pos.step(&self.orrery, DVec2::ZERO, ship_dt);
-            }
-
             if *elapsed >= transfer.travel_time {
-                // PHYSICS INVARIANT: Ship must actually be near the destination body.
-                // The trajectory endpoint must match the planned arrival position — if
-                // not, the ship would visually teleport, indicating broken trajectory
-                // physics. arrival_pos is body_position(to, depart_time + travel_time).
-                let ship_endpoint = transfer.trajectory.endpoint();
-                let arrival_error = ship_endpoint.distance(transfer.arrival_pos);
-                let body_r = transfer.arrival_pos.length().max(1.0);
-                assert!(arrival_error / body_r < 0.15);
+                // ============================================================
+                // CRITICAL PHYSICS INVARIANT — DO NOT REMOVE THIS ASSERTION
+                // ============================================================
+                // The trajectory endpoint (from the physics simulation at
+                // departure) must be near the destination body's position.
+                // If this fails, the trajectory didn't actually reach the
+                // destination.
+                // ============================================================
+                let trajectory_end = actual_path.last().copied().unwrap_or(DVec2::ZERO);
+                let actual_dest_pos = self.orrery.body_position(to);
+                let arrival_error = trajectory_end.distance(actual_dest_pos);
+                let body_r = actual_dest_pos.length().max(1.0);
+                assert!(arrival_error / body_r < 0.05);
 
                 debug!("Arrived at body {to}");
                 let dest = to;
@@ -763,20 +765,49 @@ impl Game {
                 self.stats.fuel_consumed += option.fuel_required;
                 let travel_time = option.travel_time;
                 // Advance time by wait period (instant skip).
-                // Rebuild orrery from Keplerian to avoid accumulated N-body drift.
-                if option.wait_time > 0.0 {
-                    self.time += option.wait_time;
-                    self.orrery = Orrery::new(&self.system, self.time);
-                }
+                // Always rebuild orrery from Keplerian to avoid accumulated
+                // N-body drift and ensure a clean departure state.
+                self.time += option.wait_time;
+                self.orrery = Orrery::new(&self.system, self.time);
                 debug!("Launching transfer to {dest_name}");
                 let dep_pos = self.orrery.body_position(from);
-                let ship_pos = ShipPosition::new(dep_pos, option.departure_vel);
+
+                // Pre-simulate the full transit using real physics.
+                // For direct transfers: correct departure velocity for N-body
+                // effects, then simulate with the orrery to get the actual path.
+                // For slingshots: the trajectory was already computed with N-body
+                // orrery physics, so use it directly.
+                let actual_path = if option.via_body.is_some() {
+                    // Slingshot: trajectory already computed with N-body orrery
+                    option.trajectory.waypoints().to_vec()
+                } else {
+                    // Direct: correct departure velocity for N-body, then simulate
+                    let corrected_vel = correct_departure_for_nbody(
+                        &self.orrery,
+                        dep_pos,
+                        to,
+                        option.departure_vel,
+                        travel_time,
+                    );
+                    let steps = (travel_time / 3600.0).ceil().max(1.0) as i32;
+                    let dt = travel_time / f64::from(steps);
+                    let mut orrery_sim = self.orrery.clone();
+                    let mut ship = ShipPosition::new(dep_pos, corrected_vel);
+                    let mut path = Vec::with_capacity(steps as usize + 1);
+                    path.push(dep_pos);
+                    for _ in 0..steps {
+                        ship.step(&mut orrery_sim, DVec2::ZERO, dt);
+                        path.push(ship.position());
+                    }
+                    path
+                };
+
                 self.state = GameState::InTransit {
                     from,
                     to,
                     transfer: option.clone(),
                     elapsed: 0.0,
-                    ship_pos,
+                    actual_path,
                 };
                 self.docked_at = None;
                 self.paused = false;
@@ -1147,7 +1178,16 @@ impl Game {
 
     pub fn ship_position(&self) -> DVec2 {
         match &self.state {
-            GameState::InTransit { ref ship_pos, .. } => ship_pos.position(),
+            GameState::InTransit { ref actual_path, ref transfer, elapsed, .. } => {
+                // Interpolate along the physics-simulated path.
+                // actual_path always has departure + N simulation waypoints (≥ 2).
+                let n = actual_path.len() - 1;
+                let frac = (*elapsed / transfer.travel_time).clamp(0.0, 1.0);
+                let t = frac * n as f64;
+                let i = (t as usize).min(n - 1);
+                let f = t - i as f64;
+                actual_path[i] + (actual_path[i + 1] - actual_path[i]) * f
+            }
             _ => self.docked_at.map_or(DVec2::ZERO, |idx| self.orrery.body_position(idx)),
         }
     }
@@ -1242,6 +1282,16 @@ mod tests {
         game.ship.fuel_capacity = 100_000.0;
         game.ship.exhaust_velocity = 500_000.0;
         game
+    }
+
+    /// Simulate a complete transit by setting `time_warp` high and calling update.
+    /// The ship actually flies through the physics simulation and the arrival
+    /// assertion checks the real ship position against the real destination.
+    fn simulate_transit_to_arrival(game: &mut Game) {
+        let GameState::InTransit { ref transfer, .. } = game.state else { unreachable!() };
+        let travel_time = transfer.travel_time;
+        game.time_warp = travel_time;
+        game.update(1.001);
     }
 
     // === DragState ===
@@ -1493,11 +1543,7 @@ mod tests {
         let to = *inhabited.iter().find(|&&i| i != from).unwrap();
         g.select_destination(to);
         g.launch_transfer();
-        // Set elapsed past travel_time to trigger arrival
-        if let GameState::InTransit { ref mut elapsed, ref transfer, .. } = g.state {
-            *elapsed = transfer.travel_time + 1.0;
-        }
-        g.update(0.01);
+        simulate_transit_to_arrival(&mut g);
         assert!(matches!(g.state, GameState::Docked));
         assert_eq!(g.docked_at, Some(to));
         assert!(g.paused);
@@ -1513,11 +1559,8 @@ mod tests {
         g.stats.bodies_visited.clear();
         g.select_destination(to);
         g.launch_transfer();
-        if let GameState::InTransit { ref mut elapsed, ref transfer, .. } = g.state {
-            *elapsed = transfer.travel_time + 1.0;
-        }
         let old_credits = g.ship.credits;
-        g.update(0.01);
+        simulate_transit_to_arrival(&mut g);
         // Discovery bonus should have been awarded
         assert!(g.ship.credits > old_credits);
         assert!(g.stats.discovery_bonuses > 0.0);
@@ -2100,9 +2143,11 @@ mod tests {
         g.select_destination(dest);
         g.launch_transfer();
         assert!(g.is_in_transit());
-        if let GameState::InTransit { ref mut elapsed, ref transfer, .. } = g.state {
-            *elapsed = transfer.travel_time * 0.5;
-        }
+        // Simulate to approximately 50% of transit
+        let GameState::InTransit { ref transfer, .. } = g.state else { unreachable!() };
+        let travel_time = transfer.travel_time;
+        g.time_warp = travel_time * 0.5;
+        g.update(1.0);
         let p = g.transit_progress();
         assert!(p > 0.4);
         assert!(p < 0.6);

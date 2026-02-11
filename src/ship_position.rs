@@ -30,18 +30,23 @@ impl ShipPosition {
         self.velocity
     }
 
-    /// Advance one Velocity Verlet step under orrery gravity plus thrust.
+    /// Advance one split Velocity Verlet step under orrery gravity plus thrust.
+    ///
+    /// The orrery is advanced by `dt` between the two gravity evaluations,
+    /// matching the formulation used in trajectory preview simulation.
+    /// This ensures that the live ship physics and pre-computed trajectories
+    /// use identical integration.
     ///
     /// # Panics
     ///
     /// Panics if `thrust` contains NaN or infinite values.
-    pub fn step(&mut self, orrery: &Orrery, thrust: DVec2, dt: f64) {
+    pub fn step(&mut self, orrery: &mut Orrery, thrust: DVec2, dt: f64) {
         assert!(thrust.x.is_finite() && thrust.y.is_finite());
 
         let accel = orrery.gravity_at(self.position) + thrust;
         self.velocity += accel * (dt * 0.5);
-        let vel = self.velocity;
-        self.position += vel * dt;
+        self.position += self.velocity * dt;
+        orrery.step(dt);
         let accel_new = orrery.gravity_at(self.position) + thrust;
         self.velocity += accel_new * (dt * 0.5);
     }
@@ -69,17 +74,18 @@ mod tests {
 
     #[test]
     fn test_step_moves_ship() {
-        let orrery = tutorial_orrery();
+        let mut orrery = tutorial_orrery();
         let pos = DVec2::new(AU, 0.0);
         let vel = DVec2::new(0.0, 30_000.0);
         let mut sp = ShipPosition::new(pos, vel);
-        sp.step(&orrery, DVec2::ZERO, 3600.0);
+        sp.step(&mut orrery, DVec2::ZERO, 3600.0);
         assert!(sp.position().distance(pos) > 1e5);
     }
 
     #[test]
     fn test_step_with_thrust() {
-        let orrery = tutorial_orrery();
+        let mut orrery_a = tutorial_orrery();
+        let mut orrery_b = tutorial_orrery();
         let pos = DVec2::new(AU, 0.0);
         let vel = DVec2::new(0.0, 30_000.0);
         let mut sp_no_thrust = ShipPosition::new(pos, vel);
@@ -87,8 +93,8 @@ mod tests {
 
         let thrust = DVec2::new(0.0, 1.0); // 1 m/s² thrust
         for _ in 0..100 {
-            sp_no_thrust.step(&orrery, DVec2::ZERO, 3600.0);
-            sp_thrust.step(&orrery, thrust, 3600.0);
+            sp_no_thrust.step(&mut orrery_a, DVec2::ZERO, 3600.0);
+            sp_thrust.step(&mut orrery_b, thrust, 3600.0);
         }
         // Thrust should cause divergence
         assert!(sp_no_thrust.position().distance(sp_thrust.position()) > 1e6);
@@ -97,22 +103,22 @@ mod tests {
     #[test]
     #[should_panic(expected = "assertion failed")]
     fn test_step_nan_thrust_panics() {
-        let orrery = tutorial_orrery();
+        let mut orrery = tutorial_orrery();
         let mut sp = ShipPosition::new(DVec2::new(AU, 0.0), DVec2::ZERO);
-        sp.step(&orrery, DVec2::new(f64::NAN, 0.0), 3600.0);
+        sp.step(&mut orrery, DVec2::new(f64::NAN, 0.0), 3600.0);
     }
 
     #[test]
     #[should_panic(expected = "assertion failed")]
     fn test_step_infinite_thrust_panics() {
-        let orrery = tutorial_orrery();
+        let mut orrery = tutorial_orrery();
         let mut sp = ShipPosition::new(DVec2::new(AU, 0.0), DVec2::ZERO);
-        sp.step(&orrery, DVec2::new(f64::INFINITY, 0.0), 3600.0);
+        sp.step(&mut orrery, DVec2::new(f64::INFINITY, 0.0), 3600.0);
     }
 
     #[test]
     fn test_zero_thrust_coasting() {
-        let orrery = tutorial_orrery();
+        let mut orrery = tutorial_orrery();
         let pos = DVec2::new(AU, 0.0);
         let speed = (crate::orbit::G * 1.989e30 / AU).sqrt();
         let vel = DVec2::new(0.0, speed);
@@ -124,7 +130,7 @@ mod tests {
         let dt = 3600.0;
         let steps = (period / dt) as usize;
         for _ in 0..steps {
-            sp.step(&orrery, DVec2::ZERO, dt);
+            sp.step(&mut orrery, DVec2::ZERO, dt);
         }
         let r = sp.position().length();
         assert!((r - AU).abs() / AU < 0.05);
@@ -132,12 +138,12 @@ mod tests {
 
     #[test]
     fn test_clone_independence() {
-        let orrery = tutorial_orrery();
+        let mut orrery = tutorial_orrery();
         let pos = DVec2::new(AU, 0.0);
         let vel = DVec2::new(0.0, 30_000.0);
         let mut sp = ShipPosition::new(pos, vel);
         let clone = sp.clone();
-        sp.step(&orrery, DVec2::ZERO, 3600.0);
+        sp.step(&mut orrery, DVec2::ZERO, 3600.0);
         // Clone should not have moved
         assert!((clone.position() - pos).length() < 1.0);
     }
@@ -145,7 +151,7 @@ mod tests {
     #[test]
     fn test_energy_conservation_coasting() {
         let system = SolarSystem::generate_tutorial();
-        let orrery = Orrery::new(&system, 0.0);
+        let mut orrery = Orrery::new(&system, 0.0);
         let pos = DVec2::new(AU, 0.0);
         let speed = (crate::orbit::G * system.star_mass / AU).sqrt() * 1.1;
         let vel = DVec2::new(0.0, speed);
@@ -161,7 +167,7 @@ mod tests {
         let e0 = energy(sp.position(), sp.velocity());
         let dt = 3600.0;
         for _ in 0..500 {
-            sp.step(&orrery, DVec2::ZERO, dt);
+            sp.step(&mut orrery, DVec2::ZERO, dt);
         }
         let e1 = energy(sp.position(), sp.velocity());
         let drift = (e1 - e0).abs() / e0.abs();

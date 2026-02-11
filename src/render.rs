@@ -717,8 +717,8 @@ fn draw_system_map(game: &Game) {
                 draw_trajectory(options[*selected].trajectory.waypoints(), game, TRAJECTORY);
             }
         }
-        GameState::InTransit { ref transfer, .. } => {
-            draw_trajectory(transfer.trajectory.waypoints(), game, TRAJECTORY);
+        GameState::InTransit { ref actual_path, .. } => {
+            draw_trajectory(actual_path, game, TRAJECTORY);
         }
         GameState::Docked => {}
     }

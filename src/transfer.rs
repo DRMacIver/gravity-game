@@ -5,6 +5,7 @@ use glam::DVec2;
 use crate::orbit::{orbital_speed, G};
 use crate::orrery::Orrery;
 use crate::ship::{nav_options, Ship};
+use crate::ship_position::ShipPosition;
 use crate::world::{BodyType, SolarSystem};
 
 /// A physics-simulated trajectory.
@@ -827,13 +828,101 @@ fn simulate_transfer(
     waypoints
 }
 
+/// Simulate under N-body gravity and return only the endpoint plus the
+/// target body's position at arrival.
+fn simulate_endpoint_nbody(
+    orrery: &Orrery,
+    pos: DVec2,
+    vel: DVec2,
+    travel_time: f64,
+    steps: i32,
+    target_body: usize,
+) -> (DVec2, DVec2) {
+    let dt = travel_time / f64::from(steps);
+    let mut orrery = orrery.clone();
+    let mut ship = ShipPosition::new(pos, vel);
+    for _ in 0..steps {
+        ship.step(&mut orrery, DVec2::ZERO, dt);
+    }
+    (ship.position(), orrery.body_position(target_body))
+}
+
+/// Correct a departure velocity for N-body effects using Newton-Raphson.
+///
+/// Takes a star-only Lambert departure velocity and refines it so that the
+/// ship arrives at the destination body under full N-body gravity. Uses the
+/// same 3600s-based step size that the live transit simulation uses, ensuring
+/// the corrected velocity produces identical results during gameplay.
+pub fn correct_departure_for_nbody(
+    orrery: &Orrery,
+    from_pos: DVec2,
+    to_idx: usize,
+    initial_vel: DVec2,
+    travel_time: f64,
+) -> DVec2 {
+    let steps = (travel_time / 3600.0).ceil().max(1.0) as i32;
+    let mut vel = initial_vel;
+    let mut prev_error = f64::INFINITY;
+
+    for _ in 0..20 {
+        let (ship_end, dest_pos) =
+            simulate_endpoint_nbody(orrery, from_pos, vel, travel_time, steps, to_idx);
+        let error = ship_end - dest_pos;
+        let err_len = error.length();
+
+        if err_len < 1e6 || err_len > prev_error * 2.0 {
+            break;
+        }
+        prev_error = err_len;
+
+        // Numerical Jacobian (2 extra simulations per iteration)
+        let h = vel.length() * 1e-7;
+        let (end_x, _) = simulate_endpoint_nbody(
+            orrery,
+            from_pos,
+            vel + DVec2::new(h, 0.0),
+            travel_time,
+            steps,
+            to_idx,
+        );
+        let (end_y, _) = simulate_endpoint_nbody(
+            orrery,
+            from_pos,
+            vel + DVec2::new(0.0, h),
+            travel_time,
+            steps,
+            to_idx,
+        );
+
+        let j11 = (end_x.x - ship_end.x) / h;
+        let j12 = (end_y.x - ship_end.x) / h;
+        let j21 = (end_x.y - ship_end.y) / h;
+        let j22 = (end_y.y - ship_end.y) / h;
+        let det = j11.mul_add(j22, -(j12 * j21));
+        if det.abs() < 1e-30 {
+            break;
+        }
+
+        let dvx = j22.mul_add(error.x, -(j12 * error.y)) / det;
+        let dvy = j11.mul_add(error.y, -(j21 * error.x)) / det;
+
+        // Damped Newton step
+        let dv_mag = dvx.hypot(dvy);
+        let max_step = vel.length() * 0.5;
+        let scale = if dv_mag > max_step { max_step / dv_mag } else { 1.0 };
+        vel.x -= dvx * scale;
+        vel.y -= dvy * scale;
+    }
+    vel
+}
+
 /// Simulate a trajectory under full N-body gravity via an Orrery.
 ///
-/// Returns (waypoints, `final_velocity`). Steps the orrery and ship together.
-/// The orrery is cloned so the caller's orrery is not advanced.
+/// Returns (waypoints, `final_velocity`). Uses [`ShipPosition::step`] so
+/// that all ship physics goes through a single code path — the same split
+/// Velocity Verlet used during live transit.
 ///
-/// Uses split Velocity Verlet: gravity before the position update comes from
-/// the orrery at time t, gravity after comes from the orrery at time t+dt.
+/// The orrery is cloned so the caller's orrery is not advanced.
 fn simulate_with_orrery(
     orrery: &Orrery,
     pos: DVec2,
@@ -843,21 +932,15 @@ fn simulate_with_orrery(
 ) -> (Vec<DVec2>, DVec2) {
     let dt = travel_time / f64::from(steps);
     let mut orrery = orrery.clone();
-    let mut pos = pos;
-    let mut vel = vel;
+    let mut ship = ShipPosition::new(pos, vel);
     let mut waypoints = Vec::with_capacity(steps as usize + 1);
     waypoints.push(pos);
 
     for _ in 0..steps {
-        let accel = orrery.gravity_at(pos);
-        let half_vel = vel + accel * (dt * 0.5);
-        pos += half_vel * dt;
-        orrery.step(dt);
-        let accel_new = orrery.gravity_at(pos);
-        vel = half_vel + accel_new * (dt * 0.5);
-        waypoints.push(pos);
+        ship.step(&mut orrery, DVec2::ZERO, dt);
+        waypoints.push(ship.position());
     }
-    (waypoints, vel)
+    (waypoints, ship.velocity())
 }
 
 #[cfg(test)]
@@ -2357,5 +2440,41 @@ mod tests {
                 prop_assert!(result.y >= y_min - 1.0 && result.y <= y_max + 1.0);
             }
         }
+    }
+
+    #[test]
+    fn test_nbody_correction_converges() {
+        let system = SolarSystem::generate_tutorial();
+        let orrery = Orrery::new(&system, 0.0);
+        let from_pos = orrery.body_position(1);
+        let vel = DVec2::new(0.0, 35_000.0);
+        let corrected = correct_departure_for_nbody(&orrery, from_pos, 2, vel, 1e7);
+        // Should return a finite velocity (converged or gave up gracefully)
+        assert!(corrected.x.is_finite());
+        assert!(corrected.y.is_finite());
+    }
+
+    #[test]
+    fn test_nbody_correction_diverging_initial_guess() {
+        // A terrible initial guess pointing away from the destination
+        // triggers the divergence check (err > prev_error * 2)
+        let system = SolarSystem::generate_tutorial();
+        let orrery = Orrery::new(&system, 0.0);
+        let from_pos = orrery.body_position(1);
+        let bad_vel = DVec2::new(-1e6, -1e6);
+        let result = correct_departure_for_nbody(&orrery, from_pos, 2, bad_vel, 1e7);
+        // Should still return something finite (bails out on divergence)
+        assert!(result.x.is_finite());
+    }
+
+    #[test]
+    fn test_nbody_correction_singular_jacobian() {
+        // Very short travel time with near-zero velocity → singular Jacobian
+        let system = SolarSystem::generate_tutorial();
+        let orrery = Orrery::new(&system, 0.0);
+        let from_pos = orrery.body_position(1);
+        let vel = DVec2::new(1e-20, 1e-20);
+        let result = correct_departure_for_nbody(&orrery, from_pos, 2, vel, 1.0);
+        assert!(result.x.is_finite());
     }
 }

@@ -425,17 +425,14 @@ mod tests {
         game.launch_transfer();
         assert!(matches!(game.state, crate::game::GameState::InTransit { .. }));
 
-        // Advance time to completion — the arrival assertion in update()
-        // will panic if the trajectory endpoint is far from the destination.
-        if let crate::game::GameState::InTransit { ref mut elapsed, ref transfer, .. } = game.state
-        {
-            // Also advance game.time to match the expected arrival
-            game.time += transfer.travel_time + transfer.wait_time;
-            *elapsed = transfer.travel_time + 1.0;
-        }
-        // This update triggers arrival — the assert! inside will crash
-        // if the ship's trajectory didn't actually reach the destination.
-        game.update(0.01);
+        // Simulate the full transit — the arrival assertion in update()
+        // will panic if the ship's physics don't reach the destination.
+        let travel_time = match &game.state {
+            crate::game::GameState::InTransit { ref transfer, .. } => transfer.travel_time,
+            _ => unreachable!(),
+        };
+        game.time_warp = travel_time;
+        game.update(1.001);
 
         assert!(matches!(game.state, crate::game::GameState::Docked));
         assert_eq!(game.docked_at, Some(3));
