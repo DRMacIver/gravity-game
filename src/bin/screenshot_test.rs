@@ -8,9 +8,9 @@ use glam::DVec2;
 use gravity_game::test_harness::{
     drain_text_rects, draw_arrowhead, draw_main_menu, draw_new_game_config, init_font, menu_button,
     run_game_frame, set_collect_text_rects, step_app, text_width, window_conf, wrap_text,
-    AppScreen, BodyType, Camera, DragState, FrameResult, Game, GameState, InputState, MenuChoice,
-    Modal, NewGameConfigResult, NewGameSettings, NotificationLevel, Resource, Route, Trajectory,
-    TransferOption, UiPanel,
+    AppScreen, BodyType, BurnMarker, Camera, DragState, FrameResult, Game, GameState, InputState,
+    MenuChoice, Modal, NewGameConfigResult, NewGameSettings, NotificationLevel, Resource, Route,
+    Trajectory, TransferOption, UiPanel,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -1948,6 +1948,14 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             orbital_vel: DVec2::new(500.0, 0.0),
             arrival_pos: DVec2::new(2e10, 0.0),
             via_body: None,
+            burns: if j == 6 {
+                vec![
+                    BurnMarker { position: DVec2::ZERO, dv_vector: DVec2::new(1000.0, 500.0) },
+                    BurnMarker { position: DVec2::new(1e10, 0.0), dv_vector: DVec2::new(0.1, 0.0) },
+                ]
+            } else {
+                vec![]
+            },
         });
     }
     game.state = GameState::TransferSelect { to: dest, options, selected: 6, computed_at: 0.0 };
@@ -1983,6 +1991,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
         orbital_vel: DVec2::new(500.0, 0.0),
         arrival_pos: DVec2::new(2e10, 0.0),
         via_body: None,
+        burns: vec![],
     }];
     game.state = GameState::TransferSelect {
         to: dest,
@@ -2106,6 +2115,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             orbital_vel: DVec2::new(500.0, 0.0),
             arrival_pos: DVec2::new(2e10, 0.0),
             via_body: None,
+            burns: vec![],
         },
         TransferOption {
             label: "Option B".to_string(),
@@ -2122,6 +2132,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             orbital_vel: DVec2::new(1000.0, 0.0),
             arrival_pos: DVec2::new(3e10, 0.0),
             via_body: None,
+            burns: vec![],
         },
     ];
     game.state =

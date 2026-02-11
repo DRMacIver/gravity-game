@@ -8,6 +8,7 @@ use crate::economy::{best_sell_elsewhere, ALL_RESOURCES};
 use crate::game::{Game, GameConfig, GameState, Modal, NewGameSettings};
 use crate::input_state::InputState;
 use crate::orbit::AU;
+use crate::transfer::BurnMarker;
 use crate::world::BodyType;
 
 /// Bundled monospace font with full Unicode support.
@@ -65,6 +66,7 @@ const OVERLAY_BG: Color = Color::new(0.0, 0.0, 0.0, 0.6);
 const MODAL_BG: Color = Color::new(0.01, 0.04, 0.08, 0.96);
 const ORBIT_DIM: Color = Color::new(0.15, 0.15, 0.25, 0.4);
 const TRAJECTORY: Color = Color::new(1.0, 0.9, 0.2, 0.7);
+const BURN_COLOR: Color = Color::new(1.0, 0.4, 0.1, 0.9);
 const SHIP_COLOR: Color = Color::new(0.0, 1.0, 1.0, 1.0);
 
 const PANEL_W: f32 = 400.0;
@@ -370,6 +372,7 @@ fn draw_suggestions_trajectories(game: &Game) {
     for sug in &game.suggested_transfers {
         let color = Color::new(0.2, 0.8, 1.0, 0.3);
         draw_trajectory(sug.option.trajectory.waypoints(), game, color);
+        draw_burn_markers(&sug.option.burns, game);
     }
 }
 
@@ -715,10 +718,12 @@ fn draw_system_map(game: &Game) {
         GameState::TransferSelect { options, selected, .. } => {
             if *selected < options.len() {
                 draw_trajectory(options[*selected].trajectory.waypoints(), game, TRAJECTORY);
+                draw_burn_markers(&options[*selected].burns, game);
             }
         }
-        GameState::InTransit { ref actual_path, .. } => {
+        GameState::InTransit { ref actual_path, ref transfer, .. } => {
             draw_trajectory(actual_path, game, TRAJECTORY);
+            draw_burn_markers(&transfer.burns, game);
         }
         GameState::Docked => {}
     }
@@ -733,6 +738,7 @@ fn draw_system_map(game: &Game) {
         let route_color = Color::new(1.0, 0.8, 0.0, 0.4);
         for hop in &route.hops {
             draw_trajectory(hop.transfer.trajectory.waypoints(), game, route_color);
+            draw_burn_markers(&hop.transfer.burns, game);
             // Draw marker at intermediate stop
             let stop_pos = game.orrery.body_position(hop.body_idx);
             let (sx, sy) = game.camera.world_to_screen(stop_pos, sw, sh);
@@ -817,6 +823,25 @@ fn draw_trajectory(waypoints: &[glam::DVec2], game: &Game, color: Color) {
                 draw_arrowhead(mid_x, mid_y, dx, dy, 8.0, color);
             }
         }
+    }
+}
+
+fn draw_burn_markers(burns: &[BurnMarker], game: &Game) {
+    let sw = screen_width();
+    let sh = screen_height();
+    for burn in burns {
+        let (bx, by) = game.camera.world_to_screen(burn.position, sw, sh);
+        draw_circle_lines(bx, by, 6.0, 2.0, BURN_COLOR);
+        let dv_mag = burn.dv_vector.length();
+        if dv_mag < 1.0 {
+            continue;
+        }
+        let dir = burn.dv_vector / dv_mag;
+        let arrow_len = (dv_mag.ln().max(1.0) * 3.0).clamp(15.0, 30.0) as f32;
+        let dx = dir.x as f32 * arrow_len;
+        let dy = -(dir.y as f32) * arrow_len; // screen Y is inverted
+        draw_line(bx, by, bx + dx, by + dy, 2.0, BURN_COLOR);
+        draw_arrowhead(bx + dx * 0.5, by + dy * 0.5, dx, dy, 8.0, BURN_COLOR);
     }
 }
 

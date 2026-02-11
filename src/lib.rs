@@ -160,7 +160,7 @@ pub mod test_harness {
     pub use crate::ship::ShipConfig;
     pub use crate::ship_position::ShipPosition;
     pub use crate::transfer::{
-        compute_slingshot_transfers, compute_transfers, Trajectory, TransferOption,
+        compute_slingshot_transfers, compute_transfers, BurnMarker, Trajectory, TransferOption,
     };
     pub use crate::world::BodyType;
     pub use crate::world::WorldConfig;

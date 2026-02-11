@@ -8,6 +8,15 @@ use crate::ship::{nav_options, Ship};
 use crate::ship_position::ShipPosition;
 use crate::world::{BodyType, SolarSystem};
 
+/// A burn marker on a trajectory: position and delta-v vector.
+#[derive(Clone, Debug)]
+pub struct BurnMarker {
+    /// World position where the burn occurs.
+    pub position: DVec2,
+    /// Delta-v vector (direction and magnitude) of the burn.
+    pub dv_vector: DVec2,
+}
+
 /// A physics-simulated trajectory.
 ///
 /// INVARIANT: Every waypoint was computed by Velocity Verlet integration
@@ -150,6 +159,8 @@ pub struct TransferOption {
     pub arrival_pos: DVec2,
     /// Index of flyby body for slingshot transfers, `None` for direct.
     pub via_body: Option<usize>,
+    /// Burn markers (position + delta-v vector) for rendering.
+    pub burns: Vec<BurnMarker>,
 }
 
 /// Number of Velocity Verlet steps for final trajectory rendering.
@@ -243,6 +254,11 @@ pub fn compute_transfers(
             let trajectory =
                 Trajectory::simulate(system.star_mass, depart_pos, dep_vel, travel_time);
 
+            let burns = vec![
+                BurnMarker { position: depart_pos, dv_vector: dep_vel - depart_orbital_vel },
+                BurnMarker { position: arrival_pos, dv_vector: dest_orbital_vel - arrival_vel },
+            ];
+
             TransferOption {
                 label: String::new(), // assigned after sorting
                 delta_v,
@@ -255,6 +271,7 @@ pub fn compute_transfers(
                 orbital_vel: depart_orbital_vel,
                 arrival_pos,
                 via_body: None,
+                burns,
             }
         })
         .collect();
@@ -507,6 +524,12 @@ fn compute_single_slingshot(
     let traj_12 = Trajectory::stitch(&traj1, &soi_traj);
     let trajectory = Trajectory::stitch(&traj_12, &traj2);
 
+    let burns = vec![
+        BurnMarker { position: dep_pos, dv_vector: dep_vel1 - dep_orbital_vel },
+        BurnMarker { position: soi_exit_pos, dv_vector: leg2_vel - soi_exit_vel },
+        BurnMarker { position: best_arrival2, dv_vector: dest_orbital_vel - leg2_arrival_vel },
+    ];
+
     Some(TransferOption {
         label: format!("Slingshot via {via_name}"),
         delta_v: total_dv,
@@ -519,6 +542,7 @@ fn compute_single_slingshot(
         orbital_vel: dep_orbital_vel,
         arrival_pos: best_arrival2,
         via_body: Some(via_idx),
+        burns,
     })
 }
 
@@ -2476,5 +2500,60 @@ mod tests {
         let vel = DVec2::new(1e-20, 1e-20);
         let result = correct_departure_for_nbody(&orrery, from_pos, 2, vel, 1.0);
         assert!(result.x.is_finite());
+    }
+
+    #[test]
+    fn test_direct_transfer_burns() {
+        let system = SolarSystem::generate_tutorial();
+        let ship = Ship::new_starter();
+        let options = compute_transfers(&system, &ship, 1, 2, 0.0);
+        assert!(!options.is_empty());
+        for opt in &options {
+            assert_eq!(opt.burns.len(), 2);
+            // Departure burn at trajectory start
+            let dep = &opt.burns[0];
+            assert!(dep.dv_vector.length() > 0.0);
+            let wp0 = opt.trajectory.waypoints()[0];
+            assert!((dep.position - wp0).length() < 1.0);
+            // Arrival burn near arrival position
+            let arr = &opt.burns[1];
+            assert!(arr.dv_vector.length() > 0.0);
+        }
+    }
+
+    #[test]
+    fn test_slingshot_transfer_burns() {
+        let system = SolarSystem::generate(42);
+        let mut ship = Ship::new_starter();
+        ship.exhaust_velocity = 500_000.0;
+        ship.fuel = 100_000.0;
+        ship.fuel_capacity = 100_000.0;
+        let inhabited = system.inhabited_indices();
+        let from = inhabited[0];
+        let to = *inhabited.last().unwrap();
+        let opts = compute_slingshot_transfers(&system, &ship, from, to, 0.0);
+        assert!(!opts.is_empty());
+        for opt in &opts {
+            assert_eq!(opt.burns.len(), 3);
+            // All burns should have non-zero dv
+            for burn in &opt.burns {
+                assert!(burn.dv_vector.length() > 0.0);
+            }
+            // Middle burn (correction) position should differ from start/end
+            let mid = opt.burns[1].position;
+            let start = opt.burns[0].position;
+            let end = opt.burns[2].position;
+            assert!((mid - start).length() > 1.0);
+            assert!((mid - end).length() > 1.0);
+        }
+    }
+
+    #[test]
+    fn test_burn_marker_clone_debug() {
+        let marker = BurnMarker { position: DVec2::new(1.0, 2.0), dv_vector: DVec2::new(3.0, 4.0) };
+        let cloned = marker.clone();
+        assert_eq!(cloned.position, marker.position);
+        let debug = format!("{marker:?}");
+        assert!(debug.contains("BurnMarker"));
     }
 }

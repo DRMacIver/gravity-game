@@ -2405,6 +2405,7 @@ mod tests {
                 orbital_vel: DVec2::ZERO,
                 arrival_pos: DVec2::ZERO,
                 via_body: None,
+                burns: vec![],
             },
             fuel_cost: 50.0,
             refuel_cost: 25.0,
