@@ -10,6 +10,7 @@
 // test_support re-exports pub items from private modules — suppress missing_docs.
 #![allow(missing_docs)]
 
+mod contour;
 mod economy;
 mod game;
 #[cfg(feature = "gui")]

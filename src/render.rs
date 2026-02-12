@@ -863,6 +863,86 @@ pub fn draw_arrowhead(x: f32, y: f32, dx: f32, dy: f32, size: f32, color: Color)
     );
 }
 
+const EQUIP_COLOR: Color = Color::new(0.4, 0.7, 1.0, 0.35);
+const EQUIP_GRID_NX: usize = 80;
+const EQUIP_GRID_NY: usize = 60;
+const EQUIP_NUM_LEVELS: usize = 12;
+
+const EQUIP_DASH: f32 = 6.0;
+const EQUIP_GAP: f32 = 4.0;
+
+fn draw_dashed_segment(x0: f32, y0: f32, x1: f32, y1: f32, color: Color) {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let total = dx.hypot(dy);
+    if total < 0.5 {
+        return;
+    }
+    let ux = dx / total;
+    let uy = dy / total;
+    let cycle = EQUIP_DASH + EQUIP_GAP;
+    let steps = (total / cycle).ceil() as u32;
+    for i in 0..steps {
+        let d = f32::from(i as u16) * cycle;
+        let seg_end = (d + EQUIP_DASH).min(total);
+        draw_line(
+            ux.mul_add(d, x0),
+            uy.mul_add(d, y0),
+            ux.mul_add(seg_end, x0),
+            uy.mul_add(seg_end, y0),
+            1.0,
+            color,
+        );
+    }
+}
+
+fn draw_equipotential_lines(game: &Game) {
+    let sw = screen_width();
+    let sh = screen_height();
+
+    // Convert screen corners to world coordinates
+    let viewport_min = glam::DVec2::new(
+        (f64::from(-sw / 2.0)).mul_add(game.camera.zoom, game.camera.center.x),
+        (f64::from(-sh / 2.0)).mul_add(game.camera.zoom, game.camera.center.y),
+    );
+    let viewport_max = glam::DVec2::new(
+        (f64::from(sw / 2.0)).mul_add(game.camera.zoom, game.camera.center.x),
+        (f64::from(sh / 2.0)).mul_add(game.camera.zoom, game.camera.center.y),
+    );
+
+    let orrery = &game.orrery;
+    let ship_phi = orrery.potential_at(game.ship_position());
+
+    // Sample potential at viewport corners + center
+    let corners = [
+        viewport_min,
+        glam::DVec2::new(viewport_max.x, viewport_min.y),
+        viewport_max,
+        glam::DVec2::new(viewport_min.x, viewport_max.y),
+        (viewport_min + viewport_max) * 0.5,
+    ];
+    let phi_samples: Vec<f64> = corners.iter().map(|&c| orrery.potential_at(c)).collect();
+
+    let levels = crate::contour::equipotential_levels(ship_phi, &phi_samples, EQUIP_NUM_LEVELS);
+
+    let contours = crate::contour::compute_contours(
+        &|pos| orrery.potential_at(pos),
+        viewport_min,
+        viewport_max,
+        &levels,
+        EQUIP_GRID_NX,
+        EQUIP_GRID_NY,
+    );
+
+    for (_level, segments) in &contours {
+        for seg in segments {
+            let (x0, y0) = game.camera.world_to_screen(seg.start, sw, sh);
+            let (x1, y1) = game.camera.world_to_screen(seg.end, sw, sh);
+            draw_dashed_segment(x0, y0, x1, y1, EQUIP_COLOR);
+        }
+    }
+}
+
 fn draw_ship(game: &Game) {
     let sw = screen_width();
     let sh = screen_height();
@@ -2389,6 +2469,7 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
 
     clear_background(BG);
     draw_system_map(game);
+    draw_equipotential_lines(game);
     draw_suggestions_trajectories(game);
     draw_ship(game);
     draw_ui(game, input);

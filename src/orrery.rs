@@ -116,6 +116,20 @@ impl Orrery {
         self.sim.move_to_heliocentric();
     }
 
+    /// Gravitational potential at an arbitrary position from all
+    /// significant bodies. Returns `Phi` = sum(-G * `m_i` / |pos - `r_i`|).
+    pub fn potential_at(&self, pos: DVec2) -> f64 {
+        let mut phi = 0.0;
+        let n = self.sim.particle_count();
+        for i in 0..n {
+            let body_pos = self.sim.particle_position(i);
+            let body_mass = self.sim.particle_mass(i);
+            let dist = (body_pos - pos).length().max(MIN_BODY_DISTANCE);
+            phi -= G * body_mass / dist;
+        }
+        phi
+    }
+
     /// Gravitational acceleration at an arbitrary position from all
     /// significant bodies. Used for the ship (which is not in the
     /// REBOUND simulation).
@@ -397,6 +411,49 @@ mod tests {
         let (sim, idx) = orrery.sim_with_test_particle(pos, vel);
         assert_eq!(idx, orrery.significant_count());
         assert_eq!(sim.particle_count(), orrery.significant_count() + 1);
+    }
+
+    #[test]
+    fn test_potential_decreases_closer_to_star() {
+        let system = SolarSystem::generate_tutorial();
+        let orrery = Orrery::new(&system, 0.0);
+        let far = orrery.potential_at(DVec2::new(5.0 * AU, 0.0));
+        let near = orrery.potential_at(DVec2::new(1.0 * AU, 0.0));
+        // Potential is negative; closer → more negative (deeper well)
+        assert!(near < far);
+    }
+
+    #[test]
+    fn test_potential_clamped_at_origin() {
+        let system = SolarSystem::generate_tutorial();
+        let orrery = Orrery::new(&system, 0.0);
+        let phi = orrery.potential_at(DVec2::ZERO);
+        assert!(phi.is_finite());
+        assert!(phi < 0.0);
+    }
+
+    #[test]
+    fn test_potential_symmetry() {
+        let system = SolarSystem::generate_tutorial();
+        let orrery = Orrery::new(&system, 0.0);
+        let left = orrery.potential_at(DVec2::new(-3.0 * AU, 0.0));
+        let right = orrery.potential_at(DVec2::new(3.0 * AU, 0.0));
+        // Not exactly equal because planets break symmetry, but
+        // dominated by central star so should be within ~10%
+        let avg = (left.abs() + right.abs()) / 2.0;
+        assert!((left - right).abs() / avg < 0.2);
+    }
+
+    #[test]
+    fn test_potential_negative_everywhere() {
+        let system = SolarSystem::generate_tutorial();
+        let orrery = Orrery::new(&system, 0.0);
+        for x in &[-2.0, 0.0, 2.0] {
+            for y in &[-2.0, 0.0, 2.0] {
+                let phi = orrery.potential_at(DVec2::new(x * AU, y * AU));
+                assert!(phi < 0.0);
+            }
+        }
     }
 
     #[test]
