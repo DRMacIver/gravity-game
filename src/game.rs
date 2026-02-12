@@ -277,9 +277,17 @@ pub enum GameState {
         to: usize,
         transfer: TransferOption,
         elapsed: f64,
-        /// The REBOUND N-body simulated path from transfer computation.
-        /// Every waypoint comes from Velocity Verlet under REBOUND gravity.
-        /// This is what gets drawn and what determines the ship's position.
+        /// The ship's flight path — every waypoint from physics simulation.
+        ///
+        /// # PHYSICS INVARIANT
+        ///
+        /// These waypoints are the ONLY thing that determines where the
+        /// ship is while in transit. They were computed by Velocity Verlet
+        /// integration under REBOUND N-body gravity (via
+        /// `simulate_with_orrery`). It is absolutely forbidden to modify,
+        /// replace, or supplement these waypoints with anything that did
+        /// not come from real gravitational simulation. The ship's
+        /// position is interpolated from this path and nothing else.
         actual_path: Vec<DVec2>,
     },
 }
@@ -531,25 +539,16 @@ impl Game {
             *elapsed += game_dt;
 
             if *elapsed >= transfer.travel_time {
-                // ============================================================
-                // CRITICAL PHYSICS INVARIANT — DO NOT REMOVE THIS ASSERTION
-                // ============================================================
-                // The trajectory endpoint (from the physics simulation at
-                // departure) must be near the destination body's position.
-                // If this fails, the trajectory didn't actually reach the
-                // destination.
-                // ============================================================
+                // The trajectory endpoint must be near where the orrery
+                // says the destination body actually is. The orrery has been
+                // advanced to arrival time by the sub-stepping loop above, so
+                // body_position(to) is the N-body-computed position. If this
+                // assertion fails, the ship didn't reach the destination and
+                // must not dock — allowing it would be teleportation.
                 let trajectory_end = actual_path.last().copied().unwrap_or(DVec2::ZERO);
-                // Compare against the planned arrival position (from the
-                // transfer computation) rather than the orrery's current body
-                // position. The orrery uses REBOUND N-body integration which
-                // may diverge from the Keplerian predictions used during
-                // transfer planning, especially for long slingshot transits
-                // with massive flyby bodies. The assertion validates the
-                // trajectory computation, not the Keplerian/N-body agreement.
-                let planned_dest = transfer.arrival_pos;
-                let arrival_error = trajectory_end.distance(planned_dest);
-                let body_r = planned_dest.length().max(1.0);
+                let body_pos = self.orrery.body_position(to);
+                let arrival_error = trajectory_end.distance(body_pos);
+                let body_r = body_pos.length().max(1.0);
                 assert!(arrival_error / body_r < 0.15);
 
                 debug!("Arrived at body {to}");
@@ -775,12 +774,6 @@ impl Game {
                 self.orrery = Orrery::new(&self.system, self.time);
                 debug!("Launching transfer to {dest_name}");
 
-                // =============================================================
-                // PHYSICS INVARIANT: The trajectory was already simulated
-                // through REBOUND N-body in compute_transfers /
-                // compute_slingshot_transfers. Use it directly. DO NOT
-                // re-simulate, re-correct, or substitute analytical paths.
-                // =============================================================
                 let actual_path = option.trajectory.waypoints().to_vec();
 
                 self.state = GameState::InTransit {
@@ -1157,6 +1150,11 @@ impl Game {
         50.0_f64.mul_add(distance_au, 200.0)
     }
 
+    /// Where the ship is right now.
+    ///
+    /// Docked: at the body's position. In transit: interpolated along
+    /// `actual_path`, which was computed entirely by physics simulation.
+    /// There is no other way for the ship to have a position.
     pub fn ship_position(&self) -> DVec2 {
         match &self.state {
             GameState::InTransit { ref actual_path, ref transfer, elapsed, .. } => {
@@ -1257,12 +1255,51 @@ mod tests {
     use super::*;
     use crate::economy::Resource;
 
+    /// Small 4-body game with boosted ship stats for transfer tests.
+    /// Uses tutorial system geometry (~0.1s for `select_destination` vs ~6.5s with full system).
+    /// `is_tutorial` is false so slingshot branches in `select_destination` and
+    /// `update` are exercised (the tutorial system has no gas giants, so
+    /// `compute_slingshot_transfers` returns empty immediately).
     fn setup_transit_game() -> Game {
-        let mut game = Game::new(42);
+        let system = crate::world::SolarSystem::generate_tutorial();
+        let config = GameConfig { seed: 0, ..GameConfig::default() };
+        let mut game = Game::from_system(config, system);
+        game.is_tutorial = false;
         game.ship.fuel = 100_000.0;
         game.ship.fuel_capacity = 100_000.0;
         game.ship.exhaust_velocity = 500_000.0;
         game
+    }
+
+    /// Create a mock `TransferOption` without running physics.
+    /// Trajectory uses a synthetic 2-point path from `from_pos` to `to_pos`.
+    fn mock_transfer_option(from_pos: DVec2, to_pos: DVec2) -> TransferOption {
+        TransferOption {
+            label: "mock".into(),
+            delta_v: 100.0,
+            fuel_required: 50.0,
+            travel_time: 1000.0,
+            wait_time: 0.0,
+            affordable: true,
+            trajectory: crate::transfer::Trajectory::from_waypoints(vec![from_pos, to_pos], 1000.0),
+            departure_vel: DVec2::ZERO,
+            orbital_vel: DVec2::ZERO,
+            arrival_pos: to_pos,
+            via_body: None,
+            burns: vec![],
+        }
+    }
+
+    /// Put a game directly into `TransferSelect` state without running physics.
+    fn setup_game_in_transfer_select(game: &mut Game, to: usize) {
+        let from_pos = game.docked_at.map_or(DVec2::ZERO, |i| game.orrery.body_position(i));
+        let to_pos = game.orrery.body_position(to);
+        game.state = GameState::TransferSelect {
+            to,
+            options: vec![mock_transfer_option(from_pos, to_pos)],
+            selected: 0,
+            computed_at: game.time,
+        };
     }
 
     /// Simulate a complete transit by setting `time_warp` high and calling update.
@@ -1744,7 +1781,7 @@ mod tests {
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.select_destination(dest);
+        setup_game_in_transfer_select(&mut g, dest);
         // Already in TransferSelect, try selecting again
         let other = *inhabited.iter().find(|&&i| i != from && i != dest).unwrap();
         g.select_destination(other);
@@ -1756,7 +1793,7 @@ mod tests {
 
     #[test]
     fn select_destination_no_affordable_triggers_route() {
-        let mut g = Game::new(42);
+        let mut g = setup_transit_game();
         g.ship.fuel = 0.1;
         g.ship.exhaust_velocity = 100.0;
         let inhabited = g.system.inhabited_indices();
@@ -1779,11 +1816,11 @@ mod tests {
 
     #[test]
     fn cancel_transfer_in_select() {
-        let mut g = setup_transit_game();
+        let mut g = Game::new_tutorial();
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.select_destination(dest);
+        setup_game_in_transfer_select(&mut g, dest);
         g.cancel_transfer();
         assert!(matches!(g.state, GameState::Docked));
     }
@@ -1803,7 +1840,7 @@ mod tests {
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.select_destination(dest);
+        setup_game_in_transfer_select(&mut g, dest);
         g.launch_transfer();
         assert!(matches!(g.state, GameState::InTransit { .. }));
         assert!(g.docked_at.is_none());
@@ -1816,7 +1853,7 @@ mod tests {
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.select_destination(dest);
+        setup_game_in_transfer_select(&mut g, dest);
         if let GameState::TransferSelect { ref mut options, .. } = g.state {
             if !options.is_empty() {
                 options[0].wait_time = 5000.0;
@@ -2121,7 +2158,7 @@ mod tests {
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.select_destination(dest);
+        setup_game_in_transfer_select(&mut g, dest);
         g.launch_transfer();
         assert!(g.is_in_transit());
         // Simulate to approximately 50% of transit
@@ -2245,7 +2282,7 @@ mod tests {
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.select_destination(dest);
+        setup_game_in_transfer_select(&mut g, dest);
         g.launch_transfer();
         let pos = g.ship_position();
         assert!(pos.length() > 0.0);
@@ -2283,14 +2320,14 @@ mod tests {
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.select_destination(dest);
+        setup_game_in_transfer_select(&mut g, dest);
         g.compute_suggestions();
         assert!(g.suggested_transfers.is_empty());
     }
 
     #[test]
     fn compute_suggestions_no_fuel() {
-        let mut g = Game::new(42);
+        let mut g = Game::new_tutorial();
         g.ship.fuel = 0.0;
         g.ship.exhaust_velocity = 100.0;
         g.compute_suggestions();
@@ -2437,12 +2474,9 @@ mod tests {
 
     #[test]
     fn select_destination_no_affordable_with_route_found() {
-        let mut g = Game::new(42);
+        let mut g = setup_transit_game();
         // Zero fuel → all direct transfers unaffordable
         g.ship.fuel = 0.0;
-        // High exhaust velocity + large capacity → route planner succeeds quickly
-        g.ship.exhaust_velocity = 500_000.0;
-        g.ship.fuel_capacity = 100_000.0;
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         // Pick a nearby destination (second inhabited body)
@@ -2455,6 +2489,7 @@ mod tests {
     #[test]
     fn route_cheapest_metric() {
         use crate::route::find_route;
+        // Use tutorial system — 3 bodies, route planning is instant
         let g = setup_transit_game();
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();

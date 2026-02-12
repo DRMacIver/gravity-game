@@ -4,10 +4,18 @@ use crate::orrery::Orrery;
 
 /// Ship physics state: position and velocity under gravitational forces.
 ///
-/// This struct is a pure physics integrator — it has NO navigation,
-/// Lambert solving, or trajectory planning. It simply steps forward
-/// under the gravitational field provided by an [`Orrery`] plus an
-/// optional thrust vector.
+/// # PHYSICS INVARIANT
+///
+/// The ship's position and velocity are PRIVATE. They may ONLY change
+/// via `step()`, which integrates under real gravitational forces from
+/// the REBOUND-backed Orrery. It is absolutely forbidden to set the
+/// ship's position by any other means — no teleportation, no
+/// analytical formula, no "close enough" shortcut. If the ship needs
+/// to be somewhere, it must be simulated there under real physics.
+///
+/// The same invariant applies to trajectory preview waypoints: every
+/// point the player sees comes from [`simulate_with_orrery`] in
+/// `transfer.rs`, which uses identical Verlet + Orrery physics.
 #[derive(Clone, Debug)]
 pub struct ShipPosition {
     position: DVec2,

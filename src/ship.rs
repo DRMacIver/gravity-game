@@ -266,7 +266,7 @@ pub const fn cargo_capacity_pub(level: u32) -> f64 {
     cargo_capacity(level)
 }
 
-const fn engine_ve(level: u32) -> f64 {
+pub const fn engine_ve(level: u32) -> f64 {
     match level {
         2 => 80_000.0,
         3 => 120_000.0,
@@ -276,7 +276,7 @@ const fn engine_ve(level: u32) -> f64 {
     }
 }
 
-const fn fuel_capacity(level: u32) -> f64 {
+pub const fn fuel_capacity(level: u32) -> f64 {
     match level {
         2 => 5_000.0,
         3 => 10_000.0,
@@ -285,7 +285,7 @@ const fn fuel_capacity(level: u32) -> f64 {
     }
 }
 
-const fn cargo_capacity(level: u32) -> f64 {
+pub const fn cargo_capacity(level: u32) -> f64 {
     match level {
         2 => 3_000.0,
         3 => 8_000.0,

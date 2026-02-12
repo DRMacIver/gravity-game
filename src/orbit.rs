@@ -76,7 +76,7 @@ pub fn solve_kepler(mean_anomaly: f64, eccentricity: f64) -> f64 {
 }
 
 /// Convert eccentric anomaly to true anomaly.
-fn eccentric_to_true(ecc_anomaly: f64, eccentricity: f64) -> f64 {
+pub fn eccentric_to_true(ecc_anomaly: f64, eccentricity: f64) -> f64 {
     2.0 * ((1.0 + eccentricity).sqrt() * (ecc_anomaly / 2.0).sin())
         .atan2((1.0 - eccentricity).sqrt() * (ecc_anomaly / 2.0).cos())
 }
@@ -99,7 +99,7 @@ pub fn sphere_of_influence(body_sma: f64, body_mass: f64, star_mass: f64) -> f64
 /// C(ψ) = (1 - cos √ψ)/ψ for ψ > 0 (elliptic),
 ///         (cosh √(−ψ) − 1)/(−ψ) for ψ < 0 (hyperbolic),
 ///         1/2 for ψ ≈ 0 (parabolic).
-fn stumpff_c(psi: f64) -> f64 {
+pub fn stumpff_c(psi: f64) -> f64 {
     if psi.abs() < 1e-10 {
         psi.mul_add(-1.0 / 24.0, 0.5)
     } else if psi > 0.0 {
@@ -114,7 +114,7 @@ fn stumpff_c(psi: f64) -> f64 {
 /// S(ψ) = (√ψ − sin √ψ)/ψ^(3/2) for ψ > 0 (elliptic),
 ///         (sinh √(−ψ) − √(−ψ))/(−ψ)^(3/2) for ψ < 0 (hyperbolic),
 ///         1/6 for ψ ≈ 0 (parabolic).
-fn stumpff_s(psi: f64) -> f64 {
+pub fn stumpff_s(psi: f64) -> f64 {
     if psi.abs() < 1e-10 {
         psi.mul_add(-1.0 / 120.0, 1.0 / 6.0)
     } else if psi > 0.0 {
@@ -136,18 +136,6 @@ fn stumpff_s(psi: f64) -> f64 {
 /// regardless of the time step — vastly faster than numerical integration
 /// for 2-body problems.
 ///
-/// # USAGE RESTRICTION — READ CAREFULLY
-///
-/// This function is for **Lambert solver internals only** (finding departure
-/// velocities as an optimization problem). It models star-only 2-body
-/// gravity and ignores all other bodies.
-///
-/// **NEVER** use this to generate trajectory waypoints, compute arrival
-/// velocities for delta-v billing, or produce any path the player sees or
-/// the ship flies. The game's physics invariant requires ALL trajectory
-/// simulation to go through REBOUND N-body (via `simulate_with_orrery`).
-/// Analytical Kepler trajectories will diverge from actual N-body physics
-/// in any system with more than one gravitating body.
 pub fn propagate_kepler(mu: f64, pos: DVec2, vel: DVec2, dt: f64) -> (DVec2, DVec2) {
     let r0 = pos.length();
     let v0_sq = vel.length_squared();

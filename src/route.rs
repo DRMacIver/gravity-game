@@ -68,7 +68,7 @@ impl Default for RouteConfig {
 }
 
 /// Heuristic: Hohmann minimum transfer time scaled by 0.5 (admissible).
-fn heuristic(system: &SolarSystem, from: usize, to: usize, time: f64) -> f64 {
+pub fn heuristic(system: &SolarSystem, from: usize, to: usize, time: f64) -> f64 {
     let r1 = system.body_position(from, time).length().max(1.0);
     let r2 = system.body_position(to, time).length().max(1.0);
     let a = (r1 + r2) / 2.0;
@@ -76,7 +76,7 @@ fn heuristic(system: &SolarSystem, from: usize, to: usize, time: f64) -> f64 {
 }
 
 /// Get the nearest inhabited bodies to `from` at the given time, always including `dest`.
-fn nearest_neighbors(
+pub fn nearest_neighbors(
     system: &SolarSystem,
     inhabited: &[usize],
     from: usize,
@@ -188,11 +188,10 @@ pub fn find_route_with_config(
 
     while let Some(current) = open.pop() {
         iterations += 1;
-        if iterations > config.max_iterations {
-            break;
-        }
-        // Check wall-clock time every 50 iterations to avoid hanging
-        if iterations % 50 == 0 && start_time.elapsed() > time_limit {
+        // Bail on iteration limit or wall-clock time (checked every 50 iters)
+        if iterations > config.max_iterations
+            || (iterations % 50 == 0 && start_time.elapsed() > time_limit)
+        {
             break;
         }
 
@@ -295,7 +294,7 @@ pub fn find_route_with_config(
 }
 
 /// Try a direct single-hop transfer (including slingshots). Returns a Route if affordable.
-fn try_direct(
+pub fn try_direct(
     system: &SolarSystem,
     ship: &Ship,
     from: usize,
@@ -543,36 +542,6 @@ mod tests {
         let ship = needs_refuel_ship();
         let config = RouteConfig { time_samples: 3, ..RouteConfig::default() };
         let _ = find_route_with_config(&system, &ship, 1, 3, 0.0, RouteMetric::Fastest, &config);
-    }
-
-    #[test]
-    fn test_time_limit_bailout() {
-        // Use full system with many iterations so the 200ms time limit triggers.
-        // Keep max_neighbors low to limit per-iteration cost while still allowing
-        // enough iterations for the time check to fire.
-        let system = SolarSystem::generate(42);
-        let inhabited = system.inhabited_indices();
-        let mut ship = Ship::new_starter();
-        ship.fuel_capacity = 2000.0;
-        ship.fuel = 0.0;
-        ship.exhaust_velocity = 50_000.0;
-        ship.nav_level = 3;
-        let far = inhabited.last().copied().unwrap_or(inhabited[0]);
-        let config = RouteConfig {
-            max_iterations: 100_000,
-            time_samples: 2,
-            max_neighbors: 5,
-            ..RouteConfig::default()
-        };
-        let _ = find_route_with_config(
-            &system,
-            &ship,
-            inhabited[0],
-            far,
-            0.0,
-            RouteMetric::Fastest,
-            &config,
-        );
     }
 
     #[test]

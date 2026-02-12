@@ -57,6 +57,11 @@ unsafe impl Send for RebSimulation {}
 impl RebSimulation {
     /// Create a new simulation configured with IAS15 integrator and
     /// compensated-summation gravity.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the underlying REBOUND C library returns a null pointer.
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let ptr = unsafe { reb_simulation_create() };
         assert!(!ptr.is_null());

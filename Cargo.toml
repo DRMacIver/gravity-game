@@ -25,6 +25,10 @@ name = "screenshot-test"
 path = "src/bin/screenshot_test.rs"
 required-features = ["gui"]
 
+[[bin]]
+name = "optimize-scenario"
+path = "src/bin/optimize_scenario.rs"
+
 [features]
 default = []
 gui = ["dep:macroquad", "dep:env_logger", "dep:png"]

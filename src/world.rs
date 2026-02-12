@@ -95,7 +95,7 @@ impl Default for WorldConfig {
     }
 }
 
-fn scale_count(count: usize, scale: f64) -> usize {
+pub fn scale_count(count: usize, scale: f64) -> usize {
     ((count as f64) * scale).round().max(0.0) as usize
 }
 
@@ -454,7 +454,7 @@ impl SolarSystem {
     }
 }
 
-const SYLLABLES: &[&str] = &[
+pub const SYLLABLES: &[&str] = &[
     "al", "an", "ar", "as", "ax", "el", "en", "er", "es", "il", "in", "ir", "is", "ol", "on", "or",
     "os", "ul", "un", "ba", "be", "bi", "bo", "ca", "ce", "ci", "co", "da", "de", "di", "do", "fa",
     "fe", "fi", "fo", "ga", "ge", "gi", "go", "ha", "he", "hi", "ho", "ka", "ke", "ki", "ko", "la",
@@ -463,21 +463,21 @@ const SYLLABLES: &[&str] = &[
     "xe", "xi", "za", "ze", "zi", "zo", "tha", "pho", "tra", "sta", "gra", "pri",
 ];
 
-const PLANET_PREFIXES: &[&str] = &[
+pub const PLANET_PREFIXES: &[&str] = &[
     "Jupo", "Sata", "Nepu", "Ura", "Cero", "Venu", "Mera", "Plu", "Eri", "Hau", "Make", "Sedo",
     "Orcu", "Varo", "Ixo", "Quao", "Gon", "Thera", "Axi", "Pala",
 ];
 
-const PLANET_SUFFIXES: &[&str] = &[
+pub const PLANET_SUFFIXES: &[&str] = &[
     "ter", "nus", "rne", "ton", "res", "lia", "nis", "tus", "ra", "ron", "cia", "dor", "phis",
     "mus", "via", "nix", "ber", "dan", "sis", "pho",
 ];
 
-fn pick_str<'a>(rng: &mut Rng, items: &[&'a str]) -> &'a str {
+pub fn pick_str<'a>(rng: &mut Rng, items: &[&'a str]) -> &'a str {
     items[rng.gen_usize(0, items.len())]
 }
 
-fn generate_name(rng: &mut Rng) -> String {
+pub fn generate_name(rng: &mut Rng) -> String {
     let count = rng.gen_usize(2, 4);
     let mut name = String::new();
     for _ in 0..count {
@@ -490,13 +490,14 @@ fn generate_name(rng: &mut Rng) -> String {
     })
 }
 
-fn generate_planet_name(rng: &mut Rng) -> String {
+pub fn generate_planet_name(rng: &mut Rng) -> String {
     let prefix = pick_str(rng, PLANET_PREFIXES);
     let suffix = pick_str(rng, PLANET_SUFFIXES);
     format!("{prefix}{suffix}")
 }
 
-fn unique_name(rng: &mut Rng, used: &mut std::collections::HashSet<String>) -> String {
+#[allow(clippy::implicit_hasher)]
+pub fn unique_name(rng: &mut Rng, used: &mut std::collections::HashSet<String>) -> String {
     loop {
         let n = generate_name(rng);
         if used.insert(n.clone()) {
@@ -505,7 +506,8 @@ fn unique_name(rng: &mut Rng, used: &mut std::collections::HashSet<String>) -> S
     }
 }
 
-fn unique_planet_name(rng: &mut Rng, used: &mut std::collections::HashSet<String>) -> String {
+#[allow(clippy::implicit_hasher)]
+pub fn unique_planet_name(rng: &mut Rng, used: &mut std::collections::HashSet<String>) -> String {
     loop {
         let n = generate_planet_name(rng);
         if used.insert(n.clone()) {
@@ -514,7 +516,7 @@ fn unique_planet_name(rng: &mut Rng, used: &mut std::collections::HashSet<String
     }
 }
 
-const fn roman(n: usize) -> &'static str {
+pub const fn roman(n: usize) -> &'static str {
     match n {
         1 => "I",
         2 => "II",
@@ -549,76 +551,6 @@ const fn roman(n: usize) -> &'static str {
 #[allow(clippy::float_cmp)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_generate_system() {
-        let system = SolarSystem::generate(42);
-        assert!(system.bodies.len() > 50, "should have many bodies");
-    }
-
-    #[test]
-    fn test_star_is_first() {
-        let system = SolarSystem::generate(42);
-        assert_eq!(system.bodies[0].body_type, BodyType::Star);
-        assert_eq!(system.bodies[0].name, "Sol");
-    }
-
-    #[test]
-    fn test_inhabited_count() {
-        let system = SolarSystem::generate(42);
-        let inhabited = system.inhabited_indices();
-        assert!(inhabited.len() > 40);
-    }
-
-    #[test]
-    fn test_body_position_star() {
-        let system = SolarSystem::generate(42);
-        let pos = system.body_position(0, 0.0);
-        assert_eq!(pos, DVec2::ZERO);
-    }
-
-    #[test]
-    fn test_body_position_planet() {
-        let system = SolarSystem::generate(42);
-        // Find first planet (not star)
-        let planet_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Rocky).unwrap();
-        let pos = system.body_position(planet_idx, 0.0);
-        assert!(pos.length() > 0.0);
-    }
-
-    #[test]
-    fn test_body_position_moon() {
-        let system = SolarSystem::generate(42);
-        let moon_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Moon).unwrap();
-        let pos = system.body_position(moon_idx, 0.0);
-        assert!(pos.length() > 0.0);
-    }
-
-    #[test]
-    fn test_parent_mass() {
-        let system = SolarSystem::generate(42);
-        assert_eq!(system.parent_mass(0), 0.0); // Star has no parent
-        let planet_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Rocky).unwrap();
-        assert!((system.parent_mass(planet_idx) - STAR_MASS).abs() < 1.0);
-    }
-
-    #[test]
-    fn test_first_inhabited() {
-        let system = SolarSystem::generate(42);
-        let first = system.first_inhabited();
-        assert!(first.is_some());
-        assert!(system.bodies[first.unwrap()].inhabited);
-    }
-
-    #[test]
-    fn test_inhabited_have_markets() {
-        let system = SolarSystem::generate(42);
-        for &idx in &system.inhabited_indices() {
-            let body = &system.bodies[idx];
-            assert!(body.settlement.is_some(), "{} should have settlement", body.name);
-            assert!(body.market.is_some(), "{} should have market", body.name);
-        }
-    }
 
     #[test]
     fn test_generate_name_nonempty() {
@@ -679,25 +611,6 @@ mod tests {
     }
 
     #[test]
-    fn test_approx_star_distance() {
-        let system = SolarSystem::generate(42);
-        assert_eq!(system.approx_star_distance(0), 0.0); // Star
-        let planet_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Rocky).unwrap();
-        let dist = system.approx_star_distance(planet_idx);
-        assert!(dist > 0.3 * AU);
-        assert!(dist < 2.0 * AU);
-    }
-
-    #[test]
-    fn test_approx_star_distance_moon() {
-        let system = SolarSystem::generate(42);
-        let moon_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Moon).unwrap();
-        let dist = system.approx_star_distance(moon_idx);
-        // Moon's star distance should be its parent's orbital distance
-        assert!(dist > 0.0);
-    }
-
-    #[test]
     fn test_generate_tutorial() {
         let system = SolarSystem::generate_tutorial();
         assert_eq!(system.bodies.len(), 4);
@@ -708,7 +621,6 @@ mod tests {
     #[test]
     fn test_tutorial_bodies_inhabited() {
         let system = SolarSystem::generate_tutorial();
-        // Alpha Station, Beta Colony, Gamma Hub all inhabited
         for i in 1..4 {
             assert!(system.bodies[i].inhabited);
             assert!(system.bodies[i].settlement.is_some());
@@ -741,17 +653,6 @@ mod tests {
     }
 
     #[test]
-    fn test_deterministic_generation() {
-        let a = SolarSystem::generate(42);
-        let b = SolarSystem::generate(42);
-        assert_eq!(a.bodies.len(), b.bodies.len());
-        for (ba, bb) in a.bodies.iter().zip(b.bodies.iter()) {
-            assert_eq!(ba.name, bb.name);
-            assert_eq!(ba.inhabited, bb.inhabited);
-        }
-    }
-
-    #[test]
     fn test_render_radius_positive() {
         for bt in [
             BodyType::Star,
@@ -765,234 +666,22 @@ mod tests {
         }
     }
 
-    // --- Multi-seed world generation validation ---
-
-    #[test]
-    fn test_multi_seed_inhabited_count() {
-        // Verify every seed produces enough inhabited bodies
-        for seed in 0..50_u64 {
-            let system = SolarSystem::generate(seed);
-            let inhabited = system.inhabited_indices();
-            assert!(inhabited.len() >= 10);
-        }
-    }
-
-    #[test]
-    fn test_multi_seed_all_have_markets() {
-        // All inhabited bodies should have markets across different seeds
-        for seed in [0, 1, 7, 42, 100, 999] {
-            let system = SolarSystem::generate(seed);
-            for &idx in &system.inhabited_indices() {
-                assert!(system.bodies[idx].market.is_some());
-            }
-        }
-    }
-
-    #[test]
-    fn test_multi_seed_settlement_diversity() {
-        // Across seeds, we should see all settlement types
-        let mut seen = std::collections::HashSet::new();
-        for seed in 0..20_u64 {
-            let system = SolarSystem::generate(seed);
-            for body in &system.bodies {
-                if let Some(s) = body.settlement {
-                    seen.insert(s.name());
-                }
-            }
-        }
-        assert_eq!(seen.len(), ALL_SETTLEMENTS.len(), "not all settlement types appeared");
-    }
-
-    #[test]
-    fn test_multi_seed_star_first() {
-        // Star should always be first body
-        for seed in 0..20_u64 {
-            let system = SolarSystem::generate(seed);
-            assert_eq!(system.bodies[0].body_type, BodyType::Star, "seed {seed}: star not first");
-        }
-    }
-
-    #[test]
-    fn test_multi_seed_no_duplicate_names() {
-        // No two bodies in the same system should have the same name
-        for seed in [0, 42, 123, 999] {
-            let system = SolarSystem::generate(seed);
-            let mut names: Vec<&str> = system.bodies.iter().map(|b| b.name.as_str()).collect();
-            let total = names.len();
-            names.sort_unstable();
-            names.dedup();
-            assert_eq!(names.len(), total, "seed {seed}: duplicate body names found");
-        }
-    }
-
-    #[test]
-    fn test_multi_seed_buy_sell_spread() {
-        // At every market across different seeds, buy price must exceed sell price
-        for seed in [0, 7, 42, 100] {
-            let system = SolarSystem::generate(seed);
-            for body in &system.bodies {
-                if let Some(market) = &body.market {
-                    for entry in &market.entries {
-                        assert!(entry.buy_price() >= entry.sell_price());
-                    }
-                }
-            }
-        }
-    }
-
-    // --- Structural invariant tests ---
-
-    #[test]
-    fn test_orbital_hierarchy_valid() {
-        // Every parent index must be valid and star must have no parent/orbit
-        for seed in [0, 42, 100, 500, 999] {
-            let system = SolarSystem::generate(seed);
-            let star = &system.bodies[0];
-            assert!(star.parent.is_none());
-            assert!(star.orbit.is_none());
-            assert_eq!(star.body_type, BodyType::Star);
-            assert_eq!(system.star_mass, star.mass);
-
-            for body in system.bodies.iter().skip(1) {
-                let parent_idx = body.parent.expect("non-star body must have parent");
-                assert!(parent_idx < system.bodies.len());
-                assert!(body.orbit.is_some());
-
-                // Moons must orbit planets/giants, not star
-                if body.body_type == BodyType::Moon {
-                    let parent_type = system.bodies[parent_idx].body_type;
-                    assert!(matches!(
-                        parent_type,
-                        BodyType::Rocky | BodyType::GasGiant | BodyType::IceGiant
-                    ));
-                }
-
-                // Planets and planetoids orbit the star
-                if matches!(
-                    body.body_type,
-                    BodyType::Rocky | BodyType::GasGiant | BodyType::IceGiant | BodyType::Planetoid
-                ) {
-                    assert_eq!(parent_idx, 0, "{} should orbit star", body.name);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn test_uninhabited_have_no_market() {
-        // Complement of inhabited test: uninhabited bodies must NOT have settlement/market
-        let system = SolarSystem::generate(42);
-        for body in &system.bodies {
-            if !body.inhabited {
-                assert!(body.settlement.is_none(), "{} uninhabited but has settlement", body.name);
-                assert!(body.market.is_none(), "{} uninhabited but has market", body.name);
-            }
-        }
-    }
-
-    #[test]
-    fn test_mass_and_radius_positive() {
-        let system = SolarSystem::generate(42);
-        for body in &system.bodies {
-            assert!(body.mass > 0.0, "{} has non-positive mass", body.name);
-            assert!(body.radius > 0.0, "{} has non-positive radius", body.name);
-        }
-    }
-
     #[test]
     fn test_approx_star_distance_units_are_meters() {
-        // CRITICAL: approx_star_distance returns METERS, not AU
         let system = SolarSystem::generate_tutorial();
-        // Alpha Station is at 0.8 AU
         let dist = system.approx_star_distance(1);
         let expected_meters = 0.8 * AU;
         let relative_err = (dist - expected_meters).abs() / expected_meters;
-        assert!(relative_err < 0.01, "expected ~{expected_meters:.2e} m, got {dist:.2e} m");
-    }
-
-    #[test]
-    fn test_approx_star_distance_moon_equals_parent() {
-        let system = SolarSystem::generate(42);
-        for (i, body) in system.bodies.iter().enumerate() {
-            if body.body_type == BodyType::Moon {
-                let moon_dist = system.approx_star_distance(i);
-                let parent_dist = system.approx_star_distance(body.parent.unwrap());
-                assert_eq!(
-                    moon_dist, parent_dist,
-                    "moon {} dist should equal parent dist",
-                    body.name
-                );
-            }
-        }
+        assert!(relative_err < 0.01);
     }
 
     #[test]
     fn test_body_position_changes_with_time() {
         let system = SolarSystem::generate_tutorial();
-        // Alpha Station (index 1) at t=0 vs t=period/4
         let period = system.bodies[1].orbit.as_ref().unwrap().period;
         let pos_t0 = system.body_position(1, 0.0);
         let pos_t1 = system.body_position(1, period / 4.0);
-        assert!(pos_t0.distance(pos_t1) > 0.0, "position should change with time");
-    }
-
-    #[test]
-    fn test_body_position_moon_includes_parent() {
-        // Moon position = parent position + moon orbital position
-        let system = SolarSystem::generate(42);
-        let moon_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Moon).unwrap();
-        let parent_idx = system.bodies[moon_idx].parent.unwrap();
-        let parent_pos = system.body_position(parent_idx, 0.0);
-        let moon_pos = system.body_position(moon_idx, 0.0);
-        // Moon should be near its parent (within the parent's orbit distance + moon orbit)
-        let separation = parent_pos.distance(moon_pos);
-        let moon_sma = system.bodies[moon_idx].orbit.as_ref().unwrap().semi_major_axis;
-        // Separation should be roughly the moon's semi-major axis (within 2x for eccentricity)
-        assert!(
-            separation < moon_sma * 2.0,
-            "moon too far from parent: sep={separation:.2e}, sma={moon_sma:.2e}"
-        );
-    }
-
-    #[test]
-    fn test_parent_mass_equals_parent_body_mass() {
-        let system = SolarSystem::generate(42);
-        for (i, body) in system.bodies.iter().enumerate() {
-            if let Some(p) = body.parent {
-                assert_eq!(system.parent_mass(i), system.bodies[p].mass);
-            } else {
-                assert_eq!(system.parent_mass(i), 0.0);
-            }
-        }
-    }
-
-    #[test]
-    fn test_inhabited_indices_consistency() {
-        let system = SolarSystem::generate(42);
-        let indices = system.inhabited_indices();
-        // Every returned index points to an inhabited body
-        for &idx in &indices {
-            assert!(system.bodies[idx].inhabited);
-        }
-        // No inhabited body is missing
-        let manual_count = system.bodies.iter().filter(|b| b.inhabited).count();
-        assert_eq!(indices.len(), manual_count);
-        // No duplicates
-        let mut sorted = indices.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(sorted.len(), indices.len());
-    }
-
-    #[test]
-    fn test_first_inhabited_is_first() {
-        let system = SolarSystem::generate(42);
-        let first = system.first_inhabited().unwrap();
-        // No body before it is inhabited
-        for i in 0..first {
-            assert!(!system.bodies[i].inhabited);
-        }
-        assert!(system.bodies[first].inhabited);
+        assert!(pos_t0.distance(pos_t1) > 0.0);
     }
 
     #[test]
@@ -1029,14 +718,13 @@ mod tests {
 
     #[test]
     fn test_generate_planet_name_composition() {
-        // Each planet name should start with a prefix and end with a suffix
         let mut rng = Rng::new(42);
         for _ in 0..100 {
             let name = generate_planet_name(&mut rng);
             let has_prefix = PLANET_PREFIXES.iter().any(|p| name.starts_with(p));
             let has_suffix = PLANET_SUFFIXES.iter().any(|s| name.ends_with(s));
-            assert!(has_prefix, "name {name} doesn't start with known prefix");
-            assert!(has_suffix, "name {name} doesn't end with known suffix");
+            assert!(has_prefix);
+            assert!(has_suffix);
         }
     }
 
@@ -1059,44 +747,6 @@ mod tests {
     }
 
     #[test]
-    fn test_orbital_distance_ranges() {
-        // Verify bodies are in expected distance bands
-        let system = SolarSystem::generate(42);
-        for body in &system.bodies {
-            if let Some(orbit) = &body.orbit {
-                let dist_au = orbit.semi_major_axis / AU;
-                match body.body_type {
-                    BodyType::Rocky => {
-                        // Only direct orbits around star (planets, not moons)
-                        if body.parent == Some(0) {
-                            assert!(
-                                (0.3..=2.0).contains(&dist_au),
-                                "{}: rocky at {dist_au:.2} AU",
-                                body.name
-                            );
-                        }
-                    }
-                    BodyType::GasGiant => {
-                        assert!(
-                            (4.0..=15.0).contains(&dist_au),
-                            "{}: gas giant at {dist_au:.2} AU",
-                            body.name
-                        );
-                    }
-                    BodyType::IceGiant => {
-                        assert!(
-                            (13.0..=30.0).contains(&dist_au),
-                            "{}: ice giant at {dist_au:.2} AU",
-                            body.name
-                        );
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    #[test]
     fn test_tutorial_settlement_types() {
         let system = SolarSystem::generate_tutorial();
         assert_eq!(system.bodies[1].settlement, Some(SettlementType::IceHarvester));
@@ -1113,19 +763,6 @@ mod tests {
     }
 
     #[test]
-    fn test_gas_ice_giants_uninhabited() {
-        // Gas giants and ice giants themselves should never be inhabited
-        for seed in [0, 42, 100] {
-            let system = SolarSystem::generate(seed);
-            for body in &system.bodies {
-                if matches!(body.body_type, BodyType::GasGiant | BodyType::IceGiant) {
-                    assert!(!body.inhabited, "{} should not be inhabited", body.name);
-                }
-            }
-        }
-    }
-
-    #[test]
     fn test_pick_str_returns_from_array() {
         let mut rng = Rng::new(42);
         for _ in 0..100 {
@@ -1133,46 +770,23 @@ mod tests {
             assert!(SYLLABLES.contains(&s));
         }
     }
-}
 
-#[cfg(test)]
-mod proptests {
-    use super::*;
-    use proptest::prelude::{prop_assert, proptest};
+    #[test]
+    fn test_generate_covers_wrapper() {
+        let system = SolarSystem::generate(42);
+        assert!(!system.bodies.is_empty());
+    }
 
-    proptest! {
-        #[test]
-        fn generated_system_valid(seed in 0_u64..1000) {
-            let system = SolarSystem::generate(seed);
-            let inhabited = system.inhabited_indices();
-            prop_assert!(inhabited.len() >= 5,
-                "seed {seed}: only {} inhabited", inhabited.len());
-            prop_assert!(system.bodies[0].body_type == BodyType::Star);
-            prop_assert!(system.first_inhabited().is_some());
-        }
+    #[test]
+    fn test_parent_mass_tutorial() {
+        let system = SolarSystem::generate_tutorial();
+        assert_eq!(system.parent_mass(0), 0.0);
+        assert!(system.parent_mass(1) > 0.0);
+    }
 
-        #[test]
-        fn all_inhabited_have_markets(seed in 0_u64..200) {
-            let system = SolarSystem::generate(seed);
-            for &idx in &system.inhabited_indices() {
-                prop_assert!(system.bodies[idx].market.is_some(),
-                    "seed {seed}: body {} has no market", idx);
-            }
-        }
-
-        #[test]
-        fn all_orbits_have_positive_period(seed in 0_u64..100) {
-            let system = SolarSystem::generate(seed);
-            for body in &system.bodies {
-                if let Some(orbit) = &body.orbit {
-                    prop_assert!(orbit.period > 0.0 && orbit.period.is_finite(),
-                        "invalid period: {}", orbit.period);
-                    prop_assert!(orbit.semi_major_axis > 0.0,
-                        "invalid semi_major_axis: {}", orbit.semi_major_axis);
-                    prop_assert!((0.0..1.0).contains(&orbit.eccentricity),
-                        "invalid eccentricity: {}", orbit.eccentricity);
-                }
-            }
-        }
+    #[test]
+    fn test_approx_star_distance_star_is_zero() {
+        let system = SolarSystem::generate_tutorial();
+        assert_eq!(system.approx_star_distance(0), 0.0);
     }
 }

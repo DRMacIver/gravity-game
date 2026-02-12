@@ -1,0 +1,150 @@
+//! Slow correctness tests for scenario gameplay.
+//!
+//! These tests exercise the full transfer computation pipeline
+//! and are too expensive for the coverage test suite.
+
+use gravity_game::scenario_data::load_slingshot_params;
+use gravity_game::test_support::*;
+
+#[test]
+fn test_slingshot_scenario_geometry() {
+    let params = load_slingshot_params();
+    let game = build_slingshot_scenario();
+    assert_eq!(game.system.bodies.len(), 4);
+    assert_eq!(game.system.bodies[0].body_type, BodyType::Star);
+    assert_eq!(game.system.bodies[1].body_type, BodyType::Rocky);
+    assert_eq!(game.system.bodies[2].body_type, BodyType::GasGiant);
+    assert_eq!(game.system.bodies[3].body_type, BodyType::Rocky);
+    assert!(game.system.bodies[1].inhabited);
+    assert!(!game.system.bodies[2].inhabited);
+    assert!(game.system.bodies[3].inhabited);
+    let r1 = game.system.approx_star_distance(1) / AU;
+    let r2 = game.system.approx_star_distance(2) / AU;
+    let r3 = game.system.approx_star_distance(3) / AU;
+    assert!((r1 - 1.0).abs() < 0.1);
+    assert!((r2 - params.jove_dist_au).abs() < 0.5);
+    assert!((r3 - params.frontier_dist_au).abs() < 1.0);
+}
+
+#[test]
+fn test_slingshot_scenario_has_slingshot_option() {
+    let game = build_slingshot_scenario();
+    assert_eq!(game.system.bodies[2].body_type, BodyType::GasGiant);
+    assert!(game.system.bodies[2].orbit.is_some());
+    let options = compute_slingshot_transfers(&game.system, &game.ship, 1, 3, 0.0);
+    assert!(!options.is_empty());
+    assert!(options[0].label.contains("Jove"));
+}
+
+#[test]
+fn test_slingshot_scenario_has_direct_option() {
+    let game = build_slingshot_scenario();
+    let options = compute_transfers(&game.system, &game.ship, 1, 3, 0.0);
+    assert!(!options.is_empty());
+}
+
+#[test]
+fn test_slingshot_scenario_select_destination_includes_slingshots() {
+    let mut game = build_slingshot_scenario();
+    assert_eq!(game.docked_at, Some(1));
+    assert!(matches!(game.state, GameState::Docked));
+
+    game.select_destination(3);
+
+    if let GameState::TransferSelect { options, .. } = &game.state {
+        let has_slingshot = options.iter().any(|o| o.label.contains("Jove"));
+        assert!(has_slingshot);
+        let slingshot = options.iter().find(|o| o.label.contains("Jove")).unwrap();
+        assert_eq!(slingshot.via_body, Some(2));
+
+        let jove_rank = options.iter().position(|o| o.label.contains("Jove")).unwrap();
+        assert_eq!(jove_rank, 0);
+
+        let r_via = game.system.approx_star_distance(2).max(1.0);
+        let jove_mass = game.system.bodies[2].mass;
+        let soi = r_via * (jove_mass / game.system.star_mass).powf(0.4);
+        let depart_time = slingshot.wait_time;
+        let travel_time = slingshot.travel_time;
+        let mut min_dist = f64::INFINITY;
+        let mut check_orrery = Orrery::new(&game.system, depart_time);
+        let n_samples = 1000;
+        let dt = travel_time / f64::from(n_samples);
+        let wps = slingshot.trajectory.waypoints();
+        for _ in 0..=n_samples {
+            let jove_pos = check_orrery.body_position(2);
+            for wp in wps {
+                let d = wp.distance(jove_pos);
+                if d < min_dist {
+                    min_dist = d;
+                }
+            }
+            check_orrery.step(dt);
+        }
+        assert!(min_dist < soi * 2.0);
+    } else {
+        unreachable!()
+    }
+}
+
+#[test]
+fn test_slingshot_is_cheapest() {
+    let game = build_slingshot_scenario();
+    let direct = compute_transfers(&game.system, &game.ship, 1, 3, 0.0);
+    let slingshots = compute_slingshot_transfers(&game.system, &game.ship, 1, 3, 0.0);
+    let cheapest_direct = direct.first().unwrap();
+    assert!(!cheapest_direct.affordable);
+    let cheapest_slingshot = slingshots.first().unwrap();
+    assert!(cheapest_slingshot.affordable);
+    assert!(cheapest_slingshot.fuel_required < game.ship.fuel);
+}
+
+#[test]
+fn test_slingshot_scenario_full_playthrough() {
+    let mut game = build_slingshot_scenario();
+    assert_eq!(game.docked_at, Some(1));
+
+    let direct = compute_transfers(&game.system, &game.ship, 1, 3, 0.0);
+    let slingshots = compute_slingshot_transfers(&game.system, &game.ship, 1, 3, 0.0);
+    assert!(!direct.first().unwrap().affordable);
+    assert!(slingshots.first().unwrap().affordable);
+
+    game.select_destination(3);
+
+    let sling_idx = if let GameState::TransferSelect { ref options, .. } = game.state {
+        let idx = options.iter().position(|o| o.label.contains("Jove")).unwrap();
+        assert!(options[idx].affordable);
+        idx
+    } else {
+        unreachable!()
+    };
+    if let GameState::TransferSelect { ref mut selected, .. } = game.state {
+        *selected = sling_idx;
+    }
+
+    let (trajectory_endpoint, travel_time) =
+        if let GameState::TransferSelect { ref options, .. } = game.state {
+            let opt = &options[sling_idx];
+            (opt.trajectory.endpoint(), opt.travel_time)
+        } else {
+            unreachable!()
+        };
+
+    game.launch_transfer();
+    assert!(matches!(game.state, GameState::InTransit { .. }));
+
+    game.time_warp = travel_time;
+    game.update(1.001);
+
+    let orrery_body_pos = game.orrery.body_position(3);
+    let body_r = orrery_body_pos.length().max(1.0);
+
+    let orrery_error = trajectory_endpoint.distance(orrery_body_pos) / body_r;
+    assert!(
+        orrery_error < 0.15,
+        "trajectory endpoint is {:.1}% of orbital radius from orrery body position",
+        orrery_error * 100.0
+    );
+
+    assert!(matches!(game.state, GameState::Docked));
+    assert_eq!(game.docked_at, Some(3));
+}

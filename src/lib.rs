@@ -7,6 +7,8 @@
 // Game logic modules are consumed via the feature-gated `run()` entry point and tests.
 // Items used only in tests or reserved for future use appear as dead code.
 #![allow(dead_code)]
+// test_support re-exports pub items from private modules — suppress missing_docs.
+#![allow(missing_docs)]
 
 mod economy;
 mod game;
@@ -20,6 +22,8 @@ mod render;
 mod rng;
 mod route;
 mod scenario;
+/// Externalized scenario parameters and optimizer.
+pub mod scenario_data;
 mod ship;
 mod ship_position;
 mod transfer;
@@ -136,6 +140,72 @@ pub fn window_conf() -> macroquad::prelude::Conf {
         fullscreen: true,
         ..Default::default()
     }
+}
+
+/// Re-exports for integration tests in the `tests/` directory.
+#[doc(hidden)]
+pub mod test_support {
+    // --- orbit ---
+    pub use crate::orbit::{
+        eccentric_to_true, orbital_speed, propagate_kepler, solve_kepler, sphere_of_influence,
+        stumpff_c, stumpff_s, OrbitalElements, AU, G,
+    };
+
+    // --- transfer ---
+    pub use crate::transfer::{
+        compute_single_slingshot, compute_slingshot_transfers, compute_transfers,
+        correct_departure_for_nbody, departure_velocity, escape_delta_v, find_min_energy_time,
+        integrate_endpoint, integrate_velocity, newton_lambert, orrery_body_position_at,
+        prograde_direction, simulate_endpoint_nbody, simulate_transfer, simulate_with_orrery,
+        solve_lambert, star_orbiting_ancestor, BurnMarker, Trajectory, TransferOption,
+        MAX_SAMPLE_DT, NUM_SAMPLES,
+    };
+
+    // --- orrery ---
+    pub use crate::orrery::{is_significant, Orrery};
+
+    // --- world ---
+    pub use crate::world::{
+        generate_name, generate_planet_name, pick_str, roman, scale_count, unique_name,
+        unique_planet_name, Body, BodyType, SolarSystem, WorldConfig, PLANET_PREFIXES,
+        PLANET_SUFFIXES, SYLLABLES,
+    };
+
+    // --- game ---
+    pub use crate::game::{
+        Camera, DragState, Game, GameConfig, GameState, Modal, NewGameSettings, NotificationLevel,
+        PendingTrade, SuggestedTransfer, UiPanel,
+    };
+
+    // --- economy ---
+    pub use crate::economy::{
+        EconomyConfig, Market, ProcessingRecipe, Resource, SettlementType, ALL_RESOURCES,
+        ALL_SETTLEMENTS,
+    };
+
+    // --- ship ---
+    pub use crate::ship::{
+        cargo_capacity, engine_ve, fuel_capacity, nav_options, CargoItem, Ship, ShipConfig,
+        UpgradeType,
+    };
+
+    // --- route ---
+    pub use crate::route::{
+        find_route, find_route_with_config, heuristic, nearest_neighbors, try_direct, Route,
+        RouteConfig, RouteHop, RouteMetric,
+    };
+
+    // --- rng ---
+    pub use crate::rng::Rng;
+
+    // --- rebound_ffi ---
+    pub use crate::rebound_ffi::RebSimulation;
+
+    // --- ship_position ---
+    pub use crate::ship_position::ShipPosition;
+
+    // --- scenario ---
+    pub use crate::scenario::{build_slingshot_scenario, scenarios, Scenario};
 }
 
 /// Re-exports for the screenshot integration test binary.

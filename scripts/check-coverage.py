@@ -189,6 +189,15 @@ def run_coverage() -> Path:
         "Running dump-transfer binary",
     )
 
+    # Step 5b: Run optimize-scenario binary (covers optimize_scenario.rs)
+    run_command(
+        [
+            "cargo", "llvm-cov", "run", "--no-report",
+            "--bin", "optimize-scenario",
+        ],
+        "Running optimize-scenario binary",
+    )
+
     # Step 6: Merge all profdata and generate combined LCOV report
     run_command(
         [

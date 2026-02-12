@@ -191,7 +191,19 @@ build:
 build-release:
 	cargo build --release
 
-# Run tests
+# Run fast unit tests (<30s, runs under coverage)
+test-fast *ARGS:
+	cargo test --lib {{ARGS}}
+
+# Run integration tests from tests/ directory (excludes #[ignore])
+test-integration *ARGS:
+	cargo test --tests {{ARGS}}
+
+# Run slow E2E tests (release mode, #[ignore] only)
+test-slow *ARGS:
+	cargo test --release --tests -- --ignored {{ARGS}}
+
+# Run all tests (fast + integration, excludes slow #[ignore])
 test *ARGS:
 	cargo test {{ARGS}}
 
@@ -232,8 +244,8 @@ lint: check-bin-size
 format:
 	cargo fmt
 
-# Run all checks (lint + tests with 100% coverage)
-check: lint test-cov
+# Run all checks (lint + coverage + integration tests)
+check: lint test-cov test-integration
 
 # Clean build artifacts
 clean:
@@ -265,6 +277,10 @@ screenshot-update:
 	SNAPSHOT_UPDATE=1 xvfb-run -a -s "-screen 0 1920x1080x24" \
 		target/release/screenshot-test
 	echo "Golden snapshots updated"
+
+# Run scenario optimizer to update parameter files
+optimize:
+	cargo run --release --bin optimize-scenario
 
 # Run the game (requires gui feature and display)
 run *ARGS:
