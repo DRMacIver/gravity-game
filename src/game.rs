@@ -9,10 +9,7 @@ use crate::orrery::Orrery;
 use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
 use crate::ship::{Ship, ShipConfig, UpgradeType};
-use crate::ship_position::ShipPosition;
-use crate::transfer::{
-    compute_slingshot_transfers, compute_transfers, correct_departure_for_nbody, TransferOption,
-};
+use crate::transfer::{compute_slingshot_transfers, compute_transfers, TransferOption};
 use crate::world::{SolarSystem, WorldConfig};
 
 #[allow(missing_docs)]
@@ -280,8 +277,8 @@ pub enum GameState {
         to: usize,
         transfer: TransferOption,
         elapsed: f64,
-        /// The physics-simulated path, computed at departure using the
-        /// same [`ShipPosition::step`] + orrery integration used everywhere.
+        /// The REBOUND N-body simulated path from transfer computation.
+        /// Every waypoint comes from Velocity Verlet under REBOUND gravity.
         /// This is what gets drawn and what determines the ship's position.
         actual_path: Vec<DVec2>,
     },
@@ -777,37 +774,14 @@ impl Game {
                 self.time += option.wait_time;
                 self.orrery = Orrery::new(&self.system, self.time);
                 debug!("Launching transfer to {dest_name}");
-                let dep_pos = self.orrery.body_position(from);
 
-                // Pre-simulate the full transit using real physics.
-                // For direct transfers: correct departure velocity for N-body
-                // effects, then simulate with the orrery to get the actual path.
-                // For slingshots: use the pre-computed trajectory (already
-                // simulated with N-body orrery physics for the flyby legs).
-                let actual_path = if option.via_body.is_some() {
-                    // Slingshot: trajectory already computed with N-body orrery
-                    option.trajectory.waypoints().to_vec()
-                } else {
-                    // Direct: correct departure velocity for N-body, then simulate
-                    let corrected_vel = correct_departure_for_nbody(
-                        &self.orrery,
-                        dep_pos,
-                        to,
-                        option.departure_vel,
-                        travel_time,
-                    );
-                    let steps = (travel_time / 3600.0).ceil().max(1.0) as i32;
-                    let dt = travel_time / f64::from(steps);
-                    let mut orrery_sim = self.orrery.clone();
-                    let mut ship = ShipPosition::new(dep_pos, corrected_vel);
-                    let mut path = Vec::with_capacity(steps as usize + 1);
-                    path.push(dep_pos);
-                    for _ in 0..steps {
-                        ship.step(&mut orrery_sim, DVec2::ZERO, dt);
-                        path.push(ship.position());
-                    }
-                    path
-                };
+                // =============================================================
+                // PHYSICS INVARIANT: The trajectory was already simulated
+                // through REBOUND N-body in compute_transfers /
+                // compute_slingshot_transfers. Use it directly. DO NOT
+                // re-simulate, re-correct, or substitute analytical paths.
+                // =============================================================
+                let actual_path = option.trajectory.waypoints().to_vec();
 
                 self.state = GameState::InTransit {
                     from,

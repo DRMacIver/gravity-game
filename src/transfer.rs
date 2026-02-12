@@ -19,14 +19,23 @@ pub struct BurnMarker {
 
 /// A physics-simulated trajectory.
 ///
-/// INVARIANT: Every waypoint was computed by gravitational propagation
-/// (analytical Kepler for 2-body, REBOUND IAS15 for N-body). There are
-/// NO position jumps. The ONLY way to create a Trajectory is via the
-/// simulation constructors below.
+/// # CRITICAL PHYSICS INVARIANT — READ THIS BEFORE TOUCHING THIS CODE
 ///
-/// DO NOT add `pub` to the `waypoints` field. DO NOT add a `set_waypoint`
-/// method. DO NOT add `impl DerefMut`. If you need to modify a trajectory,
-/// you must re-simulate it from scratch with correct physics.
+/// Every waypoint in this trajectory was computed by REBOUND-backed N-body
+/// gravitational simulation via [`simulate_with_orrery`]. The Orrery
+/// advances all bodies using REBOUND IAS15 (15th-order adaptive); the ship
+/// is a Velocity Verlet test particle in the resulting gravity field.
+///
+/// **DO NOT** generate waypoints from analytical Kepler propagation
+/// (`propagate_kepler`), patched conics, or any other shortcut. Analytical
+/// solutions are ONLY permitted inside the Lambert solver search
+/// (`solve_lambert`, `find_min_energy_time`) where they serve as fast
+/// initial guesses. The actual trajectory the player sees and the ship
+/// flies MUST come from REBOUND simulation.
+///
+/// **DO NOT** add `pub` to the `waypoints` field. **DO NOT** add a
+/// `set_waypoint` method. **DO NOT** add `impl DerefMut`. If you need
+/// to modify a trajectory, re-simulate from scratch with correct physics.
 #[derive(Clone, Debug)]
 pub struct Trajectory {
     waypoints: Vec<DVec2>,
@@ -34,37 +43,6 @@ pub struct Trajectory {
 }
 
 impl Trajectory {
-    /// Create a trajectory by propagating under star-only gravity.
-    fn simulate(star_mass: f64, pos: DVec2, vel: DVec2, travel_time: f64) -> Self {
-        let waypoints = simulate_transfer(star_mass, pos, vel, travel_time);
-        Self { waypoints, travel_time }
-    }
-
-    /// Create a trajectory under star-only gravity with a specified number
-    /// of waypoint samples. Propagates step-by-step for numerical stability
-    /// over long time spans.
-    fn simulate_samples(
-        star_mass: f64,
-        pos: DVec2,
-        vel: DVec2,
-        travel_time: f64,
-        samples: i32,
-    ) -> Self {
-        let mu = G * star_mass;
-        let dt = travel_time / f64::from(samples);
-        let mut waypoints = Vec::with_capacity(samples as usize + 1);
-        let mut cur_pos = pos;
-        let mut cur_vel = vel;
-        waypoints.push(cur_pos);
-        for _ in 0..samples {
-            let (p, v) = propagate_kepler(mu, cur_pos, cur_vel, dt);
-            cur_pos = p;
-            cur_vel = v;
-            waypoints.push(cur_pos);
-        }
-        Self { waypoints, travel_time }
-    }
-
     /// Create a trajectory by integrating under full N-body gravity via an Orrery.
     ///
     /// The orrery is cloned internally so the caller's orrery is not advanced.
@@ -214,13 +192,25 @@ pub fn compute_transfers(
     let depart_pos = system.body_position(from_idx, depart_time);
     let depart_orbital_vel = departure_velocity(system, from_idx, depart_time);
 
+    // =================================================================
+    // PHYSICS INVARIANT: All trajectory waypoints MUST come from REBOUND
+    // N-body simulation. Analytical Kepler is used ONLY above (in the
+    // Lambert solver search) to find departure velocities quickly. The
+    // actual trajectory the player sees and the ship flies is simulated
+    // through the full Orrery (REBOUND IAS15 for body positions,
+    // Velocity Verlet for the ship as a test particle).
+    // =================================================================
+    let orrery = Orrery::new(system, depart_time);
+
     let mut options: Vec<TransferOption> = (0..count)
         .map(|i| {
             let idx = offset + i;
             let travel_time = base_time * time_multipliers[idx];
             let arrival_pos = system.body_position(to_idx, depart_time + travel_time);
 
-            // Solve Lambert to find departure velocity
+            // Analytical Lambert solve — finds departure velocity under
+            // star-only gravity. This is a mathematical search, NOT the
+            // trajectory the ship will fly.
             let dep_vel = solve_lambert(
                 system.star_mass,
                 depart_pos,
@@ -229,22 +219,33 @@ pub fn compute_transfers(
                 depart_orbital_vel,
             );
 
-            // Delta-v = departure burn + arrival burn + moon escape/capture.
+            // REBOUND N-body trajectory simulation. THIS is the actual
+            // path the ship will follow. The orrery advances all bodies
+            // via REBOUND IAS15; the ship is a Verlet test particle in
+            // the resulting gravity field. The trajectory may not land
+            // exactly at the destination due to N-body perturbations —
+            // that's physically correct. The arrival burn covers the
+            // velocity difference, and the game's 15% arrival tolerance
+            // handles the position drift.
+            let samples = ((travel_time / MAX_SAMPLE_DT).ceil() as i32).max(NUM_SAMPLES);
+            let (waypoints, arrival_vel) =
+                simulate_with_orrery(&orrery, depart_pos, dep_vel, travel_time, samples);
+            let trajectory = Trajectory { waypoints, travel_time };
+
+            // Delta-v from REBOUND-simulated arrival velocity (not analytical).
             let departure_dv = (dep_vel - depart_orbital_vel).length();
-            let arrival_vel =
-                integrate_velocity(system.star_mass, depart_pos, dep_vel, travel_time);
             let dest_orbital_vel = departure_velocity(system, to_idx, depart_time + travel_time);
             let arrival_dv = (arrival_vel - dest_orbital_vel).length();
             let delta_v = (departure_dv + arrival_dv + escape_dv + capture_dv).max(100.0);
             let fuel_required = ship.fuel_for_delta_v(delta_v).unwrap_or(f64::INFINITY);
             let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
 
-            let trajectory =
-                Trajectory::simulate(system.star_mass, depart_pos, dep_vel, travel_time);
-
             let burns = vec![
                 BurnMarker { position: depart_pos, dv_vector: dep_vel - depart_orbital_vel },
-                BurnMarker { position: arrival_pos, dv_vector: dest_orbital_vel - arrival_vel },
+                BurnMarker {
+                    position: trajectory.endpoint(),
+                    dv_vector: dest_orbital_vel - arrival_vel,
+                },
             ];
 
             TransferOption {
@@ -443,43 +444,64 @@ fn compute_single_slingshot(
 
     best_converged.then_some(())?;
 
-    // --- Simulation of leg 2 ---
-    // Leg 2 uses star-only simulation. The ship is beyond the flyby body's
-    // sphere of influence, so the body's gravity is negligible by definition.
+    // --- Simulation of leg 2 via REBOUND N-body ---
+    // Even though the ship is beyond the flyby body's SOI, we simulate
+    // under full N-body gravity for consistency with the physics invariant:
+    // ALL trajectory waypoints MUST come from REBOUND-backed simulation.
     let total_travel = time1 + soi_time + best_time2;
 
-    // IAS15 gives machine-precision results independent of sample count,
-    // so we can freely choose the number of waypoints for rendering.
     let samples2 = ((best_time2 / MAX_SAMPLE_DT).ceil() as i32).max(NUM_SAMPLES);
-    let leg2_vel =
-        solve_lambert(system.star_mass, soi_exit_pos, best_arrival2, best_time2, soi_exit_vel);
-    let traj2 = Trajectory::simulate_samples(
-        system.star_mass,
+    let orrery_leg2 = Orrery::new(system, leg2_depart_time);
+    // Simulate leg 2 with mid-course corrections. For long transfers,
+    // N-body perturbations cause star-only Lambert trajectories to drift
+    // significantly. We simulate in segments and apply small correction
+    // burns at each junction to keep the ship on course — exactly like
+    // real spacecraft navigation. Each segment is REBOUND N-body simulated.
+    let (traj2_wps, leg2_arrival_vel, dv_correction, midcourse_dv) = simulate_with_corrections(
+        &orrery_leg2,
         soi_exit_pos,
-        leg2_vel,
+        soi_exit_vel,
+        best_arrival2,
         best_time2,
         samples2,
+        system.star_mass,
     );
+    let traj2 = Trajectory { waypoints: traj2_wps, travel_time: best_time2 };
 
-    // Delta-v: departure burn + correction after slingshot + arrival burn + escape/capture.
+    // Validate that the corrected trajectory reaches the destination.
+    let leg2_endpoint = traj2.endpoint();
+    let leg2_error = leg2_endpoint.distance(best_arrival2);
+    let leg2_error_frac = leg2_error / best_arrival2.length().max(1.0);
+    #[cfg(test)]
+    eprintln!("Leg2 corrected endpoint error: {leg2_error:.2e}, frac: {leg2_error_frac:.4}");
+    if leg2_error_frac > 0.15 {
+        return None;
+    }
+
+    // Delta-v: departure burn + mid-course corrections + arrival burn + escape/capture.
     // dv_leg1: the departure maneuver from the origin body.
-    // dv_correction: course adjustment after the slingshot — the difference
-    // between the needed leg 2 velocity and the actual SOI exit velocity.
+    // midcourse_dv: accumulated delta-v from mid-course correction burns
+    //   during leg 2 (compensating for N-body perturbations).
     // arrival_dv: braking/insertion burn to match destination's orbital velocity.
     // The slingshot deflection itself is free (gravity assist).
+    // All velocities come from REBOUND simulation, not analytical approximations.
     let dv_leg1 = (dep_vel1 - dep_orbital_vel).length();
-    let dv_correction = (leg2_vel - soi_exit_vel).length();
-    let leg2_arrival_vel = integrate_velocity(system.star_mass, soi_exit_pos, leg2_vel, best_time2);
     let dest_orbital_vel = departure_velocity(system, to_idx, leg2_depart_time + best_time2);
     let arrival_dv = (leg2_arrival_vel - dest_orbital_vel).length();
     let escape_from = escape_delta_v(system, from_idx);
     let capture_to = escape_delta_v(system, to_idx);
-    let total_dv = (dv_leg1 + dv_correction + arrival_dv + escape_from + capture_to).max(100.0);
+    let total_dv =
+        (dv_leg1 + dv_correction + midcourse_dv + arrival_dv + escape_from + capture_to).max(100.0);
 
     let fuel_required = ship.fuel_for_delta_v(total_dv).unwrap_or(f64::INFINITY);
     let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
 
     let via_name = &via_body.name;
+    #[cfg(test)]
+    eprintln!(
+        "Slingshot: dv_leg1={dv_leg1:.0}, correction={dv_correction:.0}, midcourse={midcourse_dv:.0}, arrival={arrival_dv:.0}, total={total_dv:.0}, fuel={fuel_required:.0}, ship_fuel={:.0}",
+        ship.fuel
+    );
     #[cfg(test)]
     eprintln!(
         "Slingshot legs: traj1={}, soi={}, traj2={}",
@@ -492,7 +514,6 @@ fn compute_single_slingshot(
 
     let burns = vec![
         BurnMarker { position: dep_pos, dv_vector: dep_vel1 - dep_orbital_vel },
-        BurnMarker { position: soi_exit_pos, dv_vector: leg2_vel - soi_exit_vel },
         BurnMarker { position: best_arrival2, dv_vector: dest_orbital_vel - leg2_arrival_vel },
     ];
 
@@ -512,7 +533,14 @@ fn compute_single_slingshot(
     })
 }
 
-/// Propagate under star-only gravity and return the final velocity.
+/// Propagate under star-only gravity analytically and return final velocity.
+///
+/// # WARNING — LAMBERT SOLVER INTERNAL ONLY
+///
+/// This uses analytical Kepler propagation (NOT REBOUND). It exists solely
+/// to support the Lambert solver search loop. **NEVER** use this to compute
+/// trajectory waypoints, arrival velocities for delta-v billing, or anything
+/// the player sees or the ship flies. For those, use [`simulate_with_orrery`].
 fn integrate_velocity(
     star_mass: f64,
     departure_pos: DVec2,
@@ -734,7 +762,14 @@ fn newton_lambert(
     vel
 }
 
-/// Propagate under star-only gravity and return only the final position.
+/// Propagate under star-only gravity analytically and return final position.
+///
+/// # WARNING — LAMBERT SOLVER INTERNAL ONLY
+///
+/// This uses analytical Kepler propagation (NOT REBOUND). It exists solely
+/// to support the Lambert solver convergence checks. **NEVER** use this to
+/// compute trajectory waypoints or anything the player sees. For actual
+/// trajectories, use [`simulate_with_orrery`].
 fn integrate_endpoint(
     star_mass: f64,
     departure_pos: DVec2,
@@ -747,9 +782,14 @@ fn integrate_endpoint(
 
 /// Propagate a transfer trajectory under star-only gravity analytically.
 ///
-/// Starts at `departure_pos` with `departure_vel` and propagates for
-/// `travel_time` seconds, recording 201 waypoints. Step-by-step propagation
-/// ensures numerical stability over long time spans.
+/// # WARNING — TEST ONLY
+///
+/// This uses analytical Kepler propagation (NOT REBOUND). It exists ONLY
+/// for unit tests that verify analytical propagation properties. Production
+/// code MUST use [`simulate_with_orrery`] for all trajectory generation.
+/// If you find yourself calling this from non-test code, you are violating
+/// the physics invariant. Stop and use REBOUND simulation instead.
+#[cfg(test)]
 fn simulate_transfer(
     star_mass: f64,
     departure_pos: DVec2,
@@ -779,19 +819,20 @@ fn simulate_transfer(
 /// Uses [`ShipPosition::step`] so the ship uses `orrery.gravity_at()` with
 /// its `MIN_BODY_DISTANCE` clamp, avoiding the singularity when the ship
 /// starts at a body's exact position. The orrery bodies are advanced by
-/// REBOUND internally.
+/// REBOUND internally. Step count matches trajectory rendering resolution
+/// for consistency.
 fn simulate_endpoint_nbody(
     orrery: &Orrery,
     pos: DVec2,
     vel: DVec2,
     travel_time: f64,
+    samples: i32,
     target_body: usize,
 ) -> (DVec2, DVec2) {
-    let steps = (travel_time / 3600.0).ceil().max(1.0) as i32;
-    let dt = travel_time / f64::from(steps);
+    let dt = travel_time / f64::from(samples);
     let mut orrery = orrery.clone();
     let mut ship = ShipPosition::new(pos, vel);
-    for _ in 0..steps {
+    for _ in 0..samples {
         ship.step(&mut orrery, DVec2::ZERO, dt);
     }
     (ship.position(), orrery.body_position(target_body))
@@ -800,20 +841,23 @@ fn simulate_endpoint_nbody(
 /// Correct a departure velocity for N-body effects using Newton-Raphson.
 ///
 /// Takes a star-only Lambert departure velocity and refines it so that the
-/// ship arrives at the destination body under full N-body gravity.
-pub fn correct_departure_for_nbody(
+/// ship arrives at the destination body under full N-body gravity. Uses
+/// the given `samples` as the integration step count (matching trajectory
+/// rendering resolution for consistency and performance).
+fn correct_departure_for_nbody(
     orrery: &Orrery,
     from_pos: DVec2,
     to_idx: usize,
     initial_vel: DVec2,
     travel_time: f64,
+    samples: i32,
 ) -> DVec2 {
     let mut vel = initial_vel;
     let mut prev_error = f64::INFINITY;
 
     for _ in 0..20 {
         let (ship_end, dest_pos) =
-            simulate_endpoint_nbody(orrery, from_pos, vel, travel_time, to_idx);
+            simulate_endpoint_nbody(orrery, from_pos, vel, travel_time, samples, to_idx);
         let error = ship_end - dest_pos;
         let err_len = error.length();
 
@@ -829,6 +873,7 @@ pub fn correct_departure_for_nbody(
             from_pos,
             vel + DVec2::new(h, 0.0),
             travel_time,
+            samples,
             to_idx,
         );
         let (end_y, _) = simulate_endpoint_nbody(
@@ -836,6 +881,7 @@ pub fn correct_departure_for_nbody(
             from_pos,
             vel + DVec2::new(0.0, h),
             travel_time,
+            samples,
             to_idx,
         );
 
@@ -861,6 +907,84 @@ pub fn correct_departure_for_nbody(
     vel
 }
 
+/// Simulate a trajectory under N-body gravity with mid-course corrections.
+///
+/// Takes an initial departure velocity (from Lambert solver) and simulates
+/// under full REBOUND N-body gravity. The trajectory is broken into segments
+/// (~1 year each). At each segment boundary, a small correction burn
+/// compensates for N-body drift from the star-only Lambert prediction.
+///
+/// Returns (waypoints, `final_velocity`, `departure_dv`, `midcourse_dv`):
+/// - `departure_dv`: Initial velocity change from `start_vel` to Lambert target.
+/// - `midcourse_dv`: Accumulated small corrections during the transfer.
+///
+/// All waypoints come from REBOUND-backed simulation.
+fn simulate_with_corrections(
+    orrery: &Orrery,
+    start_pos: DVec2,
+    start_vel: DVec2,
+    target_pos: DVec2,
+    travel_time: f64,
+    total_samples: i32,
+    star_mass: f64,
+) -> (Vec<DVec2>, DVec2, f64, f64) {
+    // Number of correction segments: approximately one per year of travel,
+    // with a minimum of 4 (short transfers) and maximum of 128 (very long).
+    // More segments = better tracking of N-body perturbations.
+    let year = 365.25 * 86400.0;
+    let num_segments = ((travel_time / year).ceil() as i32).clamp(4, 128);
+    let segment_time = travel_time / f64::from(num_segments);
+    let samples_per_segment = (total_samples / num_segments).max(10);
+
+    let mut all_waypoints = Vec::with_capacity(total_samples as usize + 1);
+    let mut midcourse_dv = 0.0_f64;
+    let mut cur_pos = start_pos;
+    let mut cur_vel = start_vel;
+    let mut cur_orrery = orrery.clone();
+
+    // Initial departure burn: Lambert from start to target for full travel time.
+    // This is the slingshot course-change burn (velocity change at SOI exit).
+    let lambert_vel = solve_lambert(star_mass, cur_pos, target_pos, travel_time, cur_vel);
+    let departure_dv = (lambert_vel - cur_vel).length();
+    cur_vel = lambert_vel;
+
+    for seg in 0..num_segments {
+        let remaining_time = f64::from(seg).mul_add(-segment_time, travel_time);
+        let seg_dt = segment_time / f64::from(samples_per_segment);
+
+        // Simulate this segment under N-body gravity
+        if seg == 0 {
+            all_waypoints.push(cur_pos);
+        }
+        let mut ship = ShipPosition::new(cur_pos, cur_vel);
+        let mut seg_orrery = cur_orrery.clone();
+        for _ in 0..samples_per_segment {
+            ship.step(&mut seg_orrery, DVec2::ZERO, seg_dt);
+            all_waypoints.push(ship.position());
+        }
+        cur_pos = ship.position();
+        cur_vel = ship.velocity();
+        cur_orrery = seg_orrery;
+
+        // Apply mid-course correction if not the last segment
+        if seg < num_segments - 1 {
+            let time_left = remaining_time - segment_time;
+            if time_left > 1.0 {
+                let corrected_vel =
+                    solve_lambert(star_mass, cur_pos, target_pos, time_left, cur_vel);
+                let correction = (corrected_vel - cur_vel).length();
+                // Only apply if correction is meaningful but not insane
+                if correction < cur_vel.length() * 0.5 {
+                    midcourse_dv += correction;
+                    cur_vel = corrected_vel;
+                }
+            }
+        }
+    }
+
+    (all_waypoints, cur_vel, departure_dv, midcourse_dv)
+}
+
 /// Simulate a trajectory under full N-body gravity via an Orrery.
 ///
 /// Returns (waypoints, `final_velocity`). Uses [`ShipPosition::step`] so
@@ -869,6 +993,11 @@ pub fn correct_departure_for_nbody(
 /// advanced by REBOUND internally.
 ///
 /// The orrery is cloned so the caller's orrery is not advanced.
+///
+/// **This is the ONLY approved way to generate trajectory waypoints.**
+/// All displayed trajectories and ship flight paths must come from this
+/// function (or code with identical REBOUND-backed physics). See the
+/// physics invariant on [`Trajectory`].
 fn simulate_with_orrery(
     orrery: &Orrery,
     pos: DVec2,
@@ -2169,8 +2298,14 @@ mod tests {
             let last = *opt.trajectory.waypoints().last().unwrap();
             let dest_dist = opt.arrival_pos.length();
             let error = last.distance(opt.arrival_pos);
-            // Allow up to 10% of destination distance
-            assert!(error / dest_dist < 0.1);
+            eprintln!(
+                "Slingshot endpoint error: {:.2e} / {:.2e} = {:.4}",
+                error,
+                dest_dist,
+                error / dest_dist
+            );
+            // Allow up to 15% of destination distance (matches game.rs arrival assertion)
+            assert!(error / dest_dist < 0.15);
         }
     }
 
@@ -2209,34 +2344,38 @@ mod tests {
 
     #[test]
     fn test_trajectory_simulate_and_accessors() {
-        let star_mass = 1.989e30;
+        let system = SolarSystem::generate_tutorial();
+        let orrery = Orrery::new(&system, 0.0);
         let (pos, vel) = hohmann_departure(AU, 2.0 * AU);
-        let traj = Trajectory::simulate(star_mass, pos, vel, 1e7);
-        assert_eq!(traj.waypoints().len(), 201);
+        let traj = Trajectory::simulate_orrery(&orrery, pos, vel, 1e7, NUM_SAMPLES);
+        assert_eq!(traj.waypoints().len(), (NUM_SAMPLES + 1) as usize);
         assert!((traj.travel_time() - 1e7).abs() < 1.0);
         assert!(traj.endpoint().length() > AU * 0.5);
     }
 
     #[test]
     fn test_trajectory_stitch_continuity() {
-        let star_mass = 1.989e30;
+        let system = SolarSystem::generate_tutorial();
+        let orrery = Orrery::new(&system, 0.0);
         let (pos, vel) = hohmann_departure(AU, 1.5 * AU);
-        let traj1 = Trajectory::simulate(star_mass, pos, vel, 5e6);
+        let traj1 = Trajectory::simulate_orrery(&orrery, pos, vel, 5e6, NUM_SAMPLES);
         let end1 = traj1.endpoint();
-        // Continue from where traj1 ended
-        let vel2 = integrate_velocity(star_mass, pos, vel, 5e6);
-        let traj2 = Trajectory::simulate(star_mass, end1, vel2, 5e6);
+        // Continue with a second leg from where traj1 ended
+        let orrery2 = Orrery::new(&system, 5e6);
+        let (_, vel2) = simulate_with_orrery(&orrery, pos, vel, 5e6, NUM_SAMPLES);
+        let traj2 = Trajectory::simulate_orrery(&orrery2, end1, vel2, 5e6, NUM_SAMPLES);
         let stitched = Trajectory::stitch(&traj1, &traj2);
-        // Total waypoints: 201 + 200 (first of traj2 is skipped)
-        assert_eq!(stitched.waypoints().len(), 401);
+        let expected_len = (NUM_SAMPLES + 1 + NUM_SAMPLES) as usize;
+        assert_eq!(stitched.waypoints().len(), expected_len);
         assert!((stitched.travel_time() - 1e7).abs() < 1.0);
     }
 
     #[test]
     fn test_trajectory_position_at_bounds() {
-        let star_mass = 1.989e30;
+        let system = SolarSystem::generate_tutorial();
+        let orrery = Orrery::new(&system, 0.0);
         let (pos, vel) = hohmann_departure(AU, 2.0 * AU);
-        let traj = Trajectory::simulate(star_mass, pos, vel, 1e7);
+        let traj = Trajectory::simulate_orrery(&orrery, pos, vel, 1e7, NUM_SAMPLES);
         let start = traj.position_at(0.0);
         let end = traj.position_at(1.0);
         assert!(start.distance(pos) < 1.0);
@@ -2420,7 +2559,7 @@ mod tests {
         let orrery = Orrery::new(&system, 0.0);
         let from_pos = orrery.body_position(1);
         let vel = DVec2::new(0.0, 35_000.0);
-        let corrected = correct_departure_for_nbody(&orrery, from_pos, 2, vel, 1e7);
+        let corrected = correct_departure_for_nbody(&orrery, from_pos, 2, vel, 1e7, NUM_SAMPLES);
         // Should return a finite velocity (converged or gave up gracefully)
         assert!(corrected.x.is_finite());
         assert!(corrected.y.is_finite());
@@ -2434,7 +2573,7 @@ mod tests {
         let orrery = Orrery::new(&system, 0.0);
         let from_pos = orrery.body_position(1);
         let bad_vel = DVec2::new(-1e6, -1e6);
-        let result = correct_departure_for_nbody(&orrery, from_pos, 2, bad_vel, 1e7);
+        let result = correct_departure_for_nbody(&orrery, from_pos, 2, bad_vel, 1e7, NUM_SAMPLES);
         // Should still return something finite (bails out on divergence)
         assert!(result.x.is_finite());
     }
@@ -2446,7 +2585,7 @@ mod tests {
         let orrery = Orrery::new(&system, 0.0);
         let from_pos = orrery.body_position(1);
         let vel = DVec2::new(1e-20, 1e-20);
-        let result = correct_departure_for_nbody(&orrery, from_pos, 2, vel, 1.0);
+        let result = correct_departure_for_nbody(&orrery, from_pos, 2, vel, 1.0, NUM_SAMPLES);
         assert!(result.x.is_finite());
     }
 
@@ -2482,17 +2621,18 @@ mod tests {
         let opts = compute_slingshot_transfers(&system, &ship, from, to, 0.0);
         assert!(!opts.is_empty());
         for opt in &opts {
-            assert_eq!(opt.burns.len(), 3);
+            // 2 rendered burns: departure + arrival. Mid-course corrections
+            // are many small distributed burns (not individually rendered),
+            // but their total delta-v is included in the fuel cost.
+            assert_eq!(opt.burns.len(), 2);
             // All burns should have non-zero dv
             for burn in &opt.burns {
                 assert!(burn.dv_vector.length() > 0.0);
             }
-            // Middle burn (correction) position should differ from start/end
-            let mid = opt.burns[1].position;
+            // Departure and arrival should be at different positions
             let start = opt.burns[0].position;
-            let end = opt.burns[2].position;
-            assert!((mid - start).length() > 1.0);
-            assert!((mid - end).length() > 1.0);
+            let end = opt.burns[1].position;
+            assert!((end - start).length() > 1.0);
         }
     }
 

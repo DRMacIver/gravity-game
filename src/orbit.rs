@@ -135,6 +135,19 @@ fn stumpff_s(psi: f64) -> f64 {
 /// This is exact (no numerical integration error) and runs in O(1) time
 /// regardless of the time step — vastly faster than numerical integration
 /// for 2-body problems.
+///
+/// # USAGE RESTRICTION — READ CAREFULLY
+///
+/// This function is for **Lambert solver internals only** (finding departure
+/// velocities as an optimization problem). It models star-only 2-body
+/// gravity and ignores all other bodies.
+///
+/// **NEVER** use this to generate trajectory waypoints, compute arrival
+/// velocities for delta-v billing, or produce any path the player sees or
+/// the ship flies. The game's physics invariant requires ALL trajectory
+/// simulation to go through REBOUND N-body (via `simulate_with_orrery`).
+/// Analytical Kepler trajectories will diverge from actual N-body physics
+/// in any system with more than one gravitating body.
 pub fn propagate_kepler(mu: f64, pos: DVec2, vel: DVec2, dt: f64) -> (DVec2, DVec2) {
     let r0 = pos.length();
     let v0_sq = vel.length_squared();

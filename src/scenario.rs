@@ -96,11 +96,12 @@ fn build_slingshot_scenario() -> Game {
     let system = SolarSystem { bodies, star_mass: STAR_MASS };
 
     // Ship config: moderate engine + partially loaded fuel → slingshot required.
-    // The direct transfer to 50 AU needs ~1 091 kg of fuel, exceeding the
-    // 1 070 kg on board, while the slingshot costs only ~1 051 kg.
+    // Under N-body physics with mid-course corrections, the direct transfer
+    // to 50 AU needs ~1 223 kg of fuel, exceeding the 1 200 kg on board,
+    // while the slingshot (including mid-course corrections) costs ~1 167 kg.
     let ship_config = ShipConfig {
         starting_credits: 50_000.0,
-        fuel_fraction: 0.535,
+        fuel_fraction: 0.6,
         engine_level: 2,
         fuel_tank_level: 1,
         cargo_level: 1,
@@ -187,7 +188,7 @@ mod tests {
         let system = SolarSystem { bodies, star_mass: STAR_MASS };
         let ship = Ship::new_from_config(&ShipConfig {
             starting_credits: 50_000.0,
-            fuel_fraction: 0.535,
+            fuel_fraction: 0.6,
             engine_level: 2,
             fuel_tank_level: 1,
             cargo_level: 1,
