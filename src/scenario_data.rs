@@ -347,7 +347,8 @@ pub fn optimize_slingshot(initial: &ScenarioParams, max_evals: usize) -> Scenari
 
     let fi = 5; // fuel_fraction index
     let (lo, hi) = SLINGSHOT_BOUNDS[fi];
-    sweep_parameter(&mut best, &mut best_score, fi, lo, hi, 20, &slingshot_score_vec);
+    let sweep_steps = max_evals.min(20);
+    sweep_parameter(&mut best, &mut best_score, fi, lo, hi, sweep_steps, &slingshot_score_vec);
 
     ScenarioParams::from_vec(&best)
 }
