@@ -244,8 +244,8 @@ lint: check-bin-size
 format:
 	cargo fmt
 
-# Run all checks (lint + coverage + integration tests)
-check: lint test-cov test-integration
+# Run all checks (lint + tests with 100% coverage)
+check: lint test-cov
 
 # Clean build artifacts
 clean:

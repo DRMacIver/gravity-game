@@ -6,7 +6,9 @@ fn main() {
     let initial_score = slingshot_score(&initial);
     eprintln!("Initial score: {initial_score:.4}");
 
-    let optimized = optimize_slingshot(&initial, 200);
+    let max_iters: usize =
+        std::env::var("OPTIMIZE_MAX_ITERS").ok().and_then(|s| s.parse().ok()).unwrap_or(200);
+    let optimized = optimize_slingshot(&initial, max_iters);
     let optimized_score = slingshot_score(&optimized);
     eprintln!("Optimized score: {optimized_score:.4}");
 

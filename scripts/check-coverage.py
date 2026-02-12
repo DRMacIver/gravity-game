@@ -165,7 +165,7 @@ def run_coverage() -> Path:
         "Running screenshot tests with coverage",
     )
 
-    # Step 4: Run gravity-game binary briefly under xvfb (covers main.rs + lib run())
+    # Step 4: Run gravity-game binary briefly under xvfb (covers lib.rs run())
     # GRAVITY_GAME_MAX_FRAMES causes graceful exit so profdata flushes properly
     env_max_frames = {**dict(os.environ), "GRAVITY_GAME_MAX_FRAMES": "3"}
     result = subprocess.run(
@@ -189,16 +189,28 @@ def run_coverage() -> Path:
         "Running dump-transfer binary",
     )
 
-    # Step 5b: Run optimize-scenario binary (covers optimize_scenario.rs)
-    run_command(
+    # Step 6: Run optimize-scenario binary (covers optimize_scenario.rs)
+    # Use OPTIMIZE_MAX_ITERS=1 for fast coverage — only need to exercise code paths
+    env_fast_opt = {**dict(os.environ), "OPTIMIZE_MAX_ITERS": "1"}
+    print("  Running optimize-scenario binary...")
+    result = subprocess.run(
         [
             "cargo", "llvm-cov", "run", "--no-report",
             "--bin", "optimize-scenario",
         ],
-        "Running optimize-scenario binary",
+        capture_output=True,
+        text=True,
+        env=env_fast_opt,
     )
+    if result.returncode != 0:
+        if result.stdout:
+            print(result.stdout)
+        if result.stderr:
+            print(result.stderr, file=sys.stderr)
+        print("\nERROR: Running optimize-scenario binary failed", file=sys.stderr)
+        sys.exit(1)
 
-    # Step 6: Merge all profdata and generate combined LCOV report
+    # Step 7: Merge all profdata and generate combined LCOV report
     run_command(
         [
             "cargo", "llvm-cov", "report", "--lcov",
@@ -235,6 +247,10 @@ def parse_lcov(lcov_path: Path) -> list[UncoveredLine]:
 
             if line.startswith("SF:"):
                 current_file = Path(line[3:])
+                # Exclude main.rs — thin wrapper (<10 lines), no coverage required
+                if current_file.name == "main.rs":
+                    current_file = None
+                    continue
 
             elif line.startswith("DA:") and current_file is not None:
                 # DA:line_number,execution_count

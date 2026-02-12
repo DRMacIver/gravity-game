@@ -8,14 +8,56 @@ use glam::DVec2;
 use gravity_game::test_harness::{
     drain_text_rects, draw_arrowhead, draw_main_menu, draw_new_game_config, init_font, menu_button,
     run_game_frame, set_collect_text_rects, step_app, text_width, window_conf, wrap_text,
-    AppScreen, BodyType, BurnMarker, Camera, DragState, FrameResult, Game, GameState, InputState,
-    MenuChoice, Modal, NewGameConfigResult, NewGameSettings, NotificationLevel, Resource, Route,
-    Trajectory, TransferOption, UiPanel,
+    AppScreen, BodyType, BurnMarker, Camera, DragState, FrameResult, Game, GameConfig, GameState,
+    InputState, MenuChoice, Modal, NewGameConfigResult, NewGameSettings, NotificationLevel,
+    Resource, Route, SolarSystem, Trajectory, TransferOption, UiPanel,
 };
 use macroquad::prelude::*;
 use std::path::Path;
 
 const SNAPSHOT_DIR: &str = "tests/snapshots";
+
+/// Create a fast small-system game for screenshot testing.
+/// Uses tutorial geometry (4 bodies) — no gas giants means slingshot
+/// computation returns instantly while still exercising all render paths.
+fn fast_game() -> Game {
+    let system = SolarSystem::generate_tutorial();
+    let config = GameConfig { seed: 0, ..GameConfig::default() };
+    Game::new_scenario(config, system)
+}
+
+/// Create a mock `TransferOption` with a synthetic trajectory between two points.
+fn mock_transfer(from_pos: DVec2, to_pos: DVec2) -> TransferOption {
+    TransferOption {
+        label: "Direct (mock)".into(),
+        delta_v: 5000.0,
+        fuel_required: 200.0,
+        travel_time: 86_400.0 * 180.0,
+        wait_time: 0.0,
+        affordable: true,
+        trajectory: Trajectory::from_waypoints(vec![from_pos, to_pos], 86_400.0 * 180.0),
+        departure_vel: DVec2::ZERO,
+        orbital_vel: DVec2::ZERO,
+        arrival_pos: to_pos,
+        via_body: None,
+        burns: vec![
+            BurnMarker { position: from_pos, dv_vector: DVec2::new(5000.0, 0.0) },
+            BurnMarker { position: to_pos, dv_vector: DVec2::new(-3000.0, 0.0) },
+        ],
+    }
+}
+
+/// Put a game into `TransferSelect` state without running physics.
+fn set_transfer_select(game: &mut Game, to: usize) {
+    let from_pos = game.docked_at.map_or(DVec2::ZERO, |_| game.ship_position());
+    let to_pos = game.system.body_position(to, game.time);
+    game.state = GameState::TransferSelect {
+        to,
+        options: vec![mock_transfer(from_pos, to_pos)],
+        selected: 0,
+        computed_at: game.time,
+    };
+}
 
 /// A captured screenshot with raw pixel data.
 struct Snapshot {
@@ -670,7 +712,7 @@ async fn phase_new_game_config(screenshots: &mut Vec<Snapshot>) {
 // === Phase C: Basic Gameplay ===
 
 async fn phase_basic_gameplay(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
     let input = InputState::empty(0.016);
 
     // Render initial docked state
@@ -744,7 +786,7 @@ async fn phase_basic_gameplay(screenshots: &mut Vec<Snapshot>) {
 // === Phase D: Navigation ===
 
 async fn phase_navigation(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
     game.ship.fuel = game.ship.fuel_capacity;
     game.ship.exhaust_velocity = 500_000.0;
     let input = InputState::empty(0.016);
@@ -754,8 +796,8 @@ async fn phase_navigation(screenshots: &mut Vec<Snapshot>) {
     let from = game.docked_at.unwrap();
     let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
 
-    // Select destination -> TransferSelect
-    game.select_destination(dest);
+    // Select destination -> TransferSelect (using mock to skip physics)
+    set_transfer_select(&mut game, dest);
     assert!(matches!(game.state, GameState::TransferSelect { .. }));
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &input);
@@ -792,18 +834,15 @@ async fn phase_navigation(screenshots: &mut Vec<Snapshot>) {
 // === Phase E: Arrival ===
 
 async fn phase_arrival(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
     game.ship.fuel = game.ship.fuel_capacity;
     game.ship.exhaust_velocity = 500_000.0;
     let input = InputState::empty(0.016);
 
     let inhabited = game.system.inhabited_indices();
-    let from = game.docked_at.unwrap();
-    let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-    game.select_destination(dest);
-    game.launch_transfer();
+    let dest = *inhabited.iter().find(|&&i| i != game.docked_at.unwrap()).unwrap();
 
-    // Simulate arrival by setting state directly
+    // Simulate arrival by setting state directly (no physics needed)
     game.docked_at = Some(dest);
     game.state = GameState::Docked;
     game.arrival_timer = 2.0;
@@ -819,7 +858,7 @@ async fn phase_arrival(screenshots: &mut Vec<Snapshot>) {
 // === Phase F: Trading ===
 
 async fn phase_trading(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
     let input = InputState::empty(0.016);
 
     // Buy some resources
@@ -868,12 +907,14 @@ async fn phase_trading(screenshots: &mut Vec<Snapshot>) {
     capture_screenshot(screenshots, "game_after_trades");
     next_frame().await;
 
-    // Process resource if recipes available at docked station
-    let recipe_count = game.available_recipes().len();
-    if recipe_count > 0 {
-        game.ship.add_cargo(Resource::IronOre, 100.0);
-        game.process_resource(0);
-    }
+    // Process resource — temporarily change settlement to Refinery for recipe coverage
+    let docked = game.docked_at.unwrap();
+    let orig_settlement = game.system.bodies[docked].settlement;
+    game.system.bodies[docked].settlement =
+        Some(gravity_game::test_harness::SettlementType::Refinery);
+    game.ship.add_cargo(Resource::IronOre, 100.0);
+    game.process_resource(0);
+    game.system.bodies[docked].settlement = orig_settlement;
 
     game.active_modal = None;
     next_frame().await;
@@ -882,7 +923,7 @@ async fn phase_trading(screenshots: &mut Vec<Snapshot>) {
 // === Phase G: Upgrades (Ship modal) ===
 
 async fn phase_upgrades(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
     game.ship.credits = 100_000.0;
     let input = InputState::empty(0.016);
 
@@ -912,7 +953,7 @@ async fn phase_upgrades(screenshots: &mut Vec<Snapshot>) {
 // === Phase H: Route Planning ===
 
 async fn phase_route_planning(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
     game.ship.fuel = game.ship.fuel_capacity;
     game.ship.exhaust_velocity = 500_000.0;
     let input = InputState::empty(0.016);
@@ -1049,7 +1090,7 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
 // === Phase K: Modal interactions ===
 
 async fn phase_modal_interactions(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
     game.ship.credits = 10_000.0;
     game.ship.fuel = game.ship.fuel_capacity * 0.5;
 
@@ -1161,7 +1202,7 @@ async fn phase_modal_interactions(screenshots: &mut Vec<Snapshot>) {
 // the click is processed through handle_body_click (lines 422–492).
 
 async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
     game.ship.fuel = game.ship.fuel_capacity;
     game.ship.exhaust_velocity = 500_000.0;
 
@@ -1205,13 +1246,10 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
     game.state = GameState::Docked;
 
     // --- Uninhabited body click (non-Star) ---
-    let uninhabited_idx = game
-        .system
-        .bodies
-        .iter()
-        .position(|b| !b.inhabited && b.body_type != BodyType::Star)
-        .unwrap();
-    let uninhabited_pos = game.orrery.body_position(uninhabited_idx);
+    // Temporarily mark a body as uninhabited to cover the notification path
+    let temp_uninhabited = *inhabited.iter().find(|&&i| i != from && i != dest).unwrap();
+    game.system.bodies[temp_uninhabited].inhabited = false;
+    let uninhabited_pos = game.orrery.body_position(temp_uninhabited);
     let (ux, uy) = game.camera.world_to_screen(uninhabited_pos, sw, sh);
 
     game.drag = DragState { start: Some((ux, uy)), dragging: false };
@@ -1221,6 +1259,7 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
     run_game_frame(&mut game, &uninhabited_release);
     capture_screenshot(screenshots, "map_click_uninhabited");
     next_frame().await;
+    game.system.bodies[temp_uninhabited].inhabited = true; // restore
 
     // --- Click on empty space to deselect (no body within 20 px) ---
     // Use a far-off-screen world point that maps to a known empty area
@@ -1237,7 +1276,7 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
 // === Phase M: Suggestion interactions ===
 
 async fn phase_suggestion_clicks(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
     game.ship.fuel = game.ship.fuel_capacity;
     game.ship.exhaust_velocity = 500_000.0;
 
@@ -1282,7 +1321,7 @@ async fn phase_suggestion_clicks(screenshots: &mut Vec<Snapshot>) {
 // === Phase N: Route interactions ===
 
 async fn phase_route_interactions(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
     game.ship.fuel = game.ship.fuel_capacity;
     game.ship.exhaust_velocity = 500_000.0;
 
@@ -1327,7 +1366,7 @@ async fn phase_route_interactions(screenshots: &mut Vec<Snapshot>) {
 // === Phase O: Advanced trading ===
 
 async fn phase_advanced_trading(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
     game.ship.credits = 50_000.0;
 
     // Trade to establish price history
@@ -1432,52 +1471,43 @@ async fn phase_advanced_trading(screenshots: &mut Vec<Snapshot>) {
 // === Phase P: Body rendering variations ===
 
 async fn phase_body_variations(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
 
-    // Find a gas giant and ice giant
-    let gas_giant = game
-        .system
-        .bodies
-        .iter()
-        .position(|b| matches!(b.body_type, gravity_game::test_harness::BodyType::GasGiant));
-    let ice_giant = game
-        .system
-        .bodies
-        .iter()
-        .position(|b| matches!(b.body_type, gravity_game::test_harness::BodyType::IceGiant));
+    // Temporarily change body types to cover gas/ice giant rendering paths.
+    // The tutorial system only has Rocky bodies, so we reassign two of them.
+    let gas_idx = 1; // Alpha Station — temporarily make it a gas giant
+    let ice_idx = 2; // Beta Colony — temporarily make it an ice giant
 
-    // Center camera on gas giant if found
-    if let Some(idx) = gas_giant {
-        let pos = game.orrery.body_position(idx);
-        game.camera.center = pos;
-        game.selected_body = Some(idx);
-        clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-        run_game_frame(&mut game, &InputState::empty(0.016));
-        capture_screenshot(screenshots, "body_gas_giant");
-        next_frame().await;
-    }
+    // Gas giant rendering (covers body_size GasGiant, ring drawing)
+    game.system.bodies[gas_idx].body_type = BodyType::GasGiant;
+    let pos = game.orrery.body_position(gas_idx);
+    game.camera.center = pos;
+    game.selected_body = Some(gas_idx);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    capture_screenshot(screenshots, "body_gas_giant");
+    next_frame().await;
+    game.system.bodies[gas_idx].body_type = BodyType::Rocky; // restore
 
-    // Center camera on ice giant if found
-    if let Some(idx) = ice_giant {
-        let pos = game.orrery.body_position(idx);
-        game.camera.center = pos;
-        game.selected_body = Some(idx);
-        clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-        run_game_frame(&mut game, &InputState::empty(0.016));
-        capture_screenshot(screenshots, "body_ice_giant");
-        next_frame().await;
-    }
+    // Ice giant rendering (covers body_size IceGiant, glow circle)
+    game.system.bodies[ice_idx].body_type = BodyType::IceGiant;
+    let pos = game.orrery.body_position(ice_idx);
+    game.camera.center = pos;
+    game.selected_body = Some(ice_idx);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    capture_screenshot(screenshots, "body_ice_giant");
+    next_frame().await;
+    game.system.bodies[ice_idx].body_type = BodyType::Rocky; // restore
 
     // Highlight a body (different from selected)
     let inhabited = game.system.inhabited_indices();
-    if inhabited.len() > 2 {
-        game.selected_body = Some(inhabited[0]);
-        game.highlighted_body = Some(inhabited[1]);
-        clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-        run_game_frame(&mut game, &InputState::empty(0.016));
-        capture_screenshot(screenshots, "body_highlighted");
-        next_frame().await;
-    }
+    game.selected_body = Some(inhabited[0]);
+    game.highlighted_body = Some(inhabited[1]);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    capture_screenshot(screenshots, "body_highlighted");
+    next_frame().await;
 
     game.highlighted_body = None;
 }
@@ -1486,7 +1516,7 @@ async fn phase_body_variations(screenshots: &mut Vec<Snapshot>) {
 
 async fn phase_compare_edge_cases(screenshots: &mut Vec<Snapshot>) {
     // Create a game with minimal inhabited stations
-    let mut game = Game::new(999);
+    let mut game = fast_game();
 
     // Open market in compare mode
     game.active_modal = Some(Modal::Market);
@@ -1504,7 +1534,7 @@ async fn phase_compare_edge_cases(screenshots: &mut Vec<Snapshot>) {
 // === Phase R: Transit escape and diversion ===
 
 async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
     game.ship.fuel = game.ship.fuel_capacity;
     game.ship.exhaust_velocity = 500_000.0;
 
@@ -1512,7 +1542,7 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     let inhabited = game.system.inhabited_indices();
     let from = game.docked_at.unwrap();
     let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-    game.select_destination(dest);
+    set_transfer_select(&mut game, dest);
     game.launch_transfer();
 
     // Render one frame of transit (no Esc — we need to keep playing)
@@ -1541,7 +1571,7 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
 
     // First cancel transit, then select again
     game.cancel_transfer();
-    game.select_destination(dest);
+    set_transfer_select(&mut game, dest);
 
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &click_option);
@@ -1550,7 +1580,7 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
 
     // Launch with insufficient fuel to cover refuel hint
     game.ship.fuel = 100.0;
-    game.select_destination(dest);
+    set_transfer_select(&mut game, dest);
 
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &InputState::empty(0.016));
@@ -1559,7 +1589,7 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
 
     // Click launch button when affordable
     game.ship.fuel = game.ship.fuel_capacity;
-    game.select_destination(dest);
+    set_transfer_select(&mut game, dest);
 
     let launch_y = 400.0;
     let launch_input = InputState::empty(0.016)
@@ -1572,7 +1602,7 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
 
     // Click cancel button in transfer select
     game.cancel_transfer();
-    game.select_destination(dest);
+    set_transfer_select(&mut game, dest);
 
     let cancel_y = 430.0;
     let cancel_input = InputState::empty(0.016)
@@ -1587,7 +1617,7 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
 // === Phase S: Keyboard and mouse input coverage ===
 
 async fn phase_input_coverage(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
     game.ship.fuel = game.ship.fuel_capacity;
     game.ship.exhaust_velocity = 500_000.0;
 
@@ -1713,18 +1743,30 @@ async fn phase_input_coverage(screenshots: &mut Vec<Snapshot>) {
     let inhabited = game.system.inhabited_indices();
     let from = game.docked_at.unwrap();
     let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-    game.select_destination(dest);
+    // Need 2 options so Down arrow can actually increment selected
+    let from_pos = game.docked_at.map_or(DVec2::ZERO, |_| game.ship_position());
+    let to_pos = game.system.body_position(dest, game.time);
+    let mut opt2 = mock_transfer(from_pos, to_pos);
+    opt2.label = "Option B (mock)".into();
+    game.state = GameState::TransferSelect {
+        to: dest,
+        options: vec![mock_transfer(from_pos, to_pos), opt2],
+        selected: 0,
+        computed_at: game.time,
+    };
 
-    let up_key = InputState::empty(0.016).with_key_pressed(KeyCode::Up);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &up_key);
-    capture_screenshot(screenshots, "input_transfer_up");
-    next_frame().await;
-
+    // Down arrow: selected 0 -> 1
     let down_key = InputState::empty(0.016).with_key_pressed(KeyCode::Down);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &down_key);
     capture_screenshot(screenshots, "input_transfer_down");
+    next_frame().await;
+
+    // Up arrow: selected 1 -> 0
+    let up_key = InputState::empty(0.016).with_key_pressed(KeyCode::Up);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &up_key);
+    capture_screenshot(screenshots, "input_transfer_up");
     next_frame().await;
 
     let enter_key = InputState::empty(0.016).with_key_pressed(KeyCode::Enter);
@@ -1766,7 +1808,7 @@ async fn phase_input_coverage(screenshots: &mut Vec<Snapshot>) {
 // === Phase T: Player age states ===
 
 async fn phase_player_age(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
 
     // Set player to retired state (65 years old)
     game.player_age.bio_seconds = (65.0 - game.player_age.start_age) * 365.25 * 24.0 * 3600.0;
@@ -1792,7 +1834,7 @@ async fn phase_player_age(screenshots: &mut Vec<Snapshot>) {
 
 #[allow(clippy::too_many_lines)]
 async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
-    let mut game = Game::new(42);
+    let mut game = fast_game();
     game.ship.fuel = game.ship.fuel_capacity;
     game.ship.exhaust_velocity = 500_000.0;
     game.ship.credits = 100_000.0;
@@ -1912,7 +1954,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     game.active_modal = None;
 
     // (h) Compare mode with no other stations — clear all markets except docked
-    let mut game2 = Game::new(42);
+    let mut game2 = fast_game();
     game2.active_modal = Some(Modal::Market);
     game2.compare_mode = true;
     // Remove all markets except docked station
@@ -2152,7 +2194,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     game.state = GameState::Docked;
     game.ship.fuel = game.ship.fuel_capacity;
     let divert_dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-    game.select_destination(divert_dest);
+    set_transfer_select(&mut game, divert_dest);
     game.launch_transfer();
     assert!(matches!(game.state, GameState::InTransit { .. }));
 
@@ -2306,7 +2348,7 @@ async fn phase_text_overlap(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // --- Market modal ---
-    let mut game = Game::new(42);
+    let mut game = fast_game();
     game.active_modal = Some(Modal::Market);
     set_collect_text_rects(true);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));

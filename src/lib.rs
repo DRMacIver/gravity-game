@@ -233,7 +233,6 @@ pub mod test_harness {
     pub use crate::transfer::{
         compute_slingshot_transfers, compute_transfers, BurnMarker, Trajectory, TransferOption,
     };
-    pub use crate::world::BodyType;
-    pub use crate::world::WorldConfig;
+    pub use crate::world::{BodyType, SolarSystem, WorldConfig};
     pub use crate::{step_app, window_conf, AppScreen};
 }
