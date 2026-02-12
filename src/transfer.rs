@@ -2,9 +2,8 @@ use std::f64::consts::PI;
 
 use glam::DVec2;
 
-use crate::orbit::{orbital_speed, G};
+use crate::orbit::{orbital_speed, propagate_kepler, G};
 use crate::orrery::Orrery;
-use crate::rebound_ffi::RebSimulation;
 use crate::ship::{nav_options, Ship};
 use crate::ship_position::ShipPosition;
 use crate::world::{BodyType, SolarSystem};
@@ -20,9 +19,10 @@ pub struct BurnMarker {
 
 /// A physics-simulated trajectory.
 ///
-/// INVARIANT: Every waypoint was computed by REBOUND IAS15 integration
-/// under gravitational forces. There are NO position jumps. The ONLY way
-/// to create a Trajectory is via the simulation constructors below.
+/// INVARIANT: Every waypoint was computed by gravitational propagation
+/// (analytical Kepler for 2-body, REBOUND IAS15 for N-body). There are
+/// NO position jumps. The ONLY way to create a Trajectory is via the
+/// simulation constructors below.
 ///
 /// DO NOT add `pub` to the `waypoints` field. DO NOT add a `set_waypoint`
 /// method. DO NOT add `impl DerefMut`. If you need to modify a trajectory,
@@ -34,14 +34,15 @@ pub struct Trajectory {
 }
 
 impl Trajectory {
-    /// Create a trajectory by integrating under star-only gravity.
+    /// Create a trajectory by propagating under star-only gravity.
     fn simulate(star_mass: f64, pos: DVec2, vel: DVec2, travel_time: f64) -> Self {
         let waypoints = simulate_transfer(star_mass, pos, vel, travel_time);
         Self { waypoints, travel_time }
     }
 
-    /// Create a trajectory by integrating under star-only gravity with a
-    /// specified number of waypoint samples.
+    /// Create a trajectory under star-only gravity with a specified number
+    /// of waypoint samples. Propagates step-by-step for numerical stability
+    /// over long time spans.
     fn simulate_samples(
         star_mass: f64,
         pos: DVec2,
@@ -49,15 +50,17 @@ impl Trajectory {
         travel_time: f64,
         samples: i32,
     ) -> Self {
-        let mut sim = new_star_sim(star_mass);
-        sim.set_particle_state(1, pos.x, pos.y, vel.x, vel.y);
-        sim.set_dt((travel_time / 100.0).clamp(1.0, 3600.0));
+        let mu = G * star_mass;
+        let dt = travel_time / f64::from(samples);
         let mut waypoints = Vec::with_capacity(samples as usize + 1);
-        waypoints.push(pos);
-        for i in 1..=samples {
-            let t = travel_time * f64::from(i) / f64::from(samples);
-            sim.integrate(t);
-            waypoints.push(sim.particle_position(1));
+        let mut cur_pos = pos;
+        let mut cur_vel = vel;
+        waypoints.push(cur_pos);
+        for _ in 0..samples {
+            let (p, v) = propagate_kepler(mu, cur_pos, cur_vel, dt);
+            cur_pos = p;
+            cur_vel = v;
+            waypoints.push(cur_pos);
         }
         Self { waypoints, travel_time }
     }
@@ -509,26 +512,23 @@ fn compute_single_slingshot(
     })
 }
 
-/// Integrate under star-only gravity and return the final velocity.
+/// Propagate under star-only gravity and return the final velocity.
 fn integrate_velocity(
     star_mass: f64,
     departure_pos: DVec2,
     departure_vel: DVec2,
     travel_time: f64,
 ) -> DVec2 {
-    let mut sim = new_star_sim(star_mass);
-    sim.set_particle_state(1, departure_pos.x, departure_pos.y, departure_vel.x, departure_vel.y);
-    sim.set_dt((travel_time / 100.0).clamp(1.0, 3600.0));
-    sim.integrate(travel_time);
-    sim.particle_velocity(1)
+    let (_, vel) = propagate_kepler(G * star_mass, departure_pos, departure_vel, travel_time);
+    vel
 }
 
 /// Search over departure offsets and travel times to find the combination
 /// with minimum departure delta-v.
 ///
 /// Returns `(wait_time, travel_time)` — the wait before departure and the
-/// travel duration. Uses a coarse Lambert solve (fewer Verlet steps) for speed.
-/// Only accepts solutions where the Lambert solver actually converges
+/// travel duration. Uses analytical Kepler propagation for fast Lambert
+/// solving. Only accepts solutions where the Lambert solver converges
 /// (endpoint error < 5% of target distance).
 fn find_min_energy_time(
     system: &SolarSystem,
@@ -638,6 +638,7 @@ fn prograde_direction(pos: DVec2, vel: DVec2) -> DVec2 {
 /// Solve Lambert's problem: find departure velocity from `from_pos` that arrives
 /// at `to_pos` after `travel_time` under the star's gravity.
 ///
+/// Uses analytical Kepler propagation for fast Newton-Raphson convergence.
 /// Tries multiple initial guesses (prograde, aim-toward-target, blends) and
 /// picks the converging solution with the lowest endpoint error.
 fn solve_lambert(
@@ -665,15 +666,12 @@ fn solve_lambert(
         (prograde + aim).normalize_or_zero() * speed_hi,
     ];
 
-    // Reusable sim for all guesses and Newton iterations
-    let mut sim = new_star_sim(star_mass);
-
     let mut best_vel = guesses[0];
     let mut best_error = f64::INFINITY;
 
     for guess in guesses {
-        let vel = newton_lambert(&mut sim, from_pos, to_pos, travel_time, guess);
-        let end = integrate_endpoint_with_sim(&mut sim, from_pos, vel, travel_time);
+        let vel = newton_lambert(star_mass, from_pos, to_pos, travel_time, guess);
+        let end = integrate_endpoint(star_mass, from_pos, vel, travel_time);
         let err = end.distance(to_pos);
         if err < best_error {
             best_error = err;
@@ -686,9 +684,8 @@ fn solve_lambert(
 
 /// Single Newton-Raphson Lambert iteration from an initial velocity guess.
 /// Returns the best velocity found (may not fully converge).
-/// Reuses the provided simulation for efficiency.
 fn newton_lambert(
-    sim: &mut RebSimulation,
+    star_mass: f64,
     from_pos: DVec2,
     to_pos: DVec2,
     travel_time: f64,
@@ -698,7 +695,7 @@ fn newton_lambert(
     let mut prev_error = f64::INFINITY;
 
     for _ in 0..30 {
-        let end = integrate_endpoint_with_sim(sim, from_pos, vel, travel_time);
+        let end = integrate_endpoint(star_mass, from_pos, vel, travel_time);
         let error = end - to_pos;
         let err_len = error.length();
 
@@ -713,10 +710,8 @@ fn newton_lambert(
 
         // Numerical Jacobian
         let h = vel.length() * 1e-7;
-        let end_x =
-            integrate_endpoint_with_sim(sim, from_pos, vel + DVec2::new(h, 0.0), travel_time);
-        let end_y =
-            integrate_endpoint_with_sim(sim, from_pos, vel + DVec2::new(0.0, h), travel_time);
+        let end_x = integrate_endpoint(star_mass, from_pos, vel + DVec2::new(h, 0.0), travel_time);
+        let end_y = integrate_endpoint(star_mass, from_pos, vel + DVec2::new(0.0, h), travel_time);
         let j11 = (end_x.x - end.x) / h;
         let j12 = (end_y.x - end.x) / h;
         let j21 = (end_x.y - end.y) / h;
@@ -739,62 +734,41 @@ fn newton_lambert(
     vel
 }
 
-/// Create a reusable 2-body simulation (star + test particle placeholder).
-fn new_star_sim(star_mass: f64) -> RebSimulation {
-    let mut sim = RebSimulation::new();
-    sim.set_g(G);
-    sim.add_particle(star_mass, 0.0, 0.0, 0.0, 0.0);
-    sim.add_particle(0.0, 0.0, 0.0, 0.0, 0.0); // placeholder test particle
-    sim.set_n_active(1);
-    sim
-}
-
-/// Integrate under stellar gravity using a reusable simulation.
-fn integrate_endpoint_with_sim(
-    sim: &mut RebSimulation,
-    pos: DVec2,
-    vel: DVec2,
-    travel_time: f64,
-) -> DVec2 {
-    sim.set_particle_state(1, pos.x, pos.y, vel.x, vel.y);
-    sim.reset_time(0.0);
-    sim.set_dt((travel_time / 100.0).clamp(1.0, 3600.0));
-    sim.integrate(travel_time);
-    sim.particle_position(1)
-}
-
-/// Integrate under stellar gravity and return only the final position.
+/// Propagate under star-only gravity and return only the final position.
 fn integrate_endpoint(
     star_mass: f64,
     departure_pos: DVec2,
     departure_vel: DVec2,
     travel_time: f64,
 ) -> DVec2 {
-    let mut sim = new_star_sim(star_mass);
-    integrate_endpoint_with_sim(&mut sim, departure_pos, departure_vel, travel_time)
+    let (pos, _) = propagate_kepler(G * star_mass, departure_pos, departure_vel, travel_time);
+    pos
 }
 
-/// Simulate a transfer trajectory under star-only gravity via REBOUND IAS15.
+/// Propagate a transfer trajectory under star-only gravity analytically.
 ///
-/// Starts at `departure_pos` with `departure_vel` and integrates for
-/// `travel_time` seconds, recording 201 waypoints.
+/// Starts at `departure_pos` with `departure_vel` and propagates for
+/// `travel_time` seconds, recording 201 waypoints. Step-by-step propagation
+/// ensures numerical stability over long time spans.
 fn simulate_transfer(
     star_mass: f64,
     departure_pos: DVec2,
     departure_vel: DVec2,
     travel_time: f64,
 ) -> Vec<DVec2> {
+    let mu = G * star_mass;
     let samples = NUM_SAMPLES;
-    let mut sim = new_star_sim(star_mass);
-    sim.set_particle_state(1, departure_pos.x, departure_pos.y, departure_vel.x, departure_vel.y);
-    sim.set_dt((travel_time / 100.0).clamp(1.0, 3600.0));
+    let dt = travel_time / f64::from(samples);
     let mut waypoints = Vec::with_capacity(samples as usize + 1);
-    waypoints.push(departure_pos);
+    let mut pos = departure_pos;
+    let mut vel = departure_vel;
+    waypoints.push(pos);
 
-    for i in 1..=samples {
-        let t = travel_time * f64::from(i) / f64::from(samples);
-        sim.integrate(t);
-        waypoints.push(sim.particle_position(1));
+    for _ in 0..samples {
+        let (p, v) = propagate_kepler(mu, pos, vel, dt);
+        pos = p;
+        vel = v;
+        waypoints.push(pos);
     }
     waypoints
 }
@@ -1322,8 +1296,7 @@ mod tests {
         let to_pos = DVec2::new(-AU, 0.0);
         // Tiny initial velocity → near-singular Jacobian
         let initial_vel = DVec2::new(1e-20, 1e-20);
-        let mut sim = new_star_sim(star_mass);
-        let result = newton_lambert(&mut sim, from_pos, to_pos, 1e7, initial_vel);
+        let result = newton_lambert(star_mass, from_pos, to_pos, 1e7, initial_vel);
         // Should return something finite (didn't panic or produce NaN)
         assert!(result.x.is_finite());
         assert!(result.y.is_finite());

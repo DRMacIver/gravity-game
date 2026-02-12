@@ -94,6 +94,110 @@ pub fn sphere_of_influence(body_sma: f64, body_mass: f64, star_mass: f64) -> f64
     body_sma * (body_mass / star_mass).powf(0.4)
 }
 
+/// Stumpff function C(ψ) used in the universal variable formulation.
+///
+/// C(ψ) = (1 - cos √ψ)/ψ for ψ > 0 (elliptic),
+///         (cosh √(−ψ) − 1)/(−ψ) for ψ < 0 (hyperbolic),
+///         1/2 for ψ ≈ 0 (parabolic).
+fn stumpff_c(psi: f64) -> f64 {
+    if psi.abs() < 1e-10 {
+        psi.mul_add(-1.0 / 24.0, 0.5)
+    } else if psi > 0.0 {
+        (1.0 - psi.sqrt().cos()) / psi
+    } else {
+        ((-psi).sqrt().cosh() - 1.0) / (-psi)
+    }
+}
+
+/// Stumpff function S(ψ) used in the universal variable formulation.
+///
+/// S(ψ) = (√ψ − sin √ψ)/ψ^(3/2) for ψ > 0 (elliptic),
+///         (sinh √(−ψ) − √(−ψ))/(−ψ)^(3/2) for ψ < 0 (hyperbolic),
+///         1/6 for ψ ≈ 0 (parabolic).
+fn stumpff_s(psi: f64) -> f64 {
+    if psi.abs() < 1e-10 {
+        psi.mul_add(-1.0 / 120.0, 1.0 / 6.0)
+    } else if psi > 0.0 {
+        let s = psi.sqrt();
+        (s - s.sin()) / (psi * s)
+    } else {
+        let s = (-psi).sqrt();
+        (s.sinh() - s) / ((-psi) * s)
+    }
+}
+
+/// Propagate a 2-body orbit analytically using the universal variable formulation.
+///
+/// Given position and velocity around a body with gravitational parameter
+/// μ = G × M, returns (`new_pos`, `new_vel`) after `dt` seconds. Handles
+/// elliptic, parabolic, and hyperbolic orbits uniformly via Stumpff functions.
+///
+/// This is exact (no numerical integration error) and runs in O(1) time
+/// regardless of the time step — vastly faster than numerical integration
+/// for 2-body problems.
+pub fn propagate_kepler(mu: f64, pos: DVec2, vel: DVec2, dt: f64) -> (DVec2, DVec2) {
+    let r0 = pos.length();
+    let v0_sq = vel.length_squared();
+    let rdotv = pos.dot(vel);
+    let sqrt_mu = mu.sqrt();
+    // α = 1/a: positive for elliptic, negative for hyperbolic, zero for parabolic
+    let alpha = 2.0 / r0 - v0_sq / mu;
+
+    // Initial guess for the universal anomaly χ
+    let mut chi = if alpha > 1e-12 {
+        // Elliptic: χ ≈ √μ · Δt · α (good for sub-orbit arcs)
+        sqrt_mu * dt * alpha
+    } else {
+        // Hyperbolic / near-parabolic fallback
+        sqrt_mu * dt / r0
+    };
+
+    // Newton-Raphson on the universal Kepler equation:
+    //   F(χ) = (rdotv/√μ)·χ²·C(ψ) + (1−α·r₀)·χ³·S(ψ) + r₀·χ − √μ·Δt
+    // where ψ = α·χ² and F'(χ) = r (the current radius, always positive).
+    for _ in 0..50 {
+        let psi = alpha * chi * chi;
+        let c = stumpff_c(psi);
+        let s = stumpff_s(psi);
+        let chi2 = chi * chi;
+        let chi3 = chi2 * chi;
+
+        let f_chi = ((rdotv / sqrt_mu) * chi2).mul_add(c, alpha.mul_add(-r0, 1.0) * chi3 * s)
+            + r0.mul_add(chi, -(sqrt_mu * dt));
+
+        // F'(χ) = r (radius at current χ)
+        let r = r0.mul_add(
+            psi.mul_add(-c, 1.0),
+            chi2 * c + (rdotv / sqrt_mu) * chi * psi.mul_add(-s, 1.0),
+        );
+
+        let delta = f_chi / r;
+        chi -= delta;
+
+        if delta.abs() < 1e-12 {
+            break;
+        }
+    }
+
+    // Lagrange coefficients f, g, ḟ, ġ
+    let psi = alpha * chi * chi;
+    let c = stumpff_c(psi);
+    let s = stumpff_s(psi);
+
+    let f = (chi * chi / r0).mul_add(-c, 1.0);
+    let g = (chi * chi * chi / sqrt_mu).mul_add(-s, dt);
+
+    let new_pos = pos * f + vel * g;
+    let new_r = new_pos.length();
+
+    let f_dot = sqrt_mu / (r0 * new_r) * chi * (psi.mul_add(s, -1.0));
+    let g_dot = (chi * chi / new_r).mul_add(-c, 1.0);
+
+    let new_vel = pos * f_dot + vel * g_dot;
+
+    (new_pos, new_vel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,6 +718,222 @@ mod tests {
             assert!(rel < 0.01);
         }
     }
+
+    // --- Stumpff function tests ---
+
+    #[test]
+    fn test_stumpff_c_elliptic() {
+        // C(ψ) = (1 - cos √ψ)/ψ for ψ > 0
+        let psi = 1.0;
+        let c = stumpff_c(psi);
+        let expected = (1.0 - 1.0_f64.cos()) / 1.0;
+        assert!((c - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_stumpff_c_hyperbolic() {
+        // C(ψ) = (cosh √(−ψ) − 1)/(−ψ) for ψ < 0
+        let psi = -1.0;
+        let c = stumpff_c(psi);
+        let expected = (1.0_f64.cosh() - 1.0) / 1.0;
+        assert!((c - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_stumpff_c_near_zero() {
+        // C(0) → 1/2
+        let c = stumpff_c(0.0);
+        assert!((c - 0.5).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_stumpff_s_elliptic() {
+        let psi = 1.0;
+        let s = stumpff_s(psi);
+        let expected = (1.0 - 1.0_f64.sin()) / 1.0;
+        assert!((s - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_stumpff_s_hyperbolic() {
+        let psi = -1.0;
+        let s = stumpff_s(psi);
+        let expected = (1.0_f64.sinh() - 1.0) / 1.0;
+        assert!((s - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_stumpff_s_near_zero() {
+        let s = stumpff_s(0.0);
+        assert!((s - 1.0 / 6.0).abs() < 1e-10);
+    }
+
+    // --- propagate_kepler tests ---
+
+    #[test]
+    fn test_propagate_kepler_circular_orbit() {
+        // Earth-like circular orbit: should return to start after one period
+        let mu = G * SUN_MASS;
+        let r = AU;
+        let v = (mu / r).sqrt();
+        let pos = DVec2::new(r, 0.0);
+        let vel = DVec2::new(0.0, v);
+        let period = 2.0 * PI * (r.powi(3) / mu).sqrt();
+
+        let (new_pos, new_vel) = propagate_kepler(mu, pos, vel, period);
+        assert!(new_pos.distance(pos) / r < 1e-8);
+        assert!(new_vel.distance(vel) / v < 1e-8);
+    }
+
+    #[test]
+    fn test_propagate_kepler_half_orbit() {
+        // Half orbit should move to the opposite side
+        let mu = G * SUN_MASS;
+        let r = AU;
+        let v = (mu / r).sqrt();
+        let pos = DVec2::new(r, 0.0);
+        let vel = DVec2::new(0.0, v);
+        let period = 2.0 * PI * (r.powi(3) / mu).sqrt();
+
+        let (new_pos, _) = propagate_kepler(mu, pos, vel, period / 2.0);
+        // Should be at (-r, 0) approximately
+        assert!((new_pos.x + r).abs() / r < 1e-6);
+        assert!(new_pos.y.abs() / r < 1e-6);
+    }
+
+    #[test]
+    fn test_propagate_kepler_quarter_orbit() {
+        // Quarter orbit of a circular orbit
+        let mu = G * SUN_MASS;
+        let r = AU;
+        let v = (mu / r).sqrt();
+        let pos = DVec2::new(r, 0.0);
+        let vel = DVec2::new(0.0, v);
+        let period = 2.0 * PI * (r.powi(3) / mu).sqrt();
+
+        let (new_pos, _) = propagate_kepler(mu, pos, vel, period / 4.0);
+        // Should be at (0, r) approximately
+        assert!(new_pos.x.abs() / r < 1e-6);
+        assert!((new_pos.y - r).abs() / r < 1e-6);
+    }
+
+    #[test]
+    fn test_propagate_kepler_elliptic() {
+        // Eccentric orbit: start at periapsis, propagate one full period
+        let mu = G * SUN_MASS;
+        let a = AU;
+        let e = 0.5;
+        let r_peri = a * (1.0 - e);
+        let v_peri = (mu * (1.0 + e) / (a * (1.0 - e))).sqrt();
+        let pos = DVec2::new(r_peri, 0.0);
+        let vel = DVec2::new(0.0, v_peri);
+        let period = 2.0 * PI * (a.powi(3) / mu).sqrt();
+
+        let (new_pos, new_vel) = propagate_kepler(mu, pos, vel, period);
+        assert!(new_pos.distance(pos) / r_peri < 1e-6);
+        assert!(new_vel.distance(vel) / v_peri < 1e-6);
+    }
+
+    #[test]
+    fn test_propagate_kepler_energy_conservation() {
+        // Specific orbital energy should be conserved: ε = v²/2 − μ/r
+        let mu = G * SUN_MASS;
+        let a = AU;
+        let e = 0.4;
+        let r_peri = a * (1.0 - e);
+        let v_peri = (mu * (1.0 + e) / (a * (1.0 - e))).sqrt();
+        let pos = DVec2::new(r_peri, 0.0);
+        let vel = DVec2::new(0.0, v_peri);
+        let energy0 = vel.length_squared() / 2.0 - mu / pos.length();
+
+        let period = 2.0 * PI * (a.powi(3) / mu).sqrt();
+        for i in 1..=20 {
+            let dt = period * f64::from(i) / 20.0;
+            let (p, v) = propagate_kepler(mu, pos, vel, dt);
+            let energy = v.length_squared() / 2.0 - mu / p.length();
+            let rel_err = (energy - energy0).abs() / energy0.abs();
+            assert!(rel_err < 1e-8);
+        }
+    }
+
+    #[test]
+    fn test_propagate_kepler_angular_momentum_conservation() {
+        // L = x·vy − y·vx should be conserved
+        let mu = G * SUN_MASS;
+        let sma = AU;
+        let ecc = 0.6;
+        let r_peri = sma * (1.0 - ecc);
+        let v_peri = (mu * (1.0 + ecc) / (sma * (1.0 - ecc))).sqrt();
+        let pos = DVec2::new(r_peri, 0.0);
+        let vel = DVec2::new(0.0, v_peri);
+        let ang_mom0 = pos.x.mul_add(vel.y, -(pos.y * vel.x));
+
+        let period = 2.0 * PI * (sma.powi(3) / mu).sqrt();
+        for idx in 1..=20 {
+            let dt = period * f64::from(idx) / 20.0;
+            let (new_pos, new_vel) = propagate_kepler(mu, pos, vel, dt);
+            let ang_mom = new_pos.x.mul_add(new_vel.y, -(new_pos.y * new_vel.x));
+            let rel_err = (ang_mom - ang_mom0).abs() / ang_mom0.abs();
+            assert!(rel_err < 1e-8);
+        }
+    }
+
+    #[test]
+    fn test_propagate_kepler_matches_orbital_elements() {
+        // Compare propagate_kepler output to OrbitalElements position/velocity
+        let mu = G * SUN_MASS;
+        let orbit = OrbitalElements::new(AU, 0.3, 0.5, 0.0, SUN_MASS);
+        let pos0 = orbit.position_at_time(0.0);
+        let vel0 = orbit.velocity_at_time(0.0, SUN_MASS);
+
+        for i in 1..=10 {
+            let dt = orbit.period * f64::from(i) / 10.0;
+            let expected_pos = orbit.position_at_time(dt);
+            let (actual_pos, _) = propagate_kepler(mu, pos0, vel0, dt);
+            let err = actual_pos.distance(expected_pos) / AU;
+            assert!(err < 1e-4);
+        }
+    }
+
+    #[test]
+    fn test_propagate_kepler_transfer_orbit() {
+        // Hohmann-like transfer orbit (not a full period)
+        let mu = G * SUN_MASS;
+        let r1 = AU;
+        let r2 = 1.524 * AU; // Mars orbit
+        let a = (r1 + r2) / 2.0;
+        let v_dep = (mu * (2.0 / r1 - 1.0 / a)).sqrt();
+        let pos = DVec2::new(r1, 0.0);
+        let vel = DVec2::new(0.0, v_dep);
+
+        // Half period = transfer time
+        let transfer_time = PI * (a.powi(3) / mu).sqrt();
+        let (new_pos, _) = propagate_kepler(mu, pos, vel, transfer_time);
+        // Should arrive at ~Mars orbit distance
+        let arrival_r = new_pos.length();
+        assert!((arrival_r - r2).abs() / r2 < 1e-6);
+    }
+
+    #[test]
+    fn test_propagate_kepler_hyperbolic() {
+        // Hyperbolic escape: v > v_escape
+        let mu = G * SUN_MASS;
+        let r = AU;
+        let v_escape = (2.0 * mu / r).sqrt();
+        let v = v_escape * 1.5; // well above escape speed
+        let pos = DVec2::new(r, 0.0);
+        let vel = DVec2::new(0.0, v);
+
+        let dt = 86400.0 * 30.0; // 30 days
+        let (new_pos, new_vel) = propagate_kepler(mu, pos, vel, dt);
+        // Should be farther from the star
+        assert!(new_pos.length() > r);
+        // Energy should be conserved (positive for hyperbolic)
+        let e0 = vel.length_squared() / 2.0 - mu / pos.length();
+        let e1 = new_vel.length_squared() / 2.0 - mu / new_pos.length();
+        assert!(e0 > 0.0);
+        assert!((e1 - e0).abs() / e0.abs() < 1e-8);
+    }
 }
 
 // --- Property-based tests ---
@@ -726,6 +1046,27 @@ mod proptests {
                 prop_assert!(rel_err < 0.03,
                     "L drift: {rel_err} at i={i}, ecc={ecc}");
             }
+        }
+
+        #[test]
+        fn propagate_kepler_energy_conserved(
+            ecc in 0.01_f64..0.8,
+            t_frac in 0.05_f64..0.95,
+        ) {
+            let mu = G * SUN_MASS;
+            let a = AU;
+            let r_peri = a * (1.0 - ecc);
+            let v_peri = (mu * (1.0 + ecc) / (a * (1.0 - ecc))).sqrt();
+            let pos = DVec2::new(r_peri, 0.0);
+            let vel = DVec2::new(0.0, v_peri);
+            let energy0 = vel.length_squared() / 2.0 - mu / pos.length();
+            let period = 2.0 * PI * (a.powi(3) / mu).sqrt();
+            let dt = period * t_frac;
+            let (p, v) = propagate_kepler(mu, pos, vel, dt);
+            let energy = v.length_squared() / 2.0 - mu / p.length();
+            let rel_err = (energy - energy0).abs() / energy0.abs();
+            prop_assert!(rel_err < 1e-8,
+                "energy drift: {rel_err} at t_frac={t_frac}, ecc={ecc}");
         }
     }
 }
