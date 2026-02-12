@@ -36,9 +36,9 @@ const STAR_MASS: f64 = 1.989e30;
 /// - Jove at 2.0 AU, anomaly 3.77 rad (Jupiter, flyby target)
 /// - Frontier Post at 50.0 AU, anomaly 0.0 rad (destination, inhabited)
 ///
-/// With engine level 2 (`v_e` = 80 km/s) and fuel tank level 1
-/// (2 000 kg capacity), no direct transfer is affordable, while the
-/// slingshot via Jove costs only ~680 kg.
+/// With engine level 2 (`v_e` = 80 km/s), fuel tank level 1 (2 000 kg
+/// capacity), and fuel fraction 0.5 (1 000 kg loaded), no direct
+/// transfer is affordable, while the slingshot via Jove costs ~970 kg.
 fn build_slingshot_scenario() -> Game {
     let mut rng = Rng::new(999);
 
@@ -95,10 +95,12 @@ fn build_slingshot_scenario() -> Game {
 
     let system = SolarSystem { bodies, star_mass: STAR_MASS };
 
-    // Ship config: moderate engine + small tank → slingshot required
+    // Ship config: moderate engine + half-loaded fuel → slingshot required.
+    // The direct transfer to 50 AU needs ~1 090 kg of fuel, exceeding the
+    // 1 000 kg on board, while the slingshot costs only ~970 kg.
     let ship_config = ShipConfig {
         starting_credits: 50_000.0,
-        fuel_fraction: 1.0,
+        fuel_fraction: 0.5,
         engine_level: 2,
         fuel_tank_level: 1,
         cargo_level: 1,
@@ -185,7 +187,7 @@ mod tests {
         let system = SolarSystem { bodies, star_mass: STAR_MASS };
         let ship = Ship::new_from_config(&ShipConfig {
             starting_credits: 50_000.0,
-            fuel_fraction: 1.0,
+            fuel_fraction: 0.5,
             engine_level: 2,
             fuel_tank_level: 1,
             cargo_level: 1,
@@ -377,7 +379,9 @@ mod tests {
 
     #[test]
     fn test_slingshot_score_returns_finite() {
-        let score = slingshot_score(&[5.0, 30.0, 1.2, 2.5, 1.0]);
+        // Use a 10× Jupiter mass at 2 AU to ensure the gravity assist is
+        // strong enough for the slingshot to produce finite fuel cost.
+        let score = slingshot_score(&[2.0, 50.0, 3.77, 0.0, 10.0]);
         assert!(score.is_finite());
         assert!(score > 0.0);
     }
@@ -389,7 +393,7 @@ mod tests {
         let slingshots = compute_slingshot_transfers(&game.system, &game.ship, 1, 3, 0.0);
         let cheapest_direct = direct.first().unwrap();
         let cheapest_slingshot = slingshots.first().unwrap();
-        // Direct must exceed fuel capacity (slingshot is the only viable option)
+        // Direct must exceed fuel on board (slingshot is the only viable option)
         assert!(!cheapest_direct.affordable);
         // Slingshot must be affordable and use far less fuel
         assert!(cheapest_slingshot.affordable);

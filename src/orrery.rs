@@ -1,23 +1,12 @@
 use glam::DVec2;
 
 use crate::orbit::G;
+use crate::rebound_ffi::RebSimulation;
 use crate::world::{BodyType, SolarSystem};
 
 /// Minimum distance from a body to clamp gravitational acceleration.
-/// Must be large enough that `G * M_body / r_min^2 * dt` stays bounded for
-/// coarse Verlet integration (200 steps over months-long transfers).
-/// At 5e9 m from Jupiter: a ≈ 0.005 m/s², dv/step ≈ 750 m/s.
+/// Used in `gravity_at()` for the ship (which is not a REBOUND particle).
 pub const MIN_BODY_DISTANCE: f64 = 5e9;
-
-/// Internal representation of a body that is N-body integrated.
-#[derive(Clone, Debug)]
-struct SignificantBody {
-    /// Index in the original `SolarSystem.bodies` array.
-    system_idx: usize,
-    mass: f64,
-    position: DVec2,
-    velocity: DVec2,
-}
 
 /// Internal representation of a body that follows Keplerian motion
 /// relative to its parent.
@@ -25,24 +14,22 @@ struct SignificantBody {
 struct PassiveBody {
     /// Index in the original `SolarSystem.bodies` array.
     system_idx: usize,
-    /// Index of the parent in the `significant` array, or `None` if
+    /// Index of the parent in the REBOUND particle array, or `None` if
     /// the parent is itself passive (shouldn't happen with current rules).
     parent_significant_idx: Option<usize>,
     /// Keplerian elements for computing position relative to parent.
     elements: crate::orbit::OrbitalElements,
 }
 
-/// Gravitational body simulation.
+/// Gravitational body simulation backed by REBOUND's IAS15 integrator.
 ///
 /// Significant bodies (Star, `GasGiant`, `IceGiant`, Rocky planets orbiting star)
-/// are N-body Velocity Verlet integrated. Passive bodies (Moon, Planetoid)
-/// use Keplerian elements relative to their parent.
-#[derive(Clone, Debug)]
+/// are N-body integrated via REBOUND IAS15 (15th-order adaptive, machine-precision).
+/// Passive bodies (Moon, Planetoid) use Keplerian elements relative to their parent.
 pub struct Orrery {
-    time: f64,
-    significant: Vec<SignificantBody>,
+    sim: RebSimulation,
     passive: Vec<PassiveBody>,
-    /// Maps system body index → (`is_significant`, `internal_index`).
+    /// Maps system body index -> (`is_significant`, `internal_index`).
     index_map: Vec<(bool, usize)>,
 }
 
@@ -59,16 +46,20 @@ fn is_significant(body_type: BodyType, parent: Option<usize>) -> bool {
 impl Orrery {
     /// Construct an orrery from a solar system snapshot at a given time.
     ///
-    /// Significant bodies get their positions and velocities from
-    /// Keplerian elements evaluated at `time`. Passive bodies store
-    /// their elements for later evaluation.
+    /// Significant bodies are added to a REBOUND simulation with positions
+    /// and velocities from Keplerian elements at `time`. Passive bodies
+    /// store their elements for later evaluation.
     pub fn new(system: &SolarSystem, time: f64) -> Self {
         let n = system.bodies.len();
-        let mut significant = Vec::new();
+        let mut sim = RebSimulation::new();
+        sim.set_g(G);
+        sim.set_dt(3600.0);
+
         let mut passive = Vec::new();
         let mut index_map = vec![(false, 0_usize); n];
 
-        // First pass: classify and build significant bodies
+        // First pass: add significant bodies as REBOUND particles
+        let mut sig_count = 0;
         for (i, body) in system.bodies.iter().enumerate() {
             if is_significant(body.body_type, body.parent) {
                 let pos = system.body_position(i, time);
@@ -79,16 +70,17 @@ impl Orrery {
                         .as_ref()
                         .map_or(DVec2::ZERO, |o| o.velocity_at_time(time, system.star_mass))
                 };
-                let idx = significant.len();
-                index_map[i] = (true, idx);
-                significant.push(SignificantBody {
-                    system_idx: i,
-                    mass: body.mass,
-                    position: pos,
-                    velocity: vel,
-                });
+                index_map[i] = (true, sig_count);
+                sim.add_particle(body.mass, pos.x, pos.y, vel.x, vel.y);
+                sig_count += 1;
             }
         }
+
+        // Set the simulation time to match the system snapshot
+        sim.set_time(time);
+
+        // Center on the star (most massive body)
+        sim.move_to_heliocentric();
 
         // Second pass: passive bodies
         for (i, body) in system.bodies.iter().enumerate() {
@@ -110,97 +102,98 @@ impl Orrery {
             }
         }
 
-        Self { time, significant, passive, index_map }
+        Self { sim, passive, index_map }
     }
 
-    /// Advance all significant bodies by `dt` seconds using Velocity Verlet.
-    /// The star (index 0 in significant) is kept fixed at the origin.
-    #[allow(clippy::needless_range_loop)]
+    /// Advance all bodies by `dt` seconds.
+    ///
+    /// REBOUND's IAS15 integrator adaptively chooses internal step sizes
+    /// for machine-precision accuracy. After integration, the simulation
+    /// is recentered on the star (heliocentric frame).
     pub fn step(&mut self, dt: f64) {
-        let n = self.significant.len();
-
-        // Compute accelerations at current positions
-        let mut accels = vec![DVec2::ZERO; n];
-        for i in 1..n {
-            accels[i] = self.accel_on(i);
-        }
-
-        // Half-step velocities and full-step positions
-        for i in 1..n {
-            self.significant[i].velocity += accels[i] * (dt * 0.5);
-            let vel = self.significant[i].velocity;
-            self.significant[i].position += vel * dt;
-        }
-
-        // Compute accelerations at new positions
-        let mut accels_new = vec![DVec2::ZERO; n];
-        for i in 1..n {
-            accels_new[i] = self.accel_on(i);
-        }
-
-        // Complete velocity step
-        for i in 1..n {
-            self.significant[i].velocity += accels_new[i] * (dt * 0.5);
-        }
-
-        self.time += dt;
-    }
-
-    /// Gravitational acceleration on significant body `i` from all other
-    /// significant bodies.
-    fn accel_on(&self, i: usize) -> DVec2 {
-        let pos_i = self.significant[i].position;
-        let mut accel = DVec2::ZERO;
-        for (j, body) in self.significant.iter().enumerate() {
-            if j == i {
-                continue;
-            }
-            let diff = body.position - pos_i;
-            let dist = diff.length().max(MIN_BODY_DISTANCE);
-            let dist_cubed = dist * dist * dist;
-            accel += diff * (G * body.mass / dist_cubed);
-        }
-        accel
+        let t_target = self.sim.time() + dt;
+        self.sim.integrate(t_target);
+        self.sim.move_to_heliocentric();
     }
 
     /// Gravitational acceleration at an arbitrary position from all
-    /// significant bodies.
+    /// significant bodies. Used for the ship (which is not in the
+    /// REBOUND simulation).
     pub fn gravity_at(&self, pos: DVec2) -> DVec2 {
         let mut accel = DVec2::ZERO;
-        for body in &self.significant {
-            let diff = body.position - pos;
+        let n = self.sim.particle_count();
+        for i in 0..n {
+            let body_pos = self.sim.particle_position(i);
+            let body_mass = self.sim.particle_mass(i);
+            let diff = body_pos - pos;
             let dist = diff.length().max(MIN_BODY_DISTANCE);
             let dist_cubed = dist * dist * dist;
-            accel += diff * (G * body.mass / dist_cubed);
+            accel += diff * (G * body_mass / dist_cubed);
         }
         accel
     }
 
     /// Position of any body in the system.
     ///
-    /// Significant bodies: directly from N-body state.
+    /// Significant bodies: directly from REBOUND particle state.
     /// Passive bodies: parent position + Keplerian offset at current time.
     pub fn body_position(&self, idx: usize) -> DVec2 {
         let (is_sig, internal) = self.index_map[idx];
         if is_sig {
-            self.significant[internal].position
+            self.sim.particle_position(internal)
         } else {
             let passive = &self.passive[internal];
             let parent_pos = passive
                 .parent_significant_idx
-                .map_or(DVec2::ZERO, |pi| self.significant[pi].position);
-            parent_pos + passive.elements.position_at_time(self.time)
+                .map_or(DVec2::ZERO, |pi| self.sim.particle_position(pi));
+            parent_pos + passive.elements.position_at_time(self.time())
         }
     }
 
     /// Current simulation time.
-    pub const fn time(&self) -> f64 {
-        self.time
+    pub fn time(&self) -> f64 {
+        self.sim.time()
     }
 
     /// Total number of bodies tracked (significant + passive).
     pub fn body_count(&self) -> usize {
         self.index_map.len()
+    }
+
+    /// Number of significant bodies (REBOUND particles).
+    pub fn significant_count(&self) -> usize {
+        self.sim.particle_count()
+    }
+
+    /// Clone the REBOUND simulation and add a massless test particle.
+    /// Returns the clone and the particle index.
+    pub fn sim_with_test_particle(&self, pos: DVec2, vel: DVec2) -> (RebSimulation, usize) {
+        let mut sim = self.sim.clone();
+        let n_active = sim.particle_count() as i32;
+        let idx = sim.add_particle(0.0, pos.x, pos.y, vel.x, vel.y);
+        sim.set_n_active(n_active);
+        (sim, idx)
+    }
+}
+
+impl Clone for Orrery {
+    fn clone(&self) -> Self {
+        Self {
+            sim: self.sim.clone(),
+            passive: self.passive.clone(),
+            index_map: self.index_map.clone(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Orrery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Orrery")
+            .field("time", &self.time())
+            .field("significant", &self.sim.particle_count())
+            .field("passive", &self.passive.len())
+            .field("index_map_len", &self.index_map.len())
+            .finish()
     }
 }
 
@@ -293,8 +286,6 @@ mod tests {
     fn test_gravity_at_origin_points_nowhere() {
         let system = SolarSystem::generate_tutorial();
         let orrery = Orrery::new(&system, 0.0);
-        // At the star's position, gravity from the star itself is clamped,
-        // so we get a small value from the other bodies
         let g = orrery.gravity_at(DVec2::ZERO);
         assert!(g.length().is_finite());
     }
@@ -305,7 +296,6 @@ mod tests {
         let orrery = Orrery::new(&system, 0.0);
         let far = DVec2::new(10.0 * AU, 0.0);
         let g = orrery.gravity_at(far);
-        // Should point roughly toward the star (origin)
         assert!(g.x < 0.0);
         assert!(g.length() > 0.0);
     }
@@ -315,29 +305,15 @@ mod tests {
         let system = SolarSystem::generate_tutorial();
         let mut orrery = Orrery::new(&system, 0.0);
 
-        // Compute total energy of a single body (Alpha Station, idx 1)
-        let compute_energy = |o: &Orrery| -> f64 {
-            let sig = &o.significant[o.index_map[1].1];
-            let ke = 0.5 * sig.velocity.length_squared();
-            let mut pe = 0.0;
-            for (j, body) in o.significant.iter().enumerate() {
-                if j == o.index_map[1].1 {
-                    continue;
-                }
-                let r = sig.position.distance(body.position).max(1.0);
-                pe -= G * body.mass / r;
-            }
-            ke + pe
-        };
-
-        let e0 = compute_energy(&orrery);
+        let e0 = orrery.sim.energy();
         let dt = 3600.0;
         for _ in 0..1000 {
             orrery.step(dt);
         }
-        let e1 = compute_energy(&orrery);
+        let e1 = orrery.sim.energy();
         let drift = (e1 - e0).abs() / e0.abs();
-        assert!(drift < 0.01, "energy drift: {drift}");
+        // IAS15 conserves energy well; small drift from heliocentric recentering
+        assert!(drift < 1e-4, "energy drift: {drift}");
     }
 
     #[test]
@@ -351,8 +327,6 @@ mod tests {
         }
         let t = f64::from(steps) * dt;
 
-        // N-body positions should be close to Keplerian for a short period
-        // (perturbations are small for planet-mass bodies around a star)
         for i in 1..system.bodies.len() {
             let kep = system.body_position(i, t);
             let nbody = orrery.body_position(i);
@@ -368,7 +342,6 @@ mod tests {
         let mut orrery = Orrery::new(&system, 0.0);
         let clone = orrery.clone();
         orrery.step(3600.0);
-        // Clone should not have advanced
         assert!(clone.time().abs() < 1.0);
         assert!((orrery.time() - 3600.0).abs() < 1.0);
     }
@@ -388,10 +361,9 @@ mod tests {
     fn test_full_system_significant_count() {
         let system = SolarSystem::generate(42);
         let orrery = Orrery::new(&system, 0.0);
-        // Significant: star + gas giants + ice giants + rocky planets orbiting star
         let expected =
             system.bodies.iter().filter(|b| is_significant(b.body_type, b.parent)).count();
-        assert_eq!(orrery.significant.len(), expected);
+        assert_eq!(orrery.significant_count(), expected);
         assert!(expected < 15);
     }
 
@@ -400,7 +372,6 @@ mod tests {
         let system = SolarSystem::generate(42);
         let mut orrery = Orrery::new(&system, 0.0);
 
-        // Find a moon
         let moon_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Moon).unwrap();
         let parent_idx = system.bodies[moon_idx].parent.unwrap();
 
@@ -408,7 +379,6 @@ mod tests {
         let moon_pos_0 = orrery.body_position(moon_idx);
         let sep_0 = parent_pos_0.distance(moon_pos_0);
 
-        // Step forward
         for _ in 0..100 {
             orrery.step(3600.0);
         }
@@ -417,11 +387,9 @@ mod tests {
         let moon_pos_1 = orrery.body_position(moon_idx);
         let sep_1 = parent_pos_1.distance(moon_pos_1);
 
-        // Moon should still be near its parent (separation ~ SMA)
         let sma = system.bodies[moon_idx].orbit.as_ref().unwrap().semi_major_axis;
         assert!(sep_0 < sma * 2.0);
         assert!(sep_1 < sma * 2.0);
-        // Parent should have moved
         assert!(parent_pos_0.distance(parent_pos_1) > 1e6);
     }
 
@@ -429,7 +397,6 @@ mod tests {
     fn test_gravity_at_is_finite() {
         let system = SolarSystem::generate(42);
         let orrery = Orrery::new(&system, 0.0);
-        // Even very close to bodies, gravity should be finite due to MIN_BODY_DISTANCE
         for i in 0..system.bodies.len().min(20) {
             let pos = orrery.body_position(i);
             let g = orrery.gravity_at(pos);
@@ -444,17 +411,15 @@ mod tests {
         let mut orrery_small = Orrery::new(&system, 0.0);
         let mut orrery_large = Orrery::new(&system, 0.0);
 
-        // 100 steps of 360s vs 1 step of 36000s
         for _ in 0..100 {
             orrery_small.step(360.0);
         }
         orrery_large.step(36_000.0);
 
-        // Small steps should be more accurate but both should be close
-        // for short integration times
+        // IAS15 adaptive stepping means both should give nearly identical results
         let pos_small = orrery_small.body_position(1);
         let pos_large = orrery_large.body_position(1);
-        assert!(pos_small.distance(pos_large) < AU * 0.01);
+        assert!(pos_small.distance(pos_large) < AU * 0.001);
     }
 
     #[test]
@@ -462,16 +427,13 @@ mod tests {
         let system = SolarSystem::generate_tutorial();
         let mut orrery = Orrery::new(&system, 0.0);
 
-        // Integrate forward
         for _ in 0..10_000 {
             orrery.step(3600.0);
         }
         let t = orrery.time();
 
-        // Rebuild from Keplerian at the same time
         let fresh = Orrery::new(&system, t);
 
-        // They should be close (within Keplerian vs N-body drift)
         for i in 1..system.bodies.len() {
             let old = orrery.body_position(i);
             let new = fresh.body_position(i);
@@ -479,5 +441,24 @@ mod tests {
             let err = old.distance(new) / r;
             assert!(err < 0.1, "body {i} drift too large after reconstruction: {err}");
         }
+    }
+
+    #[test]
+    fn test_sim_with_test_particle() {
+        let system = SolarSystem::generate_tutorial();
+        let orrery = Orrery::new(&system, 0.0);
+        let pos = DVec2::new(AU, 0.0);
+        let vel = DVec2::new(0.0, 30_000.0);
+        let (sim, idx) = orrery.sim_with_test_particle(pos, vel);
+        assert_eq!(idx, orrery.significant_count());
+        assert_eq!(sim.particle_count(), orrery.significant_count() + 1);
+    }
+
+    #[test]
+    fn test_debug_impl() {
+        let system = SolarSystem::generate_tutorial();
+        let orrery = Orrery::new(&system, 0.0);
+        let debug = format!("{orrery:?}");
+        assert!(debug.contains("Orrery"));
     }
 }

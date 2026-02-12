@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.75"
 description = "A space trading game with realistic orbital mechanics"
-license = "MIT"
+license = "GPL-3.0-or-later AND MIT"
 
 [lib]
 name = "gravity_game"
@@ -37,11 +37,14 @@ macroquad = { version = "0.4", optional = true }
 png = { version = "0.18", optional = true }
 rand = { version = "0.8", features = ["small_rng"] }
 
+[build-dependencies]
+cc = "1"
+
 [dev-dependencies]
 proptest = "1"
 
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 missing_docs = "warn"
 
 [lints.clippy]

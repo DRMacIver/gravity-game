@@ -14,6 +14,7 @@ mod game;
 mod input_state;
 mod orbit;
 mod orrery;
+mod rebound_ffi;
 #[cfg(feature = "gui")]
 mod render;
 mod rng;
