@@ -34,19 +34,18 @@ if ! command -v claude &>/dev/null; then
     echo "Claude Code installed successfully"
 fi
 
+# Add cargo to PATH if it exists (must be before the install check)
+if [ -f "$HOME/.cargo/env" ]; then
+    source "$HOME/.cargo/env"
+fi
+
 # Install Rust if not present
 # Same reason as Claude Code - /home/dev is a volume mount
 if ! command -v cargo &>/dev/null; then
     echo "Installing Rust..."
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-    # Source cargo env for this session
     source "$HOME/.cargo/env"
     echo "Rust installed successfully"
-fi
-
-# Add cargo to PATH if it exists
-if [ -f "$HOME/.cargo/env" ]; then
-    source "$HOME/.cargo/env"
 fi
 
 # Copy Claude credentials from host if not present in container
