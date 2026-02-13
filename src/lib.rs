@@ -226,6 +226,7 @@ pub mod test_harness {
         PendingTrade, SuggestedTransfer, UiPanel,
     };
     pub use crate::input_state::InputState;
+    pub use crate::orbit::AU;
     pub use crate::orrery::Orrery;
     pub use crate::render::{
         drain_text_rects, draw_arrowhead, draw_main_menu, draw_new_game_config, draw_scenario_list,
@@ -233,7 +234,7 @@ pub mod test_harness {
         FrameResult, MenuChoice, NewGameConfigResult, ScenarioListResult,
     };
     pub use crate::route::{Route, RouteHop};
-    pub use crate::scenario::{scenarios, Scenario};
+    pub use crate::scenario::{build_slingshot_scenario, scenarios, Scenario};
     pub use crate::ship::ShipConfig;
     pub use crate::ship_position::ShipPosition;
     pub use crate::transfer::{

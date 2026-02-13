@@ -332,6 +332,11 @@ async fn main() {
     phase_text_overlap(&mut screenshots).await;
 
     // =========================================================
+    // PHASE Y: Slingshot flyby visual verification
+    // =========================================================
+    phase_slingshot_flyby(&mut screenshots).await;
+
+    // =========================================================
     // Verify screenshots and generate report
     // =========================================================
     verify_screenshots(&screenshots, args.update_mode);
@@ -2372,4 +2377,107 @@ async fn phase_text_overlap(screenshots: &mut Vec<Snapshot>) {
     let _w = text_width("test", 20.0);
 
     set_collect_text_rects(false);
+}
+
+// === Phase Y: Slingshot flyby visual verification ===
+
+async fn phase_slingshot_flyby(screenshots: &mut Vec<Snapshot>) {
+    use gravity_game::test_harness::{
+        build_slingshot_scenario, compute_slingshot_transfers, Orrery,
+    };
+
+    let input = InputState::empty(0.016);
+    let mut game = build_slingshot_scenario();
+    game.ship.fuel = game.ship.fuel_capacity;
+
+    let from_idx = game.docked_at.unwrap(); // 1 (Kepler Station)
+    let to_idx = 3; // Frontier Post
+    let via_idx = 2; // Jove (GasGiant)
+
+    // Compute slingshot transfer
+    let options =
+        compute_slingshot_transfers(&game.system, &game.ship, from_idx, to_idx, game.time);
+    assert!(!options.is_empty());
+
+    let option = &options[0];
+    let travel_time = option.travel_time;
+    let depart_time = game.time + option.wait_time;
+
+    // Find closest approach by sweeping uniformly in TIME.
+    // position_at(frac) correctly handles non-uniform waypoint density
+    // from stitched multi-leg trajectories.
+    let n_samples: usize = 500;
+    let dt = travel_time / (n_samples - 1) as f64;
+    let mut orrery = Orrery::new(&game.system, depart_time);
+
+    let mut closest_dist = f64::INFINITY;
+    let mut closest_frac = 0.0_f64;
+
+    for i in 0..n_samples {
+        let frac = i as f64 / (n_samples - 1) as f64;
+        let ship_pos = option.trajectory.position_at(frac);
+        let jove_pos = orrery.body_position(via_idx);
+        let dist = ship_pos.distance(jove_pos);
+        if dist < closest_dist {
+            closest_dist = dist;
+            closest_frac = frac;
+        }
+        if i < n_samples - 1 {
+            orrery.step(dt);
+        }
+    }
+
+    // Set up InTransit and advance to the closest approach
+    game.state = GameState::TransferSelect {
+        to: to_idx,
+        options: options.clone(),
+        selected: 0,
+        computed_at: game.time,
+    };
+    game.launch_transfer();
+    assert!(matches!(game.state, GameState::InTransit { .. }));
+
+    // Set elapsed to the flyby time — ship_position() uses position_at(elapsed/travel_time)
+    let flyby_elapsed = closest_frac * travel_time;
+    if let GameState::InTransit { ref mut elapsed, .. } = game.state {
+        *elapsed = flyby_elapsed;
+    }
+
+    // Rebuild orrery at the flyby time so Jove is rendered at correct position
+    game.time = depart_time + flyby_elapsed;
+    game.orrery = Orrery::new(&game.system, game.time);
+
+    // Get positions for framing and assertion
+    let ship_pos = game.ship_position();
+    let jove_pos = game.orrery.body_position(via_idx);
+    let flyby_dist = ship_pos.distance(jove_pos);
+    let soi = game.system.approx_star_distance(via_idx)
+        * (game.system.bodies[via_idx].mass / game.system.bodies[0].mass).powf(0.4);
+
+    // The ship must be within 2x SOI of Jove at closest approach
+    println!("flyby: dist={flyby_dist:.3e} m, soi={soi:.3e} m, ratio={:.2}", flyby_dist / soi);
+    assert!(flyby_dist < soi * 2.0);
+
+    // Center camera on the midpoint between ship and Jove, zoom to show both
+    let midpoint = (ship_pos + jove_pos) * 0.5;
+    let view_radius = flyby_dist.max(soi) * 3.0;
+    game.camera.center = midpoint;
+    // zoom = world_units_per_pixel; we want ~400px to show view_radius
+    game.camera.zoom = view_radius / 400.0;
+    game.camera.target_zoom = game.camera.zoom;
+
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &input);
+    capture_screenshot(screenshots, "slingshot_flyby_closest_approach");
+    next_frame().await;
+
+    // Also verify that at the flyby, the rendered ship and Jove are both
+    // visible and close on screen
+    let sw = screen_width();
+    let sh = screen_height();
+    let ship_screen = game.camera.world_to_screen(ship_pos, sw, sh);
+    let jove_screen = game.camera.world_to_screen(jove_pos, sw, sh);
+    let screen_dist = (ship_screen.0 - jove_screen.0).hypot(ship_screen.1 - jove_screen.1);
+    println!("flyby screen_dist={screen_dist:.1}px");
+    assert!(screen_dist < 300.0);
 }
