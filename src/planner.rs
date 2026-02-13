@@ -810,8 +810,17 @@ fn select_routes_for_player(routes: &[PlannerRouteOption], n_display: usize) -> 
 // Phase 6: Main Entry Point
 // ============================================================================
 
-/// Main route planning entry point.
-///
+/// Assign human-readable labels to sorted transfer options, including flyby body names.
+fn assign_labels(options: &mut [TransferOption], system: &SolarSystem, labels: &[&str]) {
+    for (i, opt) in options.iter_mut().enumerate() {
+        let base = *labels.get(i).unwrap_or(&"Transfer");
+        opt.label = opt.via_body.map_or_else(
+            || base.to_string(),
+            |via| format!("{base} via {}", system.bodies[via].name),
+        );
+    }
+}
+
 /// Computes up to `config.n_display` transfer options between two bodies,
 /// spanning the Pareto frontier of (fuel, time). Returns options compatible
 /// with the existing game `TransferOption` format.
@@ -1015,10 +1024,8 @@ pub fn plan_route(
         a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    // Re-assign labels after sorting
-    for (i, opt) in options.iter_mut().enumerate() {
-        opt.label = (*labels.get(i).unwrap_or(&"Transfer")).to_string();
-    }
+    // Re-assign labels after sorting, including flyby body name
+    assign_labels(&mut options, system, &labels);
 
     options
 }
@@ -1842,6 +1849,46 @@ mod tests {
     // ---------------------------------------------------------------
     // plan_route via_body path (flyby burn markers)
     // ---------------------------------------------------------------
+
+    #[test]
+    fn test_assign_labels_direct_and_flyby() {
+        let system = flyby_system();
+        let labels = ["Economy", "Standard", "Express"];
+        let traj = Trajectory::from_waypoints(vec![DVec2::ZERO, DVec2::X], 1.0);
+        let mut options = vec![
+            TransferOption {
+                label: String::new(),
+                delta_v: 1000.0,
+                travel_time: 86_400.0,
+                wait_time: 0.0,
+                fuel_required: 100.0,
+                affordable: true,
+                trajectory: traj.clone(),
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::X,
+                via_body: None,
+                burns: vec![],
+            },
+            TransferOption {
+                label: String::new(),
+                delta_v: 800.0,
+                travel_time: 172_800.0,
+                wait_time: 0.0,
+                fuel_required: 80.0,
+                affordable: true,
+                trajectory: traj,
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::X,
+                via_body: Some(2), // Giant (index 2 in flyby_system)
+                burns: vec![],
+            },
+        ];
+        assign_labels(&mut options, &system, &labels);
+        assert_eq!(options[0].label, "Economy");
+        assert_eq!(options[1].label, "Standard via Giant");
+    }
 
     #[test]
     fn test_plan_route_flyby_burn_markers() {

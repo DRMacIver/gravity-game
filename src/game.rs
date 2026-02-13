@@ -4,12 +4,14 @@ use glam::DVec2;
 use log::debug;
 
 use crate::economy::{EconomyConfig, Resource};
+use crate::ephemeris::EphemerisCache;
 use crate::orbit::AU;
 use crate::orrery::Orrery;
+use crate::planner::{self, PlannerConfig};
 use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
 use crate::ship::{Ship, ShipConfig, UpgradeType};
-use crate::transfer::{compute_slingshot_transfers, compute_transfers, TransferOption};
+use crate::transfer::{compute_transfers, TransferOption};
 use crate::world::{SolarSystem, WorldConfig};
 
 #[allow(missing_docs)]
@@ -496,17 +498,22 @@ impl Game {
             let threshold = (shortest * 0.01).clamp(86_400.0, 864_000.0);
             if (self.time - *computed_at).abs() > threshold {
                 let from = self.docked_at.unwrap_or(0);
-                let mut new_opts = compute_transfers(&self.system, &self.ship, from, to, self.time);
-                if !self.is_tutorial {
-                    new_opts.extend(compute_slingshot_transfers(
-                        &self.system,
-                        &self.ship,
-                        from,
-                        to,
-                        self.time,
-                    ));
-                }
-                *options = new_opts;
+                let planner_config = PlannerConfig::default();
+                let cache = EphemerisCache::precompute(
+                    &self.system,
+                    self.time,
+                    self.time + planner_config.horizon,
+                    planner_config.ephemeris_dt,
+                );
+                *options = planner::plan_route(
+                    &self.system,
+                    &self.ship,
+                    from,
+                    to,
+                    self.time,
+                    &cache,
+                    &planner_config,
+                );
                 *computed_at = self.time;
             }
         }
@@ -680,25 +687,22 @@ impl Game {
                 self.clear_highlight();
                 let name = self.system.bodies[body_idx].name.clone();
                 debug!("Selecting destination: {name} (body {body_idx})");
-                let mut options =
-                    compute_transfers(&self.system, &self.ship, docked, body_idx, self.time);
-                // Add slingshot options (gravity assists via gas/ice giants)
-                if !self.is_tutorial {
-                    let slingshots = compute_slingshot_transfers(
-                        &self.system,
-                        &self.ship,
-                        docked,
-                        body_idx,
-                        self.time,
-                    );
-                    options.extend(slingshots);
-                }
-                // Re-sort by fuel cost so slingshots appear in the right position
-                options.sort_by(|a, b| {
-                    a.fuel_required
-                        .partial_cmp(&b.fuel_required)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
+                let planner_config = PlannerConfig::default();
+                let cache = EphemerisCache::precompute(
+                    &self.system,
+                    self.time,
+                    self.time + planner_config.horizon,
+                    planner_config.ephemeris_dt,
+                );
+                let options = planner::plan_route(
+                    &self.system,
+                    &self.ship,
+                    docked,
+                    body_idx,
+                    self.time,
+                    &cache,
+                    &planner_config,
+                );
                 let affordable = options.iter().filter(|o| o.affordable).count();
                 debug!("Transfer options: {} total, {affordable} affordable", options.len());
                 if affordable == 0 {
@@ -1220,9 +1224,9 @@ mod tests {
 
     /// Small 4-body game with boosted ship stats for transfer tests.
     /// Uses tutorial system geometry (~0.1s for `select_destination` vs ~6.5s with full system).
-    /// `is_tutorial` is false so slingshot branches in `select_destination` and
-    /// `update` are exercised (the tutorial system has no gas giants, so
-    /// `compute_slingshot_transfers` returns empty immediately).
+    /// `is_tutorial` is false so the planner's flyby search in `select_destination` and
+    /// `update` is exercised (the tutorial system has no gas giants, so
+    /// `identify_flyby_candidates` returns empty immediately).
     fn setup_transit_game() -> Game {
         let system = crate::world::SolarSystem::generate_tutorial();
         let config = GameConfig { seed: 0, ..GameConfig::default() };

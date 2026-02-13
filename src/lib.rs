@@ -201,6 +201,10 @@ pub mod test_support {
         RouteConfig, RouteHop, RouteMetric,
     };
 
+    // --- planner ---
+    pub use crate::ephemeris::EphemerisCache;
+    pub use crate::planner::{plan_route as planner_plan_route, PlannerConfig};
+
     // --- rng ---
     pub use crate::rng::Rng;
 
