@@ -29,6 +29,11 @@ required-features = ["gui"]
 name = "optimize-scenario"
 path = "src/bin/optimize_scenario.rs"
 
+# Diagnostic/debugging binaries — not covered by tests
+[[bin]]
+name = "slingshot-diagnostic"
+path = "src/diagnostics/slingshot_diagnostic.rs"
+
 [features]
 default = []
 gui = ["dep:macroquad", "dep:env_logger", "dep:png"]

@@ -248,7 +248,8 @@ def parse_lcov(lcov_path: Path) -> list[UncoveredLine]:
             if line.startswith("SF:"):
                 current_file = Path(line[3:])
                 # Exclude main.rs — thin wrapper (<10 lines), no coverage required
-                if current_file.name == "main.rs":
+                # Exclude src/diagnostics/ — temporary debugging tools, not required to be covered
+                if current_file.name == "main.rs" or "diagnostics" in current_file.parts:
                     current_file = None
                     continue
 

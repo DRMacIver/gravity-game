@@ -64,3 +64,15 @@ RUN apt-get update && apt-get install -y \
     clang \
     lld \
     && rm -rf /var/lib/apt/lists/*
+
+# Install X11/OpenGL libraries for headless GUI testing (xvfb + macroquad deps)
+RUN apt-get update && apt-get install -y \
+    xvfb \
+    libxkbcommon0 \
+    libxkbcommon-dev \
+    libxi6 \
+    libxcursor1 \
+    libxrandr2 \
+    libgl1-mesa-dri \
+    mesa-utils \
+    && rm -rf /var/lib/apt/lists/*

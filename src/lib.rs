@@ -207,6 +207,11 @@ pub mod test_support {
 
     // --- scenario ---
     pub use crate::scenario::{build_slingshot_scenario, scenarios, Scenario};
+
+    // --- scenario_data ---
+    pub use crate::scenario_data::{
+        build_system_from_params, load_slingshot_params, ScenarioParams,
+    };
 }
 
 /// Re-exports for the screenshot integration test binary.
