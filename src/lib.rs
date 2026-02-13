@@ -12,11 +12,16 @@
 
 mod contour;
 mod economy;
+mod ephemeris;
 mod game;
+mod hermite;
 #[cfg(feature = "gui")]
 mod input_state;
 mod orbit;
 mod orrery;
+mod pareto;
+mod planner;
+mod planner_types;
 mod rebound_ffi;
 #[cfg(feature = "gui")]
 mod render;
@@ -186,8 +191,8 @@ pub mod test_support {
 
     // --- ship ---
     pub use crate::ship::{
-        cargo_capacity, engine_ve, fuel_capacity, nav_options, CargoItem, Ship, ShipConfig,
-        UpgradeType,
+        cargo_capacity, engine_ve, fuel_capacity, max_thrust, nav_options, CargoItem, Ship,
+        ShipConfig, UpgradeType,
     };
 
     // --- route ---

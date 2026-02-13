@@ -40,6 +40,9 @@ pub struct Ship {
     pub cargo: Vec<CargoItem>,
     pub cargo_capacity: f64,
     pub exhaust_velocity: f64,
+    /// Fuel consumption rate at full thrust (kg/s).
+    /// Derived: `max_thrust / exhaust_velocity`.
+    pub fuel_flow_rate: f64,
     pub credits: f64,
     pub engine_level: u32,
     pub fuel_tank_level: u32,
@@ -54,6 +57,8 @@ impl Ship {
 
     pub fn new_from_config(config: &ShipConfig) -> Self {
         let fuel_cap = fuel_capacity(config.fuel_tank_level);
+        let ve = engine_ve(config.engine_level);
+        let thrust = max_thrust(config.engine_level);
         Self {
             name: "Rustbucket".to_string(),
             dry_mass: 5000.0,
@@ -61,13 +66,24 @@ impl Ship {
             fuel_capacity: fuel_cap,
             cargo: Vec::new(),
             cargo_capacity: cargo_capacity(config.cargo_level),
-            exhaust_velocity: engine_ve(config.engine_level),
+            exhaust_velocity: ve,
+            fuel_flow_rate: thrust / ve,
             credits: config.starting_credits,
             engine_level: config.engine_level,
             fuel_tank_level: config.fuel_tank_level,
             cargo_level: config.cargo_level,
             nav_level: config.nav_level,
         }
+    }
+
+    /// Maximum thrust force in Newtons: `exhaust_velocity * fuel_flow_rate`.
+    pub fn max_thrust(&self) -> f64 {
+        self.exhaust_velocity * self.fuel_flow_rate
+    }
+
+    /// Maximum acceleration (m/s^2). Hardcoded to 2g for all ships.
+    pub fn max_acceleration(&self) -> f64 {
+        2.0 * 9.806_65
     }
 
     pub fn total_mass(&self) -> f64 {
@@ -175,6 +191,7 @@ impl Ship {
             UpgradeType::Engine => {
                 self.engine_level += 1;
                 self.exhaust_velocity = engine_ve(self.engine_level);
+                self.fuel_flow_rate = max_thrust(self.engine_level) / self.exhaust_velocity;
             }
             UpgradeType::FuelTank => {
                 self.fuel_tank_level += 1;
@@ -256,6 +273,11 @@ pub const fn engine_ve_pub(level: u32) -> f64 {
     engine_ve(level)
 }
 
+/// Public accessor for max thrust at a given level.
+pub const fn max_thrust_pub(level: u32) -> f64 {
+    max_thrust(level)
+}
+
 /// Public accessor for fuel capacity at a given level.
 pub const fn fuel_capacity_pub(level: u32) -> f64 {
     fuel_capacity(level)
@@ -264,6 +286,17 @@ pub const fn fuel_capacity_pub(level: u32) -> f64 {
 /// Public accessor for cargo capacity at a given level.
 pub const fn cargo_capacity_pub(level: u32) -> f64 {
     cargo_capacity(level)
+}
+
+/// Maximum thrust force (Newtons) at a given engine level.
+pub const fn max_thrust(level: u32) -> f64 {
+    match level {
+        2 => 16_000.0,
+        3 => 42_000.0,
+        4 => 100_000.0,
+        5 => 250_000.0,
+        _ => 5_000.0,
+    }
 }
 
 pub const fn engine_ve(level: u32) -> f64 {
@@ -473,6 +506,63 @@ mod tests {
     }
 
     #[test]
+    fn test_fuel_flow_rate_positive_all_levels() {
+        for level in 1..=5 {
+            let config = ShipConfig { engine_level: level, ..ShipConfig::default() };
+            let ship = Ship::new_from_config(&config);
+            assert!(ship.fuel_flow_rate > 0.0);
+        }
+    }
+
+    #[test]
+    fn test_max_acceleration_positive() {
+        let ship = Ship::new_starter();
+        assert!(ship.max_acceleration() > 0.0);
+    }
+
+    #[test]
+    fn test_max_thrust_method_matches_level_fn() {
+        for level in 1..=5 {
+            let config = ShipConfig { engine_level: level, ..ShipConfig::default() };
+            let ship = Ship::new_from_config(&config);
+            let expected = max_thrust(level);
+            assert!((ship.max_thrust() - expected).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn test_max_acceleration_constant_2g() {
+        let ship1 = Ship::new_from_config(&ShipConfig { engine_level: 1, ..ShipConfig::default() });
+        let ship5 = Ship::new_from_config(&ShipConfig { engine_level: 5, ..ShipConfig::default() });
+        let two_g = 2.0 * 9.806_65;
+        assert!((ship1.max_acceleration() - two_g).abs() < 1e-6);
+        assert!((ship5.max_acceleration() - two_g).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_fuel_flow_rate_updated_on_upgrade() {
+        let mut ship = Ship::new_starter();
+        ship.credits = 1_000_000.0;
+        let old_ffr = ship.fuel_flow_rate;
+        ship.apply_upgrade(UpgradeType::Engine);
+        assert!(ship.fuel_flow_rate != old_ffr);
+    }
+
+    #[test]
+    fn test_max_thrust_levels() {
+        assert!(max_thrust(2) > max_thrust(1));
+        assert!(max_thrust(3) > max_thrust(2));
+        assert!(max_thrust(4) > max_thrust(3));
+        assert!(max_thrust(5) > max_thrust(4));
+    }
+
+    #[test]
+    fn test_max_thrust_default() {
+        assert_eq!(max_thrust(0), 5_000.0);
+        assert_eq!(max_thrust(99), 5_000.0);
+    }
+
+    #[test]
     fn test_engine_ve_levels() {
         assert!(engine_ve(2) > engine_ve(1));
         assert!(engine_ve(3) > engine_ve(2));
@@ -571,6 +661,7 @@ mod tests {
     fn test_pub_accessors_match_private() {
         for level in 1..=5 {
             assert_eq!(engine_ve_pub(level), engine_ve(level));
+            assert_eq!(max_thrust_pub(level), max_thrust(level));
         }
         for level in 1..=4 {
             assert_eq!(fuel_capacity_pub(level), fuel_capacity(level));
@@ -664,6 +755,7 @@ mod proptests {
         ship.cargo = vec![];
         ship.dry_mass = dry_mass;
         ship.exhaust_velocity = ve;
+        ship.fuel_flow_rate = max_thrust(1) / ve;
         ship.fuel_capacity = fuel_cap;
         ship
     }

@@ -164,6 +164,11 @@ impl Orrery {
         }
     }
 
+    /// Velocity of a significant (REBOUND-integrated) body by its particle index.
+    pub fn particle_velocity(&self, particle_idx: usize) -> DVec2 {
+        self.sim.particle_velocity(particle_idx)
+    }
+
     /// Current simulation time.
     pub fn time(&self) -> f64 {
         self.sim.time()

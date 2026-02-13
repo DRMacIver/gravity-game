@@ -1,0 +1,762 @@
+use glam::DVec2;
+
+use crate::hermite::HermiteSamples;
+use crate::orbit::G;
+use crate::orrery::{is_significant, Orrery, MIN_BODY_DISTANCE};
+use crate::ship::Ship;
+use crate::world::SolarSystem;
+
+/// Precomputed ephemeris cache for fast position/velocity lookup.
+///
+/// Massive bodies are integrated via REBOUND and stored as cubic Hermite
+/// splines. Small bodies are integrated as test particles in the massive
+/// body gravity field. The gravity function uses only ephemeris lookups,
+/// making it a pure function of `(position, time)` with no simulation state.
+#[derive(Clone, Debug)]
+pub struct EphemerisCache {
+    /// Hermite splines for each massive body, indexed by their position
+    /// in the significant-body list (same order as REBOUND particles).
+    massive: Vec<BodyEphemeris>,
+    /// Hermite splines for each small (passive) body.
+    small: Vec<BodyEphemeris>,
+    /// Maps system body index -> `(is_massive, internal_index)`.
+    index_map: Vec<(bool, usize)>,
+    /// Start of the cached time range.
+    t_start: f64,
+    /// End of the cached time range.
+    t_end: f64,
+}
+
+/// Ephemeris for a single body.
+#[derive(Clone, Debug)]
+struct BodyEphemeris {
+    /// System body index.
+    system_idx: usize,
+    /// Gravitational parameter GM (only meaningful for massive bodies).
+    mu: f64,
+    /// Hermite interpolation samples.
+    samples: HermiteSamples,
+}
+
+impl EphemerisCache {
+    /// Precompute ephemerides for all bodies in the system.
+    ///
+    /// 1. Massive bodies: REBOUND N-body integration at `dt` intervals.
+    /// 2. Small bodies: Velocity Verlet as test particles in the massive
+    ///    body gravity field.
+    ///
+    /// The `dt` parameter controls sampling density (60s recommended).
+    pub fn precompute(system: &SolarSystem, t_start: f64, t_end: f64, dt: f64) -> Self {
+        let mut cache = Self::precompute_massive(system, t_start, t_end, dt);
+        cache.precompute_small_bodies(system, t_start, t_end, dt);
+        cache
+    }
+
+    /// Phase 1: Integrate massive bodies via REBOUND and store as Hermite splines.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::while_float)]
+    fn precompute_massive(system: &SolarSystem, t_start: f64, t_end: f64, dt: f64) -> Self {
+        let mut orrery = Orrery::new(system, t_start);
+        let n_bodies = system.bodies.len();
+
+        // Identify massive bodies
+        let mut massive = Vec::new();
+        let mut index_map = vec![(false, 0_usize); n_bodies];
+
+        for (i, body) in system.bodies.iter().enumerate() {
+            if is_significant(body.body_type, body.parent) {
+                let idx = massive.len();
+                index_map[i] = (true, idx);
+                massive.push(BodyEphemeris {
+                    system_idx: i,
+                    mu: G * body.mass,
+                    samples: HermiteSamples::new(vec![]),
+                });
+            }
+        }
+
+        // Collect samples via REBOUND integration
+        let n_steps = ((t_end - t_start) / dt).ceil() as usize + 1;
+        let mut all_samples: Vec<Vec<(f64, DVec2, DVec2)>> =
+            massive.iter().map(|_| Vec::with_capacity(n_steps)).collect();
+
+        // Record initial state
+        Self::record_massive_state(&orrery, &index_map, &massive, &mut all_samples);
+
+        // Step and record
+        let mut t = t_start;
+        while t < dt.mul_add(-0.5, t_end) {
+            let step = dt.min(t_end - t);
+            orrery.step(step);
+            t = orrery.time();
+            Self::record_massive_state(&orrery, &index_map, &massive, &mut all_samples);
+        }
+
+        // Build Hermite splines
+        for (i, body) in massive.iter_mut().enumerate() {
+            body.samples = HermiteSamples::new(all_samples[i].clone());
+        }
+
+        Self { massive, small: Vec::new(), index_map, t_start, t_end }
+    }
+
+    /// Record current positions and velocities of massive bodies from the orrery.
+    fn record_massive_state(
+        orrery: &Orrery,
+        index_map: &[(bool, usize)],
+        massive: &[BodyEphemeris],
+        all_samples: &mut [Vec<(f64, DVec2, DVec2)>],
+    ) {
+        let t = orrery.time();
+        for (internal_idx, body) in massive.iter().enumerate() {
+            let pos = orrery.body_position(body.system_idx);
+            // Estimate velocity via central difference from REBOUND sim
+            // For the star, velocity is zero (heliocentric frame)
+            let vel = if body.system_idx == 0 {
+                DVec2::ZERO
+            } else {
+                // Use the orrery's REBOUND sim velocity
+                Self::estimate_velocity(orrery, index_map, body.system_idx)
+            };
+            all_samples[internal_idx].push((t, pos, vel));
+        }
+    }
+
+    /// Get velocity from the REBOUND simulation for a significant body.
+    fn estimate_velocity(orrery: &Orrery, index_map: &[(bool, usize)], sys_idx: usize) -> DVec2 {
+        let (is_sig, internal) = index_map[sys_idx];
+        if is_sig {
+            orrery.particle_velocity(internal)
+        } else {
+            DVec2::ZERO
+        }
+    }
+
+    /// Phase 2: Integrate small (passive) bodies as test particles.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::while_float)]
+    fn precompute_small_bodies(&mut self, system: &SolarSystem, t_start: f64, t_end: f64, dt: f64) {
+        for (i, body) in system.bodies.iter().enumerate() {
+            if is_significant(body.body_type, body.parent) {
+                continue;
+            }
+            let pos = system.body_position(i, t_start);
+            let vel = body
+                .orbit
+                .as_ref()
+                .map_or(DVec2::ZERO, |o| o.velocity_at_time(t_start, system.parent_mass(i)));
+
+            // If the body orbits a planet (not the star), add parent position
+            let parent_idx = body.parent.unwrap_or(0);
+            let (parent_pos, parent_vel) = if parent_idx != 0 {
+                let pp = self.body_state_at(parent_idx, t_start);
+                (pp.0, pp.1)
+            } else {
+                (DVec2::ZERO, DVec2::ZERO)
+            };
+
+            let mut cur_pos = parent_pos + pos;
+            let mut cur_vel = parent_vel + vel;
+
+            let n_steps = ((t_end - t_start) / dt).ceil() as usize + 1;
+            let mut samples = Vec::with_capacity(n_steps);
+            samples.push((t_start, cur_pos, cur_vel));
+
+            let mut t = t_start;
+            while t < dt.mul_add(-0.5, t_end) {
+                let step = dt.min(t_end - t);
+                // Velocity Verlet under massive body gravity
+                let accel = self.compute_gravity(cur_pos, t);
+                let half_vel = cur_vel + accel * (step * 0.5);
+                cur_pos += half_vel * step;
+                t += step;
+                let accel_new = self.compute_gravity(cur_pos, t);
+                cur_vel = half_vel + accel_new * (step * 0.5);
+                samples.push((t, cur_pos, cur_vel));
+            }
+
+            let internal_idx = self.small.len();
+            self.index_map[i] = (false, internal_idx);
+            self.small.push(BodyEphemeris {
+                system_idx: i,
+                mu: G * body.mass,
+                samples: HermiteSamples::new(samples),
+            });
+        }
+    }
+
+    /// Compute gravitational acceleration at a position from all massive bodies.
+    ///
+    /// Uses ephemeris lookups (pure function of position and time).
+    /// Same `MIN_BODY_DISTANCE` clamping as `Orrery::gravity_at()`.
+    pub fn compute_gravity(&self, pos: DVec2, t: f64) -> DVec2 {
+        let mut accel = DVec2::ZERO;
+        for body in &self.massive {
+            let (body_pos, _) = body.samples.at(t);
+            let diff = body_pos - pos;
+            let dist = diff.length().max(MIN_BODY_DISTANCE);
+            let dist_cubed = dist * dist * dist;
+            accel += diff * (body.mu / dist_cubed);
+        }
+        accel
+    }
+
+    /// Position and velocity of any body at time `t`.
+    pub fn body_state_at(&self, sys_idx: usize, t: f64) -> (DVec2, DVec2) {
+        let (is_massive, internal) = self.index_map[sys_idx];
+        if is_massive {
+            self.massive[internal].samples.at(t)
+        } else {
+            self.small[internal].samples.at(t)
+        }
+    }
+
+    /// Position of any body at time `t`.
+    pub fn body_position_at(&self, sys_idx: usize, t: f64) -> DVec2 {
+        self.body_state_at(sys_idx, t).0
+    }
+
+    /// Number of massive (N-body integrated) bodies.
+    pub fn massive_count(&self) -> usize {
+        self.massive.len()
+    }
+
+    /// Number of small (test particle) bodies.
+    pub fn small_count(&self) -> usize {
+        self.small.len()
+    }
+
+    /// System body index and gravitational parameter for a massive body by internal index.
+    pub fn massive_body_info(&self, internal_idx: usize) -> (usize, f64) {
+        let body = &self.massive[internal_idx];
+        (body.system_idx, body.mu)
+    }
+
+    /// Start of the cached time range.
+    pub const fn t_start(&self) -> f64 {
+        self.t_start
+    }
+
+    /// End of the cached time range.
+    pub const fn t_end(&self) -> f64 {
+        self.t_end
+    }
+
+    /// Forward-propagate a state with impulsive burns under ephemeris gravity.
+    ///
+    /// Uses split Velocity Verlet integration matching `ShipPosition::step()`.
+    /// Burns are applied as instantaneous velocity changes at their scheduled times.
+    /// Returns `(final_position, final_velocity, waypoints)`.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::while_float)]
+    pub fn propagate_with_burns(
+        &self,
+        pos: DVec2,
+        vel: DVec2,
+        burns: &[(f64, DVec2)],
+        t_start: f64,
+        t_end: f64,
+        dt: f64,
+    ) -> (DVec2, DVec2, Vec<DVec2>) {
+        let mut cur_pos = pos;
+        let mut cur_vel = vel;
+        let mut t = t_start;
+        let mut burn_idx = 0;
+        let n_steps = ((t_end - t_start) / dt).ceil() as usize;
+        let mut waypoints = Vec::with_capacity(n_steps + 1);
+        waypoints.push(cur_pos);
+
+        while t < dt.mul_add(-0.01, t_end) {
+            let step = dt.min(t_end - t);
+
+            // Apply impulsive burns scheduled before this step's midpoint
+            while burn_idx < burns.len() && burns[burn_idx].0 <= step.mul_add(0.5, t) {
+                cur_vel += burns[burn_idx].1;
+                burn_idx += 1;
+            }
+
+            // Velocity Verlet
+            let accel = self.compute_gravity(cur_pos, t);
+            let half_vel = cur_vel + accel * (step * 0.5);
+            cur_pos += half_vel * step;
+            t += step;
+            let accel_new = self.compute_gravity(cur_pos, t);
+            cur_vel = half_vel + accel_new * (step * 0.5);
+            waypoints.push(cur_pos);
+        }
+
+        (cur_pos, cur_vel, waypoints)
+    }
+
+    /// Compute unpowered (zero-thrust) ship trajectory and store as Hermite spline.
+    ///
+    /// Returns a `HermiteSamples` for querying the ship's state at any
+    /// future departure time.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::while_float)]
+    pub fn compute_unpowered_trajectory(
+        &self,
+        pos: DVec2,
+        vel: DVec2,
+        t_start: f64,
+        t_end: f64,
+        dt: f64,
+    ) -> HermiteSamples {
+        let mut cur_pos = pos;
+        let mut cur_vel = vel;
+        let mut t = t_start;
+        let n_steps = ((t_end - t_start) / dt).ceil() as usize + 1;
+        let mut samples = Vec::with_capacity(n_steps);
+        samples.push((t, cur_pos, cur_vel));
+
+        while t < dt.mul_add(-0.5, t_end) {
+            let step = dt.min(t_end - t);
+            let accel = self.compute_gravity(cur_pos, t);
+            let half_vel = cur_vel + accel * (step * 0.5);
+            cur_pos += half_vel * step;
+            t += step;
+            let accel_new = self.compute_gravity(cur_pos, t);
+            cur_vel = half_vel + accel_new * (step * 0.5);
+            samples.push((t, cur_pos, cur_vel));
+        }
+
+        HermiteSamples::new(samples)
+    }
+
+    /// Identify massive bodies that are plausible flyby candidates.
+    ///
+    /// A body is a candidate if the minimum distance between the ship's
+    /// unpowered trajectory and the body's trajectory is less than a generous
+    /// threshold based on the ship's maximum delta-v capability.
+    pub fn identify_flyby_candidates(
+        &self,
+        ship_trajectory: &HermiteSamples,
+        ship: &Ship,
+        system: &SolarSystem,
+        t_start: f64,
+        t_end: f64,
+    ) -> Vec<usize> {
+        let max_dv = ship.exhaust_velocity * ((ship.dry_mass + ship.fuel) / ship.dry_mass).ln();
+        let horizon = t_end - t_start;
+        let max_reach = max_dv * horizon;
+
+        let n_check = 100;
+        let check_dt = (t_end - t_start) / f64::from(n_check);
+
+        let mut candidates = Vec::new();
+        for body in &self.massive {
+            // Skip star (index 0) — not a flyby target
+            if body.system_idx == 0 {
+                continue;
+            }
+            // Only gas giants and ice giants
+            let bt = system.bodies[body.system_idx].body_type;
+            if !matches!(bt, crate::world::BodyType::GasGiant | crate::world::BodyType::IceGiant) {
+                continue;
+            }
+
+            let mut min_dist = f64::INFINITY;
+            for i in 0..=n_check {
+                let t = f64::from(i).mul_add(check_dt, t_start);
+                let (ship_pos, _) = ship_trajectory.at(t);
+                let (body_pos, _) = body.samples.at(t);
+                let d = ship_pos.distance(body_pos);
+                if d < min_dist {
+                    min_dist = d;
+                }
+            }
+
+            if min_dist < max_reach {
+                candidates.push(body.system_idx);
+            }
+        }
+
+        candidates
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orbit::AU;
+
+    fn tutorial_system() -> SolarSystem {
+        SolarSystem::generate_tutorial()
+    }
+
+    #[test]
+    fn test_precompute_massive_creates_splines() {
+        let system = tutorial_system();
+        let cache = EphemerisCache::precompute_massive(&system, 0.0, 86_400.0, 60.0);
+        assert!(cache.massive_count() > 0);
+        // Tutorial has 4 bodies, all are significant (Rocky orbiting star)
+        assert_eq!(cache.massive_count(), 4);
+    }
+
+    #[test]
+    fn test_positions_at_t0_match_system() {
+        let system = tutorial_system();
+        let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0, 60.0);
+        for i in 0..system.bodies.len() {
+            let sys_pos = system.body_position(i, 0.0);
+            let eph_pos = cache.body_position_at(i, 0.0);
+            let dist = sys_pos.distance(eph_pos);
+            assert!(dist < 1e6, "body {i}: sys={sys_pos:?}, eph={eph_pos:?}, d={dist}");
+        }
+    }
+
+    #[test]
+    fn test_massive_positions_match_orrery() {
+        let system = tutorial_system();
+        let t_end = 86_400.0 * 30.0; // 30 days
+        let cache = EphemerisCache::precompute_massive(&system, 0.0, t_end, 60.0);
+
+        // Compare ephemeris positions against a freshly stepped orrery
+        let mut orrery = Orrery::new(&system, 0.0);
+        let dt = 3600.0;
+        let mut t = 0.0;
+        for _ in 0..100 {
+            orrery.step(dt);
+            t += dt;
+            for body in &cache.massive {
+                if body.system_idx == 0 {
+                    continue; // star at origin
+                }
+                let orrery_pos = orrery.body_position(body.system_idx);
+                let eph_pos = cache.body_position_at(body.system_idx, t);
+                let r = orrery_pos.length().max(1.0);
+                let err = orrery_pos.distance(eph_pos) / r;
+                assert!(
+                    err < 0.001,
+                    "body {} at t={}: orrery={:?}, eph={:?}, err={}",
+                    body.system_idx,
+                    t,
+                    orrery_pos,
+                    eph_pos,
+                    err
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_star_at_origin_throughout() {
+        let system = tutorial_system();
+        let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0, 60.0);
+        let (pos, _) = cache.body_state_at(0, 43_200.0);
+        assert!(pos.length() < 1.0);
+    }
+
+    #[test]
+    fn test_gravity_matches_orrery() {
+        let system = tutorial_system();
+        let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0, 60.0);
+        let orrery = Orrery::new(&system, 0.0);
+        let test_pos = DVec2::new(AU, 0.0);
+
+        let g_orrery = orrery.gravity_at(test_pos);
+        let g_eph = cache.compute_gravity(test_pos, 0.0);
+
+        let err = (g_orrery - g_eph).length() / g_orrery.length().max(1e-20);
+        assert!(err < 0.001, "gravity mismatch: orrery={g_orrery:?}, eph={g_eph:?}, err={err}");
+    }
+
+    #[test]
+    fn test_gravity_finite_everywhere() {
+        let system = tutorial_system();
+        let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0, 60.0);
+        let g = cache.compute_gravity(DVec2::ZERO, 0.0);
+        assert!(g.length().is_finite());
+    }
+
+    #[test]
+    fn test_propagate_circular_orbit() {
+        let system = tutorial_system();
+        let t_end = 86_400.0 * 365.0; // 1 year
+        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 60.0);
+
+        let r = AU;
+        let v = (G * system.star_mass / r).sqrt();
+        let pos = DVec2::new(r, 0.0);
+        let vel = DVec2::new(0.0, v);
+
+        let period = 2.0 * std::f64::consts::PI * (r.powi(3) / (G * system.star_mass)).sqrt();
+        let dt = period / 200.0;
+        let (final_pos, _, _) = cache.propagate_with_burns(pos, vel, &[], 0.0, period, dt);
+
+        let drift = pos.distance(final_pos) / r;
+        assert!(drift < 0.05, "circular orbit drift: {drift}");
+    }
+
+    #[test]
+    fn test_propagate_with_burn() {
+        let system = tutorial_system();
+        let t_end = 86_400.0;
+        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 60.0);
+
+        let pos = DVec2::new(AU, 0.0);
+        let vel = DVec2::new(0.0, 30_000.0);
+        let burn = (0.0, DVec2::new(0.0, 1000.0));
+
+        let (pos_burn, _, wps_burn) =
+            cache.propagate_with_burns(pos, vel, &[burn], 0.0, t_end, 60.0);
+        let (pos_no_burn, _, _) = cache.propagate_with_burns(pos, vel, &[], 0.0, t_end, 60.0);
+
+        // Burn should cause divergence
+        assert!(pos_burn.distance(pos_no_burn) > 1e6);
+        assert!(wps_burn.len() > 10);
+    }
+
+    #[test]
+    fn test_unpowered_trajectory() {
+        let system = tutorial_system();
+        let t_end = 86_400.0 * 30.0;
+        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 60.0);
+
+        let r = AU;
+        let v = (G * system.star_mass / r).sqrt();
+        let pos = DVec2::new(r, 0.0);
+        let vel = DVec2::new(0.0, v);
+
+        let traj = cache.compute_unpowered_trajectory(pos, vel, 0.0, t_end, 60.0);
+
+        // Ship on circular orbit should stay at ~constant radius
+        let (mid_pos, _) = traj.at(t_end / 2.0);
+        let r_mid = mid_pos.length();
+        assert!((r_mid - r).abs() / r < 0.05);
+    }
+
+    #[test]
+    fn test_flyby_candidates_tutorial_no_giants() {
+        let system = tutorial_system();
+        let t_end = 86_400.0 * 365.0;
+        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 60.0);
+        let ship = Ship::new_starter();
+
+        let r = AU;
+        let v = (G * system.star_mass / r).sqrt();
+        let traj = cache.compute_unpowered_trajectory(
+            DVec2::new(r, 0.0),
+            DVec2::new(0.0, v),
+            0.0,
+            t_end,
+            60.0,
+        );
+
+        // Tutorial system has no gas/ice giants
+        let candidates = cache.identify_flyby_candidates(&traj, &ship, &system, 0.0, t_end);
+        assert!(candidates.is_empty());
+    }
+
+    #[test]
+    fn test_cache_time_range() {
+        let system = tutorial_system();
+        let cache = EphemerisCache::precompute(&system, 100.0, 5000.0, 60.0);
+        assert!((cache.t_start() - 100.0).abs() < 1.0);
+        assert!((cache.t_end() - 5000.0).abs() < 60.0);
+    }
+
+    #[test]
+    fn test_small_body_count_tutorial() {
+        let system = tutorial_system();
+        let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0, 60.0);
+        // Tutorial system: all 4 bodies are significant (star + 3 rocky planets)
+        assert_eq!(cache.small_count(), 0);
+        assert_eq!(cache.massive_count(), 4);
+    }
+
+    #[test]
+    fn test_propagate_matches_orrery_simulation() {
+        let system = tutorial_system();
+        let t_end = 86_400.0 * 10.0; // 10 days
+        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 60.0);
+
+        let pos = DVec2::new(AU, 0.0);
+        let vel = DVec2::new(0.0, 32_000.0);
+
+        // Propagate with ephemeris
+        let dt = 600.0;
+        let (eph_end, _, _) = cache.propagate_with_burns(pos, vel, &[], 0.0, t_end, dt);
+
+        // Propagate with orrery (ground truth)
+        let orrery = Orrery::new(&system, 0.0);
+        let (orrery_wps, _) =
+            crate::transfer::simulate_with_orrery(&orrery, pos, vel, t_end, (t_end / dt) as i32);
+        let orrery_end = *orrery_wps.last().unwrap();
+
+        let err = eph_end.distance(orrery_end) / orrery_end.length().max(1.0);
+        assert!(err < 0.01, "propagate vs orrery: eph={eph_end:?}, orr={orrery_end:?}, err={err}");
+    }
+
+    // --- Helper: system with small bodies and a gas giant ---
+
+    /// Create a minimal system with:
+    /// - Star (body 0, significant)
+    /// - Rocky planet at 1 AU (body 1, significant — Rocky + parent=Star)
+    /// - Moon orbiting the planet (body 2, NOT significant — Moon + parent=planet)
+    /// - Gas giant at 5 AU (body 3, significant — `GasGiant`)
+    /// - Planetoid at 2 AU (body 4, NOT significant — `Planetoid` + parent=Star)
+    fn system_with_small_body_and_giant() -> SolarSystem {
+        use crate::orbit::OrbitalElements;
+        use crate::world::{Body, BodyType};
+
+        let star_mass = 1.989e30;
+        let planet_mass = 6e24;
+        let bodies = vec![
+            Body {
+                name: "Star".into(),
+                mass: star_mass,
+                radius: 7e8,
+                body_type: BodyType::Star,
+                parent: None,
+                orbit: None,
+                inhabited: false,
+                settlement: None,
+                market: None,
+            },
+            Body {
+                name: "Planet".into(),
+                mass: planet_mass,
+                radius: 6e6,
+                body_type: BodyType::Rocky,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(AU, 0.0, star_mass)),
+                inhabited: true,
+                settlement: None,
+                market: None,
+            },
+            Body {
+                name: "Moon".into(),
+                mass: 7.3e22,
+                radius: 1.7e6,
+                body_type: BodyType::Moon,
+                parent: Some(1),
+                orbit: Some(OrbitalElements::circular(3.8e8, 0.0, planet_mass)),
+                inhabited: false,
+                settlement: None,
+                market: None,
+            },
+            Body {
+                name: "Giant".into(),
+                mass: 1.898e27,
+                radius: 7e7,
+                body_type: BodyType::GasGiant,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(5.0 * AU, 1.0, star_mass)),
+                inhabited: false,
+                settlement: None,
+                market: None,
+            },
+            Body {
+                name: "Asteroid".into(),
+                mass: 1e15,
+                radius: 500.0,
+                body_type: BodyType::Planetoid,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(2.0 * AU, 0.5, star_mass)),
+                inhabited: false,
+                settlement: None,
+                market: None,
+            },
+        ];
+        SolarSystem { bodies, star_mass }
+    }
+
+    #[test]
+    fn test_precompute_small_bodies() {
+        let system = system_with_small_body_and_giant();
+        let t_end = 86_400.0 * 30.0; // 30 days
+        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 60.0);
+
+        // Star, Planet, and Giant are significant (3 massive bodies)
+        assert_eq!(cache.massive_count(), 3);
+        // Moon and Asteroid are small bodies
+        assert_eq!(cache.small_count(), 2);
+    }
+
+    #[test]
+    fn test_small_body_state_at() {
+        let system = system_with_small_body_and_giant();
+        let t_end = 86_400.0 * 30.0;
+        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 60.0);
+
+        // Query the moon's state (body index 2) — exercises the small-body branch
+        let (pos, vel) = cache.body_state_at(2, 0.0);
+        // Moon position should be finite and nonzero (heliocentric coords)
+        assert!(pos.length().is_finite());
+        assert!(pos.length() > 0.0);
+        assert!(vel.length().is_finite());
+
+        // Query at a later time — state should also be valid
+        let (pos_mid, vel_mid) = cache.body_state_at(2, t_end / 2.0);
+        assert!(pos_mid.length().is_finite());
+        assert!(vel_mid.length().is_finite());
+    }
+
+    #[test]
+    fn test_estimate_velocity_non_significant() {
+        let system = system_with_small_body_and_giant();
+        let orrery = Orrery::new(&system, 0.0);
+
+        // Build index_map manually matching precompute_massive logic
+        let mut index_map = vec![(false, 0_usize); system.bodies.len()];
+        let mut sig_count = 0;
+        for (i, body) in system.bodies.iter().enumerate() {
+            if is_significant(body.body_type, body.parent) {
+                index_map[i] = (true, sig_count);
+                sig_count += 1;
+            }
+        }
+        // Body 2 (Moon) is not significant — its index_map entry is (false, 0)
+        let vel = EphemerisCache::estimate_velocity(&orrery, &index_map, 2);
+        assert_eq!(vel, DVec2::ZERO);
+    }
+
+    #[test]
+    fn test_flyby_candidates_with_giant() {
+        let system = system_with_small_body_and_giant();
+        let t_end = 86_400.0 * 365.0 * 2.0; // 2 years
+        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 3600.0);
+
+        // Ship with very high delta-v so max_reach is large
+        let mut ship = Ship::new_starter();
+        ship.exhaust_velocity = 500_000.0;
+        ship.fuel = 100_000.0;
+
+        // Start ship near planet at 1 AU, heading outward
+        let r = AU;
+        let v = (G * system.star_mass / r).sqrt();
+        let traj = cache.compute_unpowered_trajectory(
+            DVec2::new(r, 0.0),
+            DVec2::new(0.0, v),
+            0.0,
+            t_end,
+            3600.0,
+        );
+
+        let candidates = cache.identify_flyby_candidates(&traj, &ship, &system, 0.0, t_end);
+        // With a generous delta-v budget and a gas giant in the system,
+        // the giant should be identified as a flyby candidate
+        assert!(candidates.contains(&3));
+    }
+
+    #[test]
+    fn test_flyby_candidates_giant_too_far() {
+        let system = system_with_small_body_and_giant();
+        let t_end = 86_400.0; // Only 1 day — very short horizon
+        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 60.0);
+
+        // Ship with very low delta-v
+        let mut ship = Ship::new_starter();
+        ship.exhaust_velocity = 1000.0;
+        ship.fuel = 1.0;
+
+        let traj = cache.compute_unpowered_trajectory(
+            DVec2::new(AU, 0.0),
+            DVec2::new(0.0, 30_000.0),
+            0.0,
+            t_end,
+            60.0,
+        );
+
+        // With tiny delta-v and short time, max_reach is tiny — giant not a candidate
+        let candidates = cache.identify_flyby_candidates(&traj, &ship, &system, 0.0, t_end);
+        assert!(candidates.is_empty());
+    }
+}
