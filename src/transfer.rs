@@ -17,12 +17,25 @@ pub struct BurnMarker {
     pub dv_vector: DVec2,
 }
 
+/// Generate uniformly-spaced time fractions for a single-leg trajectory.
+fn uniform_time_fractions(count: usize) -> Vec<f64> {
+    if count <= 1 {
+        return vec![0.0; count];
+    }
+    let n = count - 1;
+    (0..count).map(|i| i as f64 / n as f64).collect()
+}
+
 /// A physics-simulated trajectory. Waypoints are private and immutable —
 /// they can only be created by simulating under real gravitational forces.
 #[derive(Clone, Debug)]
 pub struct Trajectory {
     waypoints: Vec<DVec2>,
     travel_time: f64,
+    /// Cumulative time fraction (0.0..=1.0) for each waypoint.
+    /// For single-leg trajectories these are uniformly spaced.
+    /// For stitched trajectories they reflect actual per-leg timing.
+    time_fractions: Vec<f64>,
 }
 
 impl Trajectory {
@@ -37,15 +50,30 @@ impl Trajectory {
         samples: i32,
     ) -> Self {
         let (waypoints, _) = simulate_with_orrery(orrery, pos, vel, travel_time, samples);
-        Self { waypoints, travel_time }
+        let time_fractions = uniform_time_fractions(waypoints.len());
+        Self { waypoints, travel_time, time_fractions }
     }
 
     /// Join two trajectory legs, verifying position continuity at the junction.
     pub fn stitch(leg1: &Self, leg2: &Self) -> Self {
         debug_assert!(leg1.endpoint().distance(leg2.waypoints[0]) < 1e6);
+        let total_time = leg1.travel_time + leg2.travel_time;
+        let leg1_frac = leg1.travel_time / total_time;
+
         let mut waypoints = leg1.waypoints.clone();
         waypoints.extend_from_slice(&leg2.waypoints[1..]);
-        Self { waypoints, travel_time: leg1.travel_time + leg2.travel_time }
+
+        // Build time fractions: leg1 occupies [0, leg1_frac], leg2 occupies [leg1_frac, 1.0]
+        let mut time_fractions = Vec::with_capacity(waypoints.len());
+        for &tf in &leg1.time_fractions {
+            time_fractions.push(tf * leg1_frac);
+        }
+        // Skip the first waypoint of leg2 (overlaps with leg1's last)
+        for &tf in &leg2.time_fractions[1..] {
+            time_fractions.push(tf.mul_add(1.0 - leg1_frac, leg1_frac));
+        }
+
+        Self { waypoints, travel_time: total_time, time_fractions }
     }
 
     /// Read-only access to the waypoints for rendering.
@@ -67,17 +95,21 @@ impl Trajectory {
     ///
     /// This bypasses physics simulation — only for test harness and binary
     /// test code (screenshot tests). Not available in non-gui release builds.
+    /// Assumes uniform time spacing.
     #[cfg(any(test, debug_assertions, feature = "gui"))]
-    pub const fn from_waypoints(waypoints: Vec<DVec2>, travel_time: f64) -> Self {
-        Self { waypoints, travel_time }
+    pub fn from_waypoints(waypoints: Vec<DVec2>, travel_time: f64) -> Self {
+        let time_fractions = uniform_time_fractions(waypoints.len());
+        Self { waypoints, travel_time, time_fractions }
     }
 
-    /// Interpolate ship position along a transfer at a given fraction (0.0 to 1.0).
+    /// Interpolate ship position along a transfer at a given time fraction (0.0 to 1.0).
+    ///
+    /// Uses per-waypoint time fractions for correct interpolation of
+    /// stitched multi-leg trajectories with non-uniform waypoint density.
     ///
     /// # Panics
     ///
-    /// Panics if waypoints is non-empty but `last()` somehow returns `None`
-    /// (impossible for non-empty slices).
+    /// Panics if `time_fractions` contains NaN.
     pub fn position_at(&self, fraction: f64) -> DVec2 {
         if self.waypoints.is_empty() {
             return DVec2::ZERO;
@@ -88,12 +120,17 @@ impl Trajectory {
         if fraction >= 1.0 {
             return *self.waypoints.last().unwrap();
         }
-        let t = fraction * (self.waypoints.len() - 1) as f64;
-        let i = t as usize;
-        let frac = t - i as f64;
-        let a = self.waypoints[i];
-        let b = self.waypoints[(i + 1).min(self.waypoints.len() - 1)];
-        a + (b - a) * frac
+        // Binary search for the segment containing this time fraction
+        let i = match self.time_fractions.binary_search_by(|tf| tf.partial_cmp(&fraction).unwrap())
+        {
+            Ok(exact) => return self.waypoints[exact],
+            Err(insert) => insert.saturating_sub(1),
+        };
+        let i = i.min(self.waypoints.len() - 2);
+        let t0 = self.time_fractions[i];
+        let t1 = self.time_fractions[i + 1];
+        let segment_frac = if (t1 - t0).abs() < 1e-15 { 0.0 } else { (fraction - t0) / (t1 - t0) };
+        self.waypoints[i] + (self.waypoints[i + 1] - self.waypoints[i]) * segment_frac
     }
 }
 
@@ -229,7 +266,8 @@ pub fn compute_transfers(
             let samples = ((travel_time / MAX_SAMPLE_DT).ceil() as i32).max(NUM_SAMPLES);
             let (waypoints, arrival_vel) =
                 simulate_with_orrery(&orrery, depart_pos, dep_vel, travel_time, samples);
-            let trajectory = Trajectory { waypoints, travel_time };
+            let time_fractions = uniform_time_fractions(waypoints.len());
+            let trajectory = Trajectory { waypoints, travel_time, time_fractions };
 
             // Delta-v from REBOUND-simulated arrival velocity (not analytical).
             let departure_dv = (dep_vel - depart_orbital_vel).length();
@@ -374,7 +412,8 @@ pub fn compute_single_slingshot(
 
     let (traj1_wps, leg1_arrival_vel) =
         simulate_with_orrery(&orrery_leg1, dep_pos, dep_vel1, time1, samples1);
-    let traj1 = Trajectory { waypoints: traj1_wps, travel_time: time1 };
+    let traj1_tf = uniform_time_fractions(traj1_wps.len());
+    let traj1 = Trajectory { waypoints: traj1_wps, travel_time: time1, time_fractions: traj1_tf };
     let leg1_endpoint = traj1.endpoint();
 
     // Flyby proximity check: trajectory must pass within 2× SOI of the
@@ -409,7 +448,8 @@ pub fn compute_single_slingshot(
 
     let (soi_wps, soi_exit_vel) =
         simulate_with_orrery(&orrery_soi, leg1_endpoint, leg1_arrival_vel, soi_time, soi_samples);
-    let soi_traj = Trajectory { waypoints: soi_wps, travel_time: soi_time };
+    let soi_tf = uniform_time_fractions(soi_wps.len());
+    let soi_traj = Trajectory { waypoints: soi_wps, travel_time: soi_time, time_fractions: soi_tf };
     let soi_exit_pos = soi_traj.endpoint();
 
     // --- Leg 2 search ---
@@ -472,7 +512,9 @@ pub fn compute_single_slingshot(
     // Simulate leg 2 under full N-body gravity with the corrected velocity.
     let (traj2_wps, leg2_arrival_vel) =
         simulate_with_orrery(&orrery_leg2, soi_exit_pos, leg2_corrected, best_time2, samples2);
-    let traj2 = Trajectory { waypoints: traj2_wps, travel_time: best_time2 };
+    let traj2_tf = uniform_time_fractions(traj2_wps.len());
+    let traj2 =
+        Trajectory { waypoints: traj2_wps, travel_time: best_time2, time_fractions: traj2_tf };
 
     // Validate: trajectory endpoint must be near the orrery body position.
     let (_, nbody_dest) = simulate_endpoint_nbody(
@@ -926,6 +968,17 @@ mod tests {
     use crate::orbit::AU;
 
     #[test]
+    fn test_uniform_time_fractions() {
+        assert_eq!(uniform_time_fractions(0), Vec::<f64>::new());
+        assert_eq!(uniform_time_fractions(1), vec![0.0]);
+        let tf3 = uniform_time_fractions(3);
+        assert_eq!(tf3.len(), 3);
+        assert!((tf3[0]).abs() < 1e-15);
+        assert!((tf3[1] - 0.5).abs() < 1e-15);
+        assert!((tf3[2] - 1.0).abs() < 1e-15);
+    }
+
+    #[test]
     fn test_position_at() {
         let traj = Trajectory::from_waypoints(
             vec![DVec2::new(0.0, 0.0), DVec2::new(1.0, 0.0), DVec2::new(2.0, 0.0)],
@@ -1273,6 +1326,42 @@ mod tests {
         let traj = Trajectory::from_waypoints(vec![DVec2::new(0.0, 0.0), DVec2::new(AU, 0.0)], 1.0);
         let result = traj.position_at(1.5);
         assert!(result.distance(DVec2::new(AU, 0.0)) < 1.0);
+    }
+
+    #[test]
+    fn test_stitch_time_fractions_correct() {
+        // Leg 1: 3 waypoints over 100s (50s/wp)
+        let leg1 = Trajectory::from_waypoints(
+            vec![DVec2::new(0.0, 0.0), DVec2::new(1.0, 0.0), DVec2::new(2.0, 0.0)],
+            100.0,
+        );
+        // Leg 2: 5 waypoints over 400s (100s/wp) — different density
+        let leg2 = Trajectory::from_waypoints(
+            vec![
+                DVec2::new(2.0, 0.0),
+                DVec2::new(3.0, 0.0),
+                DVec2::new(4.0, 0.0),
+                DVec2::new(5.0, 0.0),
+                DVec2::new(6.0, 0.0),
+            ],
+            400.0,
+        );
+        let stitched = Trajectory::stitch(&leg1, &leg2);
+        assert_eq!(stitched.waypoints.len(), 7); // 3 + 5 - 1
+        assert!((stitched.travel_time - 500.0).abs() < 1e-10);
+
+        // At fraction = 100/500 = 0.2 (end of leg 1), ship should be at waypoint 2 (x=2.0)
+        let at_leg1_end = stitched.position_at(0.2);
+        assert!((at_leg1_end.x - 2.0).abs() < 0.01);
+
+        // At fraction 0.5 (halfway through total = 250s), ship should be in leg 2.
+        // 250s = 100s leg1 + 150s into leg2. Leg 2 is 400s for 4 segments.
+        // 150/400 = 0.375 of leg 2 → waypoint 2 + 0.375*4 = 2 + 1.5 → x = 3.5
+        let at_half = stitched.position_at(0.5);
+        assert!((at_half.x - 3.5).abs() < 0.01);
+
+        // Without time fractions (old uniform), fraction 0.5 would give
+        // waypoint 3.0 (x=4.0), which is wrong.
     }
 
     #[test]

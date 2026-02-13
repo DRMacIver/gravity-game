@@ -721,8 +721,8 @@ fn draw_system_map(game: &Game) {
                 draw_burn_markers(&options[*selected].burns, game);
             }
         }
-        GameState::InTransit { ref actual_path, ref transfer, .. } => {
-            draw_trajectory(actual_path, game, TRAJECTORY);
+        GameState::InTransit { ref transfer, .. } => {
+            draw_trajectory(transfer.trajectory.waypoints(), game, TRAJECTORY);
             draw_burn_markers(&transfer.burns, game);
         }
         GameState::Docked => {}

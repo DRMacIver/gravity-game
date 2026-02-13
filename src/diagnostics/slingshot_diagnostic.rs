@@ -472,6 +472,64 @@ fn main() {
     println!("  Verdict: {stitch_angle_deg:.1} degree change (threshold 10.0)");
     println!();
 
+    // === ROOT CAUSE: Time-sync mismatch from non-uniform waypoint density ===
+    println!("=== ROOT CAUSE: WAYPOINT TIME DESYNC ===\n");
+    let n = wps.len() - 1;
+    let uniform_dt = total_travel / n as f64;
+    println!("Ship interpolation assumes uniform: {:.2} days/waypoint", uniform_dt / 86400.0);
+    println!("Actual per-leg dt:");
+    println!(
+        "  Leg 1: {:.2} days/waypoint ({leg1_count} wps / {:.2} days)",
+        leg1_dt / 86400.0,
+        time1 / 86400.0
+    );
+    println!(
+        "  SOI:   {:.2} days/waypoint ({soi_count} wps / {:.2} days)",
+        soi_dt / 86400.0,
+        soi_time / 86400.0
+    );
+    println!(
+        "  Leg 2: {:.2} days/waypoint ({leg2_wp_count} wps / {:.2} days)",
+        leg2_dt / 86400.0,
+        best_time2 / 86400.0
+    );
+    println!();
+
+    // At flyby time, where does uniform interpolation place the ship?
+    let flyby_frac = time1 / total_travel;
+    let flyby_uniform_idx = flyby_frac * n as f64;
+    println!("At flyby time ({:.2} days):", time1 / 86400.0);
+    println!("  Uniform interpolation places ship at waypoint {flyby_uniform_idx:.1} (in leg 1)");
+    println!("  Actual flyby is at waypoint {} (end of leg 1)", leg1_count - 1);
+    println!("  Ship is {} waypoints behind!", (leg1_count - 1) as f64 - flyby_uniform_idx);
+    println!();
+
+    // When does uniform interpolation reach the flyby waypoint?
+    let flyby_wp_frac = (leg1_count - 1) as f64 / n as f64;
+    let flyby_wp_time = flyby_wp_frac * total_travel;
+    println!(
+        "Ship reaches flyby waypoint {} at elapsed={:.2} days",
+        leg1_count - 1,
+        flyby_wp_time / 86400.0
+    );
+    println!("  But actual flyby time is {:.2} days", time1 / 86400.0);
+    println!(
+        "  Orrery is {:.2} days ahead of where ship's waypoint says it should be!",
+        (flyby_wp_time - time1) / 86400.0
+    );
+    println!("  Jove has moved {:.1} degrees past the flyby position", {
+        let jove_at_flyby = system.body_position(via_idx, depart_time + time1);
+        let jove_at_wp_time = system.body_position(via_idx, depart_time + flyby_wp_time);
+        let a1 = jove_at_flyby.y.atan2(jove_at_flyby.x);
+        let a2 = jove_at_wp_time.y.atan2(jove_at_wp_time.x);
+        ((a2 - a1).rem_euclid(2.0 * PI)).to_degrees()
+    });
+    println!();
+    println!("CONCLUSION: ship_position() assumes uniform time-per-waypoint, but");
+    println!("stitched trajectories have wildly different densities per leg.");
+    println!("The ship and orrery are desynchronized by hundreds of days.");
+    println!();
+
     // Top 10 sharpest turns
     println!("=== TOP 10 SHARPEST TURNS ===\n");
     let mut turns: Vec<(usize, f64)> = Vec::new();

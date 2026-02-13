@@ -266,30 +266,8 @@ impl Default for GameStats {
 #[allow(missing_docs)]
 pub enum GameState {
     Docked,
-    TransferSelect {
-        to: usize,
-        options: Vec<TransferOption>,
-        selected: usize,
-        computed_at: f64,
-    },
-    InTransit {
-        from: usize,
-        to: usize,
-        transfer: TransferOption,
-        elapsed: f64,
-        /// The ship's flight path — every waypoint from physics simulation.
-        ///
-        /// # PHYSICS INVARIANT
-        ///
-        /// These waypoints are the ONLY thing that determines where the
-        /// ship is while in transit. They were computed by Velocity Verlet
-        /// integration under REBOUND N-body gravity (via
-        /// `simulate_with_orrery`). It is absolutely forbidden to modify,
-        /// replace, or supplement these waypoints with anything that did
-        /// not come from real gravitational simulation. The ship's
-        /// position is interpolated from this path and nothing else.
-        actual_path: Vec<DVec2>,
-    },
+    TransferSelect { to: usize, options: Vec<TransferOption>, selected: usize, computed_at: f64 },
+    InTransit { from: usize, to: usize, transfer: TransferOption, elapsed: f64 },
 }
 
 #[allow(missing_docs)]
@@ -533,9 +511,7 @@ impl Game {
             }
         }
 
-        if let GameState::InTransit { to, ref transfer, ref mut elapsed, ref actual_path, .. } =
-            self.state
-        {
+        if let GameState::InTransit { to, ref transfer, ref mut elapsed, .. } = self.state {
             *elapsed += game_dt;
 
             if *elapsed >= transfer.travel_time {
@@ -545,7 +521,7 @@ impl Game {
                 // body_position(to) is the N-body-computed position. If this
                 // assertion fails, the ship didn't reach the destination and
                 // must not dock — allowing it would be teleportation.
-                let trajectory_end = actual_path.last().copied().unwrap_or(DVec2::ZERO);
+                let trajectory_end = transfer.trajectory.endpoint();
                 let body_pos = self.orrery.body_position(to);
                 let arrival_error = trajectory_end.distance(body_pos);
                 let body_r = body_pos.length().max(1.0);
@@ -774,15 +750,8 @@ impl Game {
                 self.orrery = Orrery::new(&self.system, self.time);
                 debug!("Launching transfer to {dest_name}");
 
-                let actual_path = option.trajectory.waypoints().to_vec();
-
-                self.state = GameState::InTransit {
-                    from,
-                    to,
-                    transfer: option.clone(),
-                    elapsed: 0.0,
-                    actual_path,
-                };
+                self.state =
+                    GameState::InTransit { from, to, transfer: option.clone(), elapsed: 0.0 };
                 self.docked_at = None;
                 self.paused = false;
                 let min_warp = travel_time / 60.0;
@@ -1153,19 +1122,13 @@ impl Game {
     /// Where the ship is right now.
     ///
     /// Docked: at the body's position. In transit: interpolated along
-    /// `actual_path`, which was computed entirely by physics simulation.
+    /// `transfer.trajectory` waypoints via time-correct `position_at()`.
     /// There is no other way for the ship to have a position.
     pub fn ship_position(&self) -> DVec2 {
         match &self.state {
-            GameState::InTransit { ref actual_path, ref transfer, elapsed, .. } => {
-                // Interpolate along the physics-simulated path.
-                // actual_path always has departure + N simulation waypoints (≥ 2).
-                let n = actual_path.len() - 1;
+            GameState::InTransit { ref transfer, elapsed, .. } => {
                 let frac = (*elapsed / transfer.travel_time).clamp(0.0, 1.0);
-                let t = frac * n as f64;
-                let i = (t as usize).min(n - 1);
-                let f = t - i as f64;
-                actual_path[i] + (actual_path[i + 1] - actual_path[i]) * f
+                transfer.trajectory.position_at(frac)
             }
             _ => self.docked_at.map_or(DVec2::ZERO, |idx| self.orrery.body_position(idx)),
         }
