@@ -1030,6 +1030,154 @@ pub fn plan_route(
     options
 }
 
+// ============================================================================
+// Lightweight Transfer Computation (for A* routing, previews, suggestions)
+// ============================================================================
+
+/// Compute a small set of transfer options between two bodies using a
+/// pre-built ephemeris cache.
+///
+/// This is a lightweight alternative to [`plan_route()`] for cases where
+/// speed matters (A* hops, trajectory previews, suggested transfers).
+/// Uses the same ephemeris-backed Lambert + Verlet pipeline as the full
+/// planner but with a fixed small grid of time multipliers.
+#[allow(clippy::too_many_arguments)]
+pub fn quick_transfers(
+    cache: &EphemerisCache,
+    system: &SolarSystem,
+    ship: &Ship,
+    from_idx: usize,
+    to_idx: usize,
+    current_time: f64,
+) -> Vec<TransferOption> {
+    let from_pos = cache.body_position_at(from_idx, current_time);
+    let r1 = from_pos.length().max(1.0);
+    let r2 = system.approx_star_distance(to_idx).max(1.0);
+
+    // Hohmann time as a scaling reference
+    let a_transfer = (r1 + r2) / 2.0;
+    let hohmann_time = PI * (a_transfer.powi(3) / (G * system.star_mass)).sqrt();
+
+    // Find optimal (wait_time, travel_time) via Keplerian search
+    let (base_wait, base_time) = crate::transfer::find_min_energy_time(
+        system,
+        from_idx,
+        to_idx,
+        current_time,
+        system.star_mass,
+        hohmann_time,
+    );
+
+    let escape_dv_val = escape_delta_v(system, from_idx);
+    let capture_dv_val = escape_delta_v(system, to_idx);
+
+    let num_options = crate::ship::nav_options(ship.nav_level);
+    let time_multipliers: &[f64] = &[1.0, 0.8, 0.6, 0.4, 0.25, 0.12, 0.06];
+    let labels: &[&str] =
+        &["Economy", "Standard", "Express", "Fast", "Rapid", "Emergency", "Maximum Burn"];
+    let offset = (7 - num_options.min(7)) / 2;
+    let count = num_options.min(7);
+
+    let depart_time = current_time + base_wait;
+    let depart_pos = cache.body_position_at(from_idx, depart_time);
+    let depart_orbital_vel = departure_velocity(system, from_idx, depart_time);
+
+    let propagation_dt = 600.0;
+
+    let mut options: Vec<TransferOption> = (0..count)
+        .filter_map(|i| {
+            let idx = offset + i;
+            let travel_time = base_time * time_multipliers[idx];
+            let t_arrive = depart_time + travel_time;
+            if t_arrive > cache.t_end() {
+                return None;
+            }
+
+            let arrival_pos = cache.body_position_at(to_idx, t_arrive);
+
+            // Multi-mu Lambert solve (same as full planner)
+            let solutions = lambert_multi_mu(
+                cache,
+                system,
+                depart_pos,
+                arrival_pos,
+                travel_time,
+                depart_time,
+                t_arrive,
+                depart_orbital_vel,
+            );
+
+            // Pick the solution with lowest departure delta-v
+            let mut best_sol: Option<(DVec2, DVec2)> = None;
+            let mut best_dv = f64::INFINITY;
+            for &(v, v_arr) in &solutions {
+                let dv = (v - depart_orbital_vel).length();
+                if dv < best_dv {
+                    best_dv = dv;
+                    best_sol = Some((v, v_arr));
+                }
+            }
+            let (dep_vel, _) = best_sol?;
+
+            // Propagate under ephemeris gravity (replaces Orrery simulation)
+            let (_, arrival_vel, waypoints) = cache.propagate_with_burns(
+                depart_pos,
+                dep_vel,
+                &[],
+                depart_time,
+                t_arrive,
+                propagation_dt,
+            );
+
+            let trajectory = Trajectory::from_waypoints(waypoints, travel_time);
+
+            let departure_dv = (dep_vel - depart_orbital_vel).length();
+            let dest_orbital_vel = departure_velocity(system, to_idx, t_arrive);
+            let arrival_dv = (arrival_vel - dest_orbital_vel).length();
+            let delta_v = (departure_dv + arrival_dv + escape_dv_val + capture_dv_val).max(100.0);
+            let fuel_required = ship.fuel_for_delta_v(delta_v).unwrap_or(f64::INFINITY);
+            let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
+
+            let burns = vec![
+                crate::transfer::BurnMarker {
+                    position: depart_pos,
+                    dv_vector: dep_vel - depart_orbital_vel,
+                },
+                crate::transfer::BurnMarker {
+                    position: trajectory.endpoint(),
+                    dv_vector: dest_orbital_vel - arrival_vel,
+                },
+            ];
+
+            Some(TransferOption {
+                label: String::new(),
+                delta_v,
+                travel_time,
+                wait_time: base_wait,
+                fuel_required,
+                affordable,
+                trajectory,
+                departure_vel: dep_vel,
+                orbital_vel: depart_orbital_vel,
+                arrival_pos,
+                via_body: None,
+                burns,
+            })
+        })
+        .collect();
+
+    // Sort by fuel cost and assign labels
+    options.sort_by(|a, b| {
+        a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let sorted_labels = &labels[offset..offset + options.len().min(labels.len() - offset)];
+    for (opt, &label) in options.iter_mut().zip(sorted_labels) {
+        opt.label = label.to_string();
+    }
+
+    options
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

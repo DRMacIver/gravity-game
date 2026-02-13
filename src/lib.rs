@@ -203,7 +203,9 @@ pub mod test_support {
 
     // --- planner ---
     pub use crate::ephemeris::EphemerisCache;
-    pub use crate::planner::{plan_route as planner_plan_route, PlannerConfig};
+    pub use crate::planner::{
+        plan_route as planner_plan_route, quick_transfers as planner_quick_transfers, PlannerConfig,
+    };
 
     // --- rng ---
     pub use crate::rng::Rng;

@@ -11,7 +11,7 @@ use crate::planner::{self, PlannerConfig};
 use crate::rng::Rng;
 use crate::route::{find_route, Route, RouteMetric};
 use crate::ship::{Ship, ShipConfig, UpgradeType};
-use crate::transfer::{compute_transfers, TransferOption};
+use crate::transfer::TransferOption;
 use crate::world::{SolarSystem, WorldConfig};
 
 #[allow(missing_docs)]
@@ -625,11 +625,20 @@ impl Game {
         self.highlighted_body = Some(dest_idx);
         self.highlight_trajectory.clear();
 
-        // Try to compute a trajectory preview
+        // Try to compute a trajectory preview using the ephemeris-backed planner
         if let Some(docked) = self.docked_at {
             if docked != dest_idx {
-                let options =
-                    compute_transfers(&self.system, &self.ship, docked, dest_idx, self.time);
+                let horizon = 86_400.0 * 365.0 * 3.0;
+                let cache =
+                    EphemerisCache::precompute(&self.system, self.time, self.time + horizon, 600.0);
+                let options = planner::quick_transfers(
+                    &cache,
+                    &self.system,
+                    &self.ship,
+                    docked,
+                    dest_idx,
+                    self.time,
+                );
                 if let Some(best) = options.iter().find(|o| o.affordable) {
                     self.highlight_trajectory = best.trajectory.waypoints().to_vec();
                 }
@@ -1153,11 +1162,16 @@ impl Game {
         let inhabited = self.system.inhabited_indices();
         let mut by_fuel: Vec<SuggestedTransfer> = Vec::new();
 
+        // Build a shared ephemeris cache for all destination evaluations
+        let horizon = 86_400.0 * 365.0 * 3.0;
+        let cache = EphemerisCache::precompute(&self.system, self.time, self.time + horizon, 600.0);
+
         for &idx in &inhabited {
             if idx == docked {
                 continue;
             }
-            let options = compute_transfers(&self.system, &self.ship, docked, idx, self.time);
+            let options =
+                planner::quick_transfers(&cache, &self.system, &self.ship, docked, idx, self.time);
             // Pick the cheapest affordable option
             if let Some(best) = options.into_iter().filter(|o| o.affordable).min_by(|a, b| {
                 a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(std::cmp::Ordering::Equal)

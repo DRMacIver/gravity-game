@@ -3,9 +3,11 @@ use std::collections::BinaryHeap;
 use std::f64::consts::PI;
 use std::time::Instant;
 
+use crate::ephemeris::EphemerisCache;
 use crate::orbit::G;
+use crate::planner::{self, PlannerConfig};
 use crate::ship::Ship;
-use crate::transfer::{compute_slingshot_transfers, compute_transfers, TransferOption};
+use crate::transfer::TransferOption;
 use crate::world::SolarSystem;
 
 /// Which metric to optimize the route for.
@@ -147,6 +149,7 @@ pub fn find_route(
 }
 
 /// Find a route with custom configuration (for testing).
+#[allow(clippy::too_many_arguments)]
 pub fn find_route_with_config(
     system: &SolarSystem,
     ship: &Ship,
@@ -160,8 +163,16 @@ pub fn find_route_with_config(
         return None;
     }
 
-    // Try direct transfer first
-    if let Some(route) = try_direct(system, ship, from, to, current_time) {
+    // Build a shared ephemeris cache for all transfer computations.
+    // Uses a coarse dt (600s) for speed — fine for route evaluation.
+    let horizon = 86_400.0 * 365.0 * 5.0; // 5 years
+    let cache = EphemerisCache::precompute(system, current_time, current_time + horizon, 600.0);
+
+    // Try direct transfer first using the full planner (handles direct + slingshot)
+    let planner_config = PlannerConfig::coverage();
+    let options =
+        planner::plan_route(system, ship, from, to, current_time, &cache, &planner_config);
+    if let Some(route) = best_affordable_route(&options, to, current_time) {
         return Some(route);
     }
 
@@ -222,7 +233,9 @@ pub fn find_route_with_config(
                 };
                 let depart_time = current.time + wait;
 
-                let options = compute_transfers(
+                // Use ephemeris-backed quick_transfers (replaces old compute_transfers)
+                let options = planner::quick_transfers(
+                    &cache,
                     system,
                     &refueled_ship,
                     current.body_idx,
@@ -293,20 +306,14 @@ pub fn find_route_with_config(
     None
 }
 
-/// Try a direct single-hop transfer (including slingshots). Returns a Route if affordable.
-pub fn try_direct(
-    system: &SolarSystem,
-    ship: &Ship,
-    from: usize,
+/// Pick the cheapest affordable option and wrap it as a single-hop Route.
+fn best_affordable_route(
+    options: &[TransferOption],
     to: usize,
     current_time: f64,
 ) -> Option<Route> {
-    let mut options = compute_transfers(system, ship, from, to, current_time);
-    // Also consider slingshot options (gravity assists)
-    options.extend(compute_slingshot_transfers(system, ship, from, to, current_time));
-
     let best = options
-        .into_iter()
+        .iter()
         .filter(|o| o.affordable)
         .min_by(|a, b| a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(Ordering::Equal))?;
 
@@ -320,6 +327,32 @@ pub fn try_direct(
         refuel_cost: 0.0,
     };
     Some(Route::from_hops(vec![hop]))
+}
+
+/// Try a direct single-hop transfer (including slingshots). Returns a Route if affordable.
+///
+/// Uses the full planner pipeline (dense Lambert sampling + Pareto selection)
+/// for better results than simple analytical transfers.
+pub fn try_direct(
+    system: &SolarSystem,
+    ship: &Ship,
+    from: usize,
+    to: usize,
+    current_time: f64,
+) -> Option<Route> {
+    if from == to {
+        return None;
+    }
+    let planner_config = PlannerConfig::coverage();
+    let cache = EphemerisCache::precompute(
+        system,
+        current_time,
+        current_time + planner_config.horizon,
+        planner_config.ephemeris_dt,
+    );
+    let options =
+        planner::plan_route(system, ship, from, to, current_time, &cache, &planner_config);
+    best_affordable_route(&options, to, current_time)
 }
 
 #[cfg(test)]
@@ -384,7 +417,8 @@ mod tests {
     fn test_heuristic_admissible() {
         // Heuristic should be <= actual transfer time for admissibility
         let (system, ship) = tutorial_system_and_ship();
-        let options = compute_transfers(&system, &ship, 1, 2, 0.0);
+        let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0 * 365.0 * 3.0, 600.0);
+        let options = planner::quick_transfers(&cache, &system, &ship, 1, 2, 0.0);
         let fastest = options.iter().map(|o| o.travel_time).fold(f64::INFINITY, f64::min);
         let h = heuristic(&system, 1, 2, 0.0);
         assert!(h <= fastest);
@@ -749,9 +783,9 @@ mod tests {
 
     #[test]
     fn cheapest_metric_exercises_min_by_comparison() {
-        // Ship with 0 fuel so try_direct fails, but high capacity so the
+        // Ship with 0 fuel so direct transfer fails, but high capacity so the
         // refueled ship (used inside A*) has many affordable transfer options.
-        // With nav_level=3, compute_transfers generates 7 options per hop.
+        // With nav_level=3, quick_transfers generates multiple options per hop.
         // A high exhaust_velocity + fuel_capacity ensures most are affordable,
         // so min_by actually compares 2+ Cheapest-keyed elements.
         let system = SolarSystem::generate_tutorial();
@@ -776,5 +810,30 @@ mod tests {
         let r = route.unwrap();
         assert!(!r.hops.is_empty());
         assert!(r.total_fuel_cost > 0.0);
+    }
+
+    #[test]
+    fn test_best_affordable_route_none_when_empty() {
+        let options: Vec<TransferOption> = vec![];
+        assert!(best_affordable_route(&options, 1, 0.0).is_none());
+    }
+
+    #[test]
+    fn test_try_direct_same_body() {
+        let (system, ship) = tutorial_system_and_ship();
+        // try_direct calls plan_route which should return empty for same body
+        let result = try_direct(&system, &ship, 1, 1, 0.0);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_try_direct_finds_route() {
+        let (system, ship) = tutorial_system_and_ship();
+        let inhabited = system.inhabited_indices();
+        let result = try_direct(&system, &ship, inhabited[0], inhabited[1], 0.0);
+        assert!(result.is_some());
+        let route = result.unwrap();
+        assert_eq!(route.hops.len(), 1);
+        assert_eq!(route.hops[0].body_idx, inhabited[1]);
     }
 }
