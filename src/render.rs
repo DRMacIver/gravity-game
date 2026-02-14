@@ -844,27 +844,26 @@ fn draw_gravity_field(game: &Game) {
     let sw = screen_width();
     let sh = screen_height();
 
-    let viewport_min = glam::DVec2::new(
-        (f64::from(-sw / 2.0)).mul_add(game.camera.zoom, game.camera.center.x),
-        (f64::from(-sh / 2.0)).mul_add(game.camera.zoom, game.camera.center.y),
-    );
-    let viewport_max = glam::DVec2::new(
-        (f64::from(sw / 2.0)).mul_add(game.camera.zoom, game.camera.center.x),
-        (f64::from(sh / 2.0)).mul_add(game.camera.zoom, game.camera.center.y),
-    );
+    // Viewport in world coordinates. Screen y=0 is top (world y_max),
+    // screen y=sh is bottom (world y_min) — camera inverts the y axis.
+    let x_min = (f64::from(-sw / 2.0)).mul_add(game.camera.zoom, game.camera.center.x);
+    let x_max = (f64::from(sw / 2.0)).mul_add(game.camera.zoom, game.camera.center.x);
+    let y_top = (f64::from(sh / 2.0)).mul_add(game.camera.zoom, game.camera.center.y);
+    let y_bot = (f64::from(-sh / 2.0)).mul_add(game.camera.zoom, game.camera.center.y);
 
     let orrery = &game.orrery;
-    let dx = (viewport_max.x - viewport_min.x) / GRAVITY_GRID_W as f64;
-    let dy = (viewport_max.y - viewport_min.y) / GRAVITY_GRID_H as f64;
+    let dx = (x_max - x_min) / GRAVITY_GRID_W as f64;
+    // Negative dy: grid row 0 = screen top = world y_top, row N = screen bottom = world y_bot
+    let dy = (y_bot - y_top) / GRAVITY_GRID_H as f64;
 
     // First pass: compute accelerations and find min/max
     let mut accels = vec![0.0_f64; GRAVITY_GRID_W * GRAVITY_GRID_H];
     let mut a_min = f64::MAX;
     let mut a_max = 0.0_f64;
     for gy in 0..GRAVITY_GRID_H {
-        let world_y = (gy as f64 + 0.5).mul_add(dy, viewport_min.y);
+        let world_y = (gy as f64 + 0.5).mul_add(dy, y_top);
         for gx in 0..GRAVITY_GRID_W {
-            let world_x = (gx as f64 + 0.5).mul_add(dx, viewport_min.x);
+            let world_x = (gx as f64 + 0.5).mul_add(dx, x_min);
             let pos = glam::DVec2::new(world_x, world_y);
             let a = orrery.gravity_at(pos).length();
             let idx = gy * GRAVITY_GRID_W + gx;
