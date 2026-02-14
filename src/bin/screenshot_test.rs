@@ -6,11 +6,11 @@
 
 use glam::DVec2;
 use gravity_game::test_harness::{
-    drain_text_rects, draw_arrowhead, draw_main_menu, draw_new_game_config, init_font, menu_button,
-    run_game_frame, set_collect_text_rects, step_app, text_width, window_conf, wrap_text,
-    AppScreen, BodyType, BurnMarker, Camera, DragState, FrameResult, Game, GameConfig, GameState,
-    InputState, MenuChoice, Modal, NewGameConfigResult, NewGameSettings, NotificationLevel,
-    Resource, Route, SolarSystem, Trajectory, TransferOption, UiPanel,
+    drain_text_rects, draw_arrowhead, draw_main_menu, draw_new_game_config, gravity_color,
+    init_font, menu_button, run_game_frame, set_collect_text_rects, step_app, text_width,
+    window_conf, wrap_text, AppScreen, BodyType, BurnMarker, Camera, DragState, FrameResult, Game,
+    GameConfig, GameState, InputState, MenuChoice, Modal, NewGameConfigResult, NewGameSettings,
+    NotificationLevel, Route, SolarSystem, Trajectory, TransferOption,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -227,7 +227,7 @@ async fn main() {
     phase_new_game_config(&mut screenshots).await;
 
     // =========================================================
-    // PHASE C: Basic gameplay (docked, market, ship stats)
+    // PHASE C: Basic gameplay (docked, ship stats)
     // =========================================================
     phase_basic_gameplay(&mut screenshots).await;
 
@@ -242,12 +242,7 @@ async fn main() {
     phase_arrival(&mut screenshots).await;
 
     // =========================================================
-    // PHASE F: Trading cycle (buy, sell, pending trades)
-    // =========================================================
-    phase_trading(&mut screenshots).await;
-
-    // =========================================================
-    // PHASE G: Upgrades panel (Ship modal shows upgrade info)
+    // PHASE G: Ship stats panel (Ship modal shows ship info)
     // =========================================================
     phase_upgrades(&mut screenshots).await;
 
@@ -262,7 +257,7 @@ async fn main() {
     Box::pin(phase_step_app(&mut screenshots)).await;
 
     // =========================================================
-    // PHASE K: NEW - Modal interactions (compare, refuel, trade buttons)
+    // PHASE K: NEW - Modal interactions (open, dismiss)
     // =========================================================
     phase_modal_interactions(&mut screenshots).await;
 
@@ -282,19 +277,9 @@ async fn main() {
     phase_route_interactions(&mut screenshots).await;
 
     // =========================================================
-    // PHASE O: NEW - Price trends and pending trades
-    // =========================================================
-    phase_advanced_trading(&mut screenshots).await;
-
-    // =========================================================
     // PHASE P: NEW - Body rendering variations (gas/ice giants, highlighted)
     // =========================================================
     phase_body_variations(&mut screenshots).await;
-
-    // =========================================================
-    // PHASE Q: NEW - Compare mode with no stations
-    // =========================================================
-    phase_compare_edge_cases(&mut screenshots).await;
 
     // =========================================================
     // PHASE R: NEW - Transit escape and diversion
@@ -459,35 +444,29 @@ async fn phase_new_game_config(screenshots: &mut Vec<Snapshot>) {
     // Test apply_config_field for every field via focus+enter pattern.
     // Field IDs: 0=seed, 1=system_scale, 2=inhabited_density, 3=outer_extent,
     // 4-5=inner min/max, 6-7=asteroid min/max, 8-9=gas min/max,
-    // 10-11=ice min/max, 12-13=outer min/max, 14=credits, 15=fuel_frac,
-    // 16=engine_lvl, 17=fuel_lvl, 18=cargo_lvl, 19=nav_lvl,
-    // 20=supply_mult, 21=price_vol
+    // 10-11=ice min/max, 12-13=outer min/max, 14=fuel_frac,
+    // 15=engine_lvl, 16=fuel_lvl
     let enter = InputState::empty(0.016).with_key_pressed(KeyCode::Enter);
 
     // Cover each field: set focused_field + edit_buffer, then render with Enter
     let field_values: &[(usize, &str)] = &[
-        (0, "12345"),  // seed
-        (1, "2.0"),    // system_scale
-        (2, "1.5"),    // inhabited_density
-        (3, "80"),     // outer_extent
-        (4, "3"),      // inner_min
-        (5, "6"),      // inner_max
-        (6, "20"),     // asteroid_min
-        (7, "60"),     // asteroid_max
-        (8, "1"),      // gas_min
-        (9, "4"),      // gas_max
-        (10, "2"),     // ice_min
-        (11, "5"),     // ice_max
-        (12, "10"),    // outer_min
-        (13, "30"),    // outer_max
-        (14, "50000"), // credits
-        (15, "0.50"),  // fuel_frac
-        (16, "3"),     // engine_lvl
-        (17, "2"),     // fuel_lvl
-        (18, "3"),     // cargo_lvl
-        (19, "2"),     // nav_lvl
-        (20, "1.50"),  // supply_mult
-        (21, "2.00"),  // price_vol
+        (0, "12345"), // seed
+        (1, "2.0"),   // system_scale
+        (2, "1.5"),   // inhabited_density
+        (3, "80"),    // outer_extent
+        (4, "3"),     // inner_min
+        (5, "6"),     // inner_max
+        (6, "20"),    // asteroid_min
+        (7, "60"),    // asteroid_max
+        (8, "1"),     // gas_min
+        (9, "4"),     // gas_max
+        (10, "2"),    // ice_min
+        (11, "5"),    // ice_max
+        (12, "10"),   // outer_min
+        (13, "30"),   // outer_max
+        (14, "0.50"), // fuel_frac
+        (15, "3"),    // engine_lvl
+        (16, "2"),    // fuel_lvl
     ];
 
     for &(field_id, value) in field_values {
@@ -507,9 +486,6 @@ async fn phase_new_game_config(screenshots: &mut Vec<Snapshot>) {
     assert_eq!(settings.config.world.gas_giants, (1, 4));
     assert_eq!(settings.config.world.ice_giants, (2, 5));
     assert_eq!(settings.config.ship.engine_level, 3);
-    assert_eq!(settings.config.ship.nav_level, 2);
-    assert!((settings.config.economy.supply_multiplier - 1.5).abs() < 0.01);
-    assert!((settings.config.economy.price_volatility - 2.0).abs() < 0.01);
     capture_screenshot(screenshots, "config_fields_applied");
     next_frame().await;
 
@@ -616,15 +592,13 @@ async fn phase_new_game_config(screenshots: &mut Vec<Snapshot>) {
 
     // Row y positions at scroll_offset=0:
     // system_scale=192, inhabited_density=224, outer_extent=256
-    // fuel_fraction=552, supply_mult=752, price_vol=784
+    // fuel_fraction=520 (after SHIP heading at y=492)
     // Slider bar_y = row_y + 6, bar_h = 12, click at row_y + 12
     let slider_rows: &[(f32, f32)] = &[
         (192.0, 0.0),   // system_scale, scroll=0
         (224.0, 0.0),   // inhabited_density, scroll=0
         (256.0, 0.0),   // outer_extent, scroll=0
-        (552.0, 300.0), // fuel_fraction, scroll=300 → effective y=252
-        (752.0, 500.0), // supply_mult, scroll=500 → effective y=252
-        (784.0, 540.0), // price_vol, scroll=540 → effective y=244
+        (520.0, 240.0), // fuel_fraction, scroll=240 → effective y=292
     ];
 
     for &(base_y, scroll) in slider_rows {
@@ -662,8 +636,8 @@ async fn phase_new_game_config(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // Test Start with focused field (commits field before starting)
-    settings.focused_field = Some(14); // FIELD_CREDITS
-    settings.edit_buffer = "99999".to_string();
+    settings.focused_field = Some(14); // FIELD_FUEL_FRAC
+    settings.edit_buffer = "0.75".to_string();
     settings.seed_text = "42".to_string();
     let start_click = InputState::empty(0.016)
         .with_mouse_pos(cx, start_y + 22.0)
@@ -671,7 +645,7 @@ async fn phase_new_game_config(screenshots: &mut Vec<Snapshot>) {
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     let result = draw_new_game_config(&mut settings, &start_click);
     if let NewGameConfigResult::Start(ref config) = result {
-        assert!((config.ship.starting_credits - 99999.0).abs() < 1.0);
+        assert!((config.ship.fuel_fraction - 0.75).abs() < 0.01);
     }
     next_frame().await;
 
@@ -725,23 +699,6 @@ async fn phase_basic_gameplay(screenshots: &mut Vec<Snapshot>) {
     let result = run_game_frame(&mut game, &input);
     assert!(matches!(result, FrameResult::Continue));
     capture_screenshot(screenshots, "game_docked");
-    next_frame().await;
-
-    // Open Market modal
-    game.active_modal = Some(Modal::Market);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &input);
-    capture_screenshot(screenshots, "game_market");
-    next_frame().await;
-
-    // Compare mode in market
-    game.compare_mode = true;
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &input);
-    capture_screenshot(screenshots, "game_compare_mode");
-    next_frame().await;
-    game.compare_mode = false;
-    game.active_modal = None;
     next_frame().await;
 
     // Open Ship modal
@@ -851,7 +808,6 @@ async fn phase_arrival(screenshots: &mut Vec<Snapshot>) {
     game.docked_at = Some(dest);
     game.state = GameState::Docked;
     game.arrival_timer = 2.0;
-    game.ui_panel = Some(UiPanel::Market);
     game.notify("Arrived at destination", NotificationLevel::Success, 5.0);
 
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
@@ -860,91 +816,22 @@ async fn phase_arrival(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 }
 
-// === Phase F: Trading ===
-
-async fn phase_trading(screenshots: &mut Vec<Snapshot>) {
-    let mut game = fast_game();
-    let input = InputState::empty(0.016);
-
-    // Buy some resources
-    game.trade_amount = 50.0;
-    game.buy_resource(Resource::Water);
-    game.buy_max_resource(Resource::Hydrogen);
-
-    // Stage pending trades
-    game.active_modal = Some(Modal::Market);
-    game.stage_buy(Resource::IronOre, 20.0);
-    game.stage_sell(Resource::Water, 10.0);
-    game.stage_buy_max(Resource::Carbon);
-    game.stage_sell_all(Resource::Hydrogen);
-
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &input);
-    capture_screenshot(screenshots, "game_pending_trades");
-    next_frame().await;
-
-    // Confirm pending trades
-    game.confirm_pending_trades();
-    assert!(game.pending_trades.is_empty());
-
-    // Sell resources
-    game.sell_resource(Resource::Water);
-    game.sell_all_resource(Resource::IronOre);
-
-    // Exercise pending trade helpers
-    game.stage_buy(Resource::Electronics, 5.0);
-    let _cost = game.pending_total_cost();
-    let _cargo = game.pending_cargo_delta();
-    game.pending_trades.clear();
-
-    // Refuel
-    game.refuel();
-
-    // Price trend (None on first visit, covers the code path)
-    let docked = game.docked_at.unwrap();
-    let _trend = game.price_trend(docked, Resource::Water);
-
-    // All station prices
-    let _prices = game.all_station_prices(Resource::Water);
-
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &input);
-    capture_screenshot(screenshots, "game_after_trades");
-    next_frame().await;
-
-    // Process resource — temporarily change settlement to Refinery for recipe coverage
-    let docked = game.docked_at.unwrap();
-    let orig_settlement = game.system.bodies[docked].settlement;
-    game.system.bodies[docked].settlement =
-        Some(gravity_game::test_harness::SettlementType::Refinery);
-    game.ship.add_cargo(Resource::IronOre, 100.0);
-    game.process_resource(0);
-    game.system.bodies[docked].settlement = orig_settlement;
-
-    game.active_modal = None;
-    next_frame().await;
-}
-
-// === Phase G: Upgrades (Ship modal) ===
+// === Phase G: Ship Stats (Ship modal) ===
 
 async fn phase_upgrades(screenshots: &mut Vec<Snapshot>) {
     let mut game = fast_game();
-    game.ship.credits = 100_000.0;
     let input = InputState::empty(0.016);
 
-    // Open Ship modal which shows ship stats and upgrade levels
+    // Open Ship modal which shows ship stats
     game.active_modal = Some(Modal::Ship);
-    game.ui_panel = Some(UiPanel::Upgrades);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &input);
-    capture_screenshot(screenshots, "game_upgrades");
+    capture_screenshot(screenshots, "game_ship_modal");
     next_frame().await;
 
     // Also render Stats modal for broader coverage
     game.active_modal = Some(Modal::Stats);
     // Set some stats so the display has data
-    game.stats.trades_completed = 5;
-    game.stats.credits_earned = 25_000.0;
     game.stats.fuel_consumed = 500.0;
     game.stats.play_time = 3600.0;
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
@@ -1096,62 +983,31 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
 
 async fn phase_modal_interactions(screenshots: &mut Vec<Snapshot>) {
     let mut game = fast_game();
-    game.ship.credits = 10_000.0;
     game.ship.fuel = game.ship.fuel_capacity * 0.5;
 
-    // Open market modal
-    game.active_modal = Some(Modal::Market);
+    // Open Ship modal
+    game.active_modal = Some(Modal::Ship);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    capture_screenshot(screenshots, "modal_ship");
+    next_frame().await;
 
-    // Click refuel button (mx + mw - 150.0, y - 4.0, 60.0, 20.0)
+    // R key to refuel while modal is open (cover render.rs:403)
+    game.active_modal = Some(Modal::Ship);
+    let r_input = InputState::empty(0.016).with_key_pressed(KeyCode::R);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &r_input);
+    next_frame().await;
+
+    // Click inside modal area while modal is open (cover suppress_clicks render.rs:1035-1040)
+    game.active_modal = Some(Modal::Ship);
     let sw = screen_width();
     let sh = screen_height();
-    let mw = sw.clamp(400.0, 720.0);
-    let mh = sh.clamp(300.0, 540.0);
-    let mx = (sw - mw) / 2.0;
-    let my = (sh - mh) / 2.0;
-    let refuel_x = mx + mw - 150.0 + 30.0;
-    let refuel_y = my + 38.0 - 4.0 + 10.0;
-    let refuel_input = InputState::empty(0.016)
-        .with_mouse_pos(refuel_x, refuel_y)
+    let inside_input = InputState::empty(0.016)
+        .with_mouse_pos(sw / 2.0, sh / 2.0)
         .with_mouse_btn_pressed(MouseButton::Left);
-
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &refuel_input);
-    capture_screenshot(screenshots, "modal_refuel_click");
-    next_frame().await;
-
-    // Click compare button (mx + mw - 80.0, y - 4.0, 70.0, 20.0)
-    let compare_x = mx + mw - 80.0 + 35.0;
-    let compare_y = my + 38.0 - 4.0 + 10.0;
-    let compare_input = InputState::empty(0.016)
-        .with_mouse_pos(compare_x, compare_y)
-        .with_mouse_btn_pressed(MouseButton::Left);
-
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &compare_input);
-    capture_screenshot(screenshots, "modal_compare_click");
-    next_frame().await;
-
-    // Trade amount buttons (1-4 keys)
-    let key1_input = InputState::empty(0.016).with_key_pressed(KeyCode::Key1);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &key1_input);
-    next_frame().await;
-
-    let key2_input = InputState::empty(0.016).with_key_pressed(KeyCode::Key2);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &key2_input);
-    next_frame().await;
-
-    let key3_input = InputState::empty(0.016).with_key_pressed(KeyCode::Key3);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &key3_input);
-    next_frame().await;
-
-    let key4_input = InputState::empty(0.016).with_key_pressed(KeyCode::Key4);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &key4_input);
-    capture_screenshot(screenshots, "modal_trade_amounts");
+    run_game_frame(&mut game, &inside_input);
     next_frame().await;
 
     // Click outside modal to dismiss (click at top-left corner)
@@ -1161,40 +1017,6 @@ async fn phase_modal_interactions(screenshots: &mut Vec<Snapshot>) {
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &outside_input);
     capture_screenshot(screenshots, "modal_dismiss_click");
-    next_frame().await;
-
-    // Stage some trades and click confirm
-    game.active_modal = Some(Modal::Market);
-    game.stage_buy(Resource::Water, 10.0);
-    game.stage_sell(Resource::Hydrogen, 5.0);
-
-    // Confirm button (mx + mw - 170.0, bottom - 28.0, 80.0, 24.0)
-    let bottom = my + mh;
-    let confirm_x = mx + mw - 170.0 + 40.0;
-    let confirm_y = bottom - 28.0 + 12.0;
-    let confirm_input = InputState::empty(0.016)
-        .with_mouse_pos(confirm_x, confirm_y)
-        .with_mouse_btn_pressed(MouseButton::Left);
-
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &confirm_input);
-    capture_screenshot(screenshots, "modal_confirm_trades");
-    next_frame().await;
-
-    // Stage trades and click clear
-    game.active_modal = Some(Modal::Market);
-    game.stage_buy(Resource::Carbon, 20.0);
-
-    // Clear button (mx + mw - 80.0, bottom - 28.0, 70.0, 24.0)
-    let clear_x = mx + mw - 80.0 + 35.0;
-    let clear_y = bottom - 28.0 + 12.0;
-    let clear_input = InputState::empty(0.016)
-        .with_mouse_pos(clear_x, clear_y)
-        .with_mouse_btn_pressed(MouseButton::Left);
-
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &clear_input);
-    capture_screenshot(screenshots, "modal_clear_trades");
     next_frame().await;
 
     game.active_modal = None;
@@ -1368,111 +1190,6 @@ async fn phase_route_interactions(screenshots: &mut Vec<Snapshot>) {
     }
 }
 
-// === Phase O: Advanced trading ===
-
-async fn phase_advanced_trading(screenshots: &mut Vec<Snapshot>) {
-    let mut game = fast_game();
-    game.ship.credits = 50_000.0;
-
-    // Trade to establish price history
-    game.buy_resource(Resource::Water);
-    game.sell_resource(Resource::Water);
-
-    // Visit another station to trigger price trends
-    let inhabited = game.system.inhabited_indices();
-    let from = game.docked_at.unwrap();
-    let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-    game.docked_at = Some(dest);
-    game.state = GameState::Docked;
-
-    // Open market to show price trends
-    game.active_modal = Some(Modal::Market);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &InputState::empty(0.016));
-    capture_screenshot(screenshots, "market_price_trends");
-    next_frame().await;
-
-    // Click stage buy button (btn_x, y - 2.0, 22.0, row_h)
-    // Resource rows start at y = my + 38.0 + 20.0 + 18.0 = my + 76.0
-    let sw = screen_width();
-    let sh = screen_height();
-    let mw = sw.clamp(400.0, 720.0);
-    let mh = sh.clamp(300.0, 540.0);
-    let mx = (sw - mw) / 2.0;
-    let my = (sh - mh) / 2.0;
-    let btn_x = mx + 360.0;
-    let first_row_y = my + 76.0;
-
-    // Click B button
-    let b_input = InputState::empty(0.016)
-        .with_mouse_pos(btn_x + 11.0, first_row_y + 8.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &b_input);
-    capture_screenshot(screenshots, "trade_stage_buy");
-    next_frame().await;
-
-    // Click + button (buy max)
-    let plus_input = InputState::empty(0.016)
-        .with_mouse_pos(btn_x + 24.0 + 11.0, first_row_y + 8.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &plus_input);
-    capture_screenshot(screenshots, "trade_stage_buy_max");
-    next_frame().await;
-
-    // Click S button (sell)
-    let s_input = InputState::empty(0.016)
-        .with_mouse_pos(btn_x + 48.0 + 11.0, first_row_y + 8.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &s_input);
-    capture_screenshot(screenshots, "trade_stage_sell");
-    next_frame().await;
-
-    // Click - button (sell all)
-    let minus_input = InputState::empty(0.016)
-        .with_mouse_pos(btn_x + 72.0 + 11.0, first_row_y + 8.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &minus_input);
-    capture_screenshot(screenshots, "trade_stage_sell_all");
-    next_frame().await;
-
-    // Find a settlement with processing recipes and dock there
-    let recipe_body = game
-        .system
-        .bodies
-        .iter()
-        .enumerate()
-        .find(|(_, b)| {
-            b.inhabited && b.settlement.is_some_and(|s| !s.processing_recipes().is_empty())
-        })
-        .map(|(i, _)| i);
-    if let Some(rb) = recipe_body {
-        game.docked_at = Some(rb);
-        game.state = GameState::Docked;
-        game.active_modal = Some(Modal::Market);
-        game.ship.add_cargo(Resource::IronOre, 100.0);
-        game.ship.add_cargo(Resource::Carbon, 100.0);
-        game.ship.add_cargo(Resource::Metals, 100.0);
-        game.ship.add_cargo(Resource::RareMetals, 100.0);
-        game.ship.add_cargo(Resource::Organics, 100.0);
-        game.ship.add_cargo(Resource::Electronics, 100.0);
-        // Process button: (mx + 500.0, y - 2.0, 70.0, 20.0)
-        let process_y = 20.0f32.mul_add(14.0, first_row_y) + 24.0;
-        let process_input = InputState::empty(0.016)
-            .with_mouse_pos(mx + mw - 43.0, process_y + 8.0)
-            .with_mouse_btn_pressed(MouseButton::Left);
-        clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-        run_game_frame(&mut game, &process_input);
-        capture_screenshot(screenshots, "trade_process");
-        next_frame().await;
-    }
-
-    game.active_modal = None;
-}
-
 // === Phase P: Body rendering variations ===
 
 async fn phase_body_variations(screenshots: &mut Vec<Snapshot>) {
@@ -1515,25 +1232,6 @@ async fn phase_body_variations(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     game.highlighted_body = None;
-}
-
-// === Phase Q: Compare mode edge cases ===
-
-async fn phase_compare_edge_cases(screenshots: &mut Vec<Snapshot>) {
-    // Create a game with minimal inhabited stations
-    let mut game = fast_game();
-
-    // Open market in compare mode
-    game.active_modal = Some(Modal::Market);
-    game.compare_mode = true;
-
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &InputState::empty(0.016));
-    capture_screenshot(screenshots, "compare_no_stations");
-    next_frame().await;
-
-    game.active_modal = None;
-    game.compare_mode = false;
 }
 
 // === Phase R: Transit escape and diversion ===
@@ -1708,40 +1406,11 @@ async fn phase_input_coverage(screenshots: &mut Vec<Snapshot>) {
     capture_screenshot(screenshots, "input_time_warp_down");
     next_frame().await;
 
-    // C key for compare mode toggle
-    let c_key = InputState::empty(0.016).with_key_pressed(KeyCode::C);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &c_key);
-    capture_screenshot(screenshots, "input_compare_toggle");
-    next_frame().await;
-
     // R key for refuel
     let r_key = InputState::empty(0.016).with_key_pressed(KeyCode::R);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &r_key);
     capture_screenshot(screenshots, "input_refuel");
-    next_frame().await;
-
-    // Number keys for trade amounts (without modal)
-    let key1 = InputState::empty(0.016).with_key_pressed(KeyCode::Key1);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &key1);
-    next_frame().await;
-
-    let key2 = InputState::empty(0.016).with_key_pressed(KeyCode::Key2);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &key2);
-    next_frame().await;
-
-    let key3 = InputState::empty(0.016).with_key_pressed(KeyCode::Key3);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &key3);
-    next_frame().await;
-
-    let key4 = InputState::empty(0.016).with_key_pressed(KeyCode::Key4);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &key4);
-    capture_screenshot(screenshots, "input_trade_amounts");
     next_frame().await;
 
     // Up/Down in transfer select, Enter to launch
@@ -1842,7 +1511,6 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     let mut game = fast_game();
     game.ship.fuel = game.ship.fuel_capacity;
     game.ship.exhaust_velocity = 500_000.0;
-    game.ship.credits = 100_000.0;
 
     let sw = screen_width();
     let sh = screen_height();
@@ -1866,113 +1534,27 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     game.highlight_trajectory.clear();
     game.camera = Camera::default();
 
-    // (b) Action bar button click to open Market modal (no modal active)
+    // (b) Action bar button click (Ship button)
     game.active_modal = None;
-    // bar_y = sh - 28 - 44 = 528; btn_y = 528 + 7 = 535; Market btn at (200, 535, 80, 30)
     let bar_y = sh - 28.0 - 44.0;
     let btn_y = bar_y + (44.0 - 30.0) / 2.0;
-    let market_btn_x = 240.0; // center of Market button (200 + 40)
-    let market_btn_cy = btn_y + 15.0; // center of button height
+    let ship_btn_x = 240.0; // center of Ship button
+    let ship_btn_cy = btn_y + 15.0; // center of button height
     let action_click = InputState::empty(0.016)
-        .with_mouse_pos(market_btn_x, market_btn_cy)
+        .with_mouse_pos(ship_btn_x, ship_btn_cy)
         .with_mouse_btn_pressed(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &action_click);
     capture_screenshot(screenshots, "u_action_bar_click");
     next_frame().await;
 
-    // (c) Action bar hover on Ship button (no click)
+    // (c) Action bar hover on Stats button (no click)
     game.active_modal = None;
-    let ship_btn_x = 324.0; // center of Ship button (284 + 40)
-    let hover_input = InputState::empty(0.016).with_mouse_pos(ship_btn_x, market_btn_cy);
+    let stats_btn_x = 324.0; // center of Stats button
+    let hover_input = InputState::empty(0.016).with_mouse_pos(stats_btn_x, ship_btn_cy);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &hover_input);
     capture_screenshot(screenshots, "u_action_bar_hover");
-    next_frame().await;
-
-    // (d) Market modal with docked_at=None (early return at line 932)
-    game.docked_at = None;
-    game.active_modal = Some(Modal::Market);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &InputState::empty(0.016));
-    capture_screenshot(screenshots, "u_market_no_dock");
-    next_frame().await;
-
-    // Restore docked state
-    game.docked_at = Some(from);
-    game.active_modal = None;
-
-    // (e) Market modal with last_prices populated for trend indicators
-    // We need to set last_prices so that trend = current - last triggers all three branches
-    let body_idx = game.docked_at.unwrap();
-    if let Some(market) = &game.system.bodies[body_idx].market {
-        let entries: Vec<_> = market.entries.iter().map(|e| (e.resource, e.buy_price())).collect();
-        for (i, &(resource, current_price)) in entries.iter().enumerate() {
-            let last_price = match i % 3 {
-                0 => current_price - 1.0, // positive trend (current > last => t > 0.1)
-                1 => current_price + 1.0, // negative trend (current < last => t < -0.1)
-                _ => current_price,       // zero trend (t == 0)
-            };
-            game.last_prices.insert((body_idx, resource), last_price);
-        }
-    }
-
-    game.active_modal = Some(Modal::Market);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &InputState::empty(0.016));
-    capture_screenshot(screenshots, "u_market_trends");
-    next_frame().await;
-
-    // (f) Stage trades and click CONFIRM button
-    // CONFIRM at (mx + mw - 170, bottom - 28, 80, 24)
-    let mw = sw.clamp(400.0, 720.0);
-    let mh = sh.clamp(300.0, 540.0);
-    let mx = (sw - mw) / 2.0;
-    let my = (sh - mh) / 2.0;
-    let bottom = my + mh;
-
-    game.stage_buy(Resource::Water, 10.0);
-    let confirm_x = mx + mw - 170.0 + 40.0;
-    let confirm_y = bottom - 28.0 + 12.0;
-    let confirm_input = InputState::empty(0.016)
-        .with_mouse_pos(confirm_x, confirm_y)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &confirm_input);
-    capture_screenshot(screenshots, "u_confirm_click");
-    next_frame().await;
-
-    // (g) Stage trades and click CLEAR button
-    // CLEAR at (mx + mw - 80, bottom - 28, 70, 24)
-    game.active_modal = Some(Modal::Market);
-    game.stage_buy(Resource::Carbon, 20.0);
-    let clear_x = mx + mw - 80.0 + 35.0;
-    let clear_y = bottom - 28.0 + 12.0;
-    let clear_input = InputState::empty(0.016)
-        .with_mouse_pos(clear_x, clear_y)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &clear_input);
-    capture_screenshot(screenshots, "u_clear_click");
-    next_frame().await;
-
-    game.active_modal = None;
-
-    // (h) Compare mode with no other stations — clear all markets except docked
-    let mut game2 = fast_game();
-    game2.active_modal = Some(Modal::Market);
-    game2.compare_mode = true;
-    // Remove all markets except docked station
-    let docked_idx = game2.docked_at.unwrap();
-    for (i, body) in game2.system.bodies.iter_mut().enumerate() {
-        if i != docked_idx {
-            body.market = None;
-            body.inhabited = false;
-        }
-    }
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game2, &InputState::empty(0.016));
-    capture_screenshot(screenshots, "u_compare_empty");
     next_frame().await;
 
     // (i) TransferSelect with synthetic options including unaffordable ones
@@ -2081,69 +1663,18 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     capture_screenshot(screenshots, "u_arrival_no_dock");
     next_frame().await;
 
-    // (n) Process button click — dock at a settlement with recipes
-    game.arrival_timer = 0.0;
-    let recipe_body = game
-        .system
-        .bodies
-        .iter()
-        .enumerate()
-        .find(|(_, b)| {
-            b.inhabited && b.settlement.is_some_and(|s| !s.processing_recipes().is_empty())
-        })
-        .map(|(i, _)| i);
-    if let Some(rb) = recipe_body {
-        game.docked_at = Some(rb);
-        game.state = GameState::Docked;
-        game.active_modal = Some(Modal::Market);
-        game.ship.add_cargo(Resource::IronOre, 200.0);
-        game.ship.add_cargo(Resource::Carbon, 200.0);
-        game.ship.add_cargo(Resource::Metals, 200.0);
-        game.ship.add_cargo(Resource::RareMetals, 200.0);
-        game.ship.add_cargo(Resource::Organics, 200.0);
-        game.ship.add_cargo(Resource::Electronics, 200.0);
-        let process_y = 20.0f32.mul_add(14.0, my + 76.0) + 24.0;
-        let process_input = InputState::empty(0.016)
-            .with_mouse_pos(mx + mw - 43.0, process_y + 8.0)
-            .with_mouse_btn_pressed(MouseButton::Left);
-        clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-        run_game_frame(&mut game, &process_input);
-        capture_screenshot(screenshots, "u_process_click");
-        next_frame().await;
-    }
-
     // Restore dock
     game.docked_at = Some(from);
     game.active_modal = None;
 
-    // (o) Escape to close modal (render.rs:295-296)
-    game.active_modal = Some(Modal::Market);
-    game.pending_trades.clear();
-    game.stage_buy(Resource::Water, 5.0);
+    // (o) Escape to close modal
+    game.active_modal = Some(Modal::Ship);
     let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &esc_input);
     assert!(game.active_modal.is_none());
     capture_screenshot(screenshots, "u_esc_close_modal");
     next_frame().await;
-
-    // (p) C key with modal open, Docked state (render.rs:312)
-    game.active_modal = Some(Modal::Market);
-    let c_input = InputState::empty(0.016).with_key_pressed(KeyCode::C);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &c_input);
-    capture_screenshot(screenshots, "u_compare_toggle_modal");
-    next_frame().await;
-
-    // (q) R key with modal open, Docked state (render.rs:315)
-    game.active_modal = Some(Modal::Market);
-    game.ship.fuel = game.ship.fuel_capacity * 0.5;
-    let r_input = InputState::empty(0.016).with_key_pressed(KeyCode::R);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &r_input);
-    capture_screenshot(screenshots, "u_refuel_modal");
-    next_frame().await;
-    game.active_modal = None;
 
     // (r) Up arrow in TransferSelect with selected > 0 (render.rs:389)
     let two_options = vec![
@@ -2221,22 +1752,6 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     game.docked_at = Some(from);
     game.state = GameState::Docked;
 
-    // (t) DIM_TEXT profit color — resource with no best_sell_elsewhere
-    // Reset compare_mode (may have been toggled in step p)
-    game.compare_mode = false;
-    // Clear all other markets so best_sell_elsewhere returns None
-    for (i, body) in game.system.bodies.iter_mut().enumerate() {
-        if i != from {
-            body.market = None;
-        }
-    }
-    game.active_modal = Some(Modal::Market);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &InputState::empty(0.016));
-    capture_screenshot(screenshots, "u_dim_text_profit");
-    next_frame().await;
-    game.active_modal = None;
-
     // (u) Draw route panel with 0 hops (render.rs:217 early return)
     game.planned_route = Some(Route::from_remaining(vec![]));
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
@@ -2244,6 +1759,15 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     capture_screenshot(screenshots, "u_empty_route");
     next_frame().await;
     game.planned_route = None;
+
+    // (v) gravity_color edge cases
+    assert_eq!(gravity_color(0.0, -5.0, 10.0), (0, 0, 0));
+    assert_eq!(gravity_color(-1.0, -5.0, 10.0), (0, 0, 0));
+    assert_eq!(gravity_color(f64::NAN, -5.0, 10.0), (0, 0, 0));
+    let (r, g, b) = gravity_color(1e-3, -5.0, 10.0);
+    assert!(r < 10);
+    assert!(g < 30);
+    assert!(b > 0);
 }
 
 // === Phase W: Scenario list coverage ===
@@ -2352,15 +1876,14 @@ async fn phase_text_overlap(screenshots: &mut Vec<Snapshot>) {
     capture_screenshot(screenshots, "x_overlap_menu");
     next_frame().await;
 
-    // --- Market modal ---
+    // --- Docked game ---
     let mut game = fast_game();
-    game.active_modal = Some(Modal::Market);
     set_collect_text_rects(true);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &input);
     let rects = drain_text_rects();
-    check_overlaps(&rects, "market");
-    capture_screenshot(screenshots, "x_overlap_market");
+    check_overlaps(&rects, "docked");
+    capture_screenshot(screenshots, "x_overlap_docked");
     next_frame().await;
 
     // --- New game config ---

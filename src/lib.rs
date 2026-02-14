@@ -10,7 +10,6 @@
 // test_support re-exports pub items from private modules — suppress missing_docs.
 #![allow(missing_docs)]
 
-mod contour;
 mod economy;
 mod ephemeris;
 mod game;
@@ -179,20 +178,14 @@ pub mod test_support {
     // --- game ---
     pub use crate::game::{
         Camera, DragState, Game, GameConfig, GameState, Modal, NewGameSettings, NotificationLevel,
-        PendingTrade, SuggestedTransfer, UiPanel,
+        SuggestedTransfer,
     };
 
     // --- economy ---
-    pub use crate::economy::{
-        EconomyConfig, Market, ProcessingRecipe, Resource, SettlementType, ALL_RESOURCES,
-        ALL_SETTLEMENTS,
-    };
+    pub use crate::economy::{SettlementType, ALL_SETTLEMENTS};
 
     // --- ship ---
-    pub use crate::ship::{
-        cargo_capacity, engine_ve, fuel_capacity, max_thrust, nav_options, CargoItem, Ship,
-        ShipConfig, UpgradeType,
-    };
+    pub use crate::ship::{engine_ve, fuel_capacity, max_thrust, nav_options, Ship, ShipConfig};
 
     // --- route ---
     pub use crate::route::{
@@ -229,12 +222,11 @@ pub mod test_support {
 #[doc(hidden)]
 #[allow(missing_docs)]
 pub mod test_harness {
-    pub use crate::economy::EconomyConfig;
-    pub use crate::economy::{Market, ProcessingRecipe, Resource, SettlementType};
+    pub use crate::economy::SettlementType;
     pub use crate::ephemeris::EphemerisCache;
     pub use crate::game::{
         Camera, DragState, Game, GameConfig, GameState, Modal, NewGameSettings, NotificationLevel,
-        PendingTrade, SuggestedTransfer, UiPanel,
+        SuggestedTransfer,
     };
     pub use crate::input_state::InputState;
     pub use crate::orbit::AU;
@@ -242,8 +234,8 @@ pub mod test_harness {
     pub use crate::planner::{plan_route, PlannerConfig};
     pub use crate::render::{
         drain_text_rects, draw_arrowhead, draw_main_menu, draw_new_game_config, draw_scenario_list,
-        init_font, menu_button, run_game_frame, set_collect_text_rects, text_width, wrap_text,
-        FrameResult, MenuChoice, NewGameConfigResult, ScenarioListResult,
+        gravity_color, init_font, menu_button, run_game_frame, set_collect_text_rects, text_width,
+        wrap_text, FrameResult, MenuChoice, NewGameConfigResult, ScenarioListResult,
     };
     pub use crate::route::{Route, RouteHop};
     pub use crate::scenario::{build_slingshot_scenario, scenarios, Scenario};

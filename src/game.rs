@@ -1,16 +1,15 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use glam::DVec2;
 use log::debug;
 
-use crate::economy::{EconomyConfig, Resource};
 use crate::ephemeris::EphemerisCache;
 use crate::orbit::AU;
 use crate::orrery::Orrery;
 use crate::planner::{self, PlannerConfig};
 use crate::rng::Rng;
 use crate::route::{find_route_with_cache, Route, RouteConfig, RouteMetric};
-use crate::ship::{Ship, ShipConfig, UpgradeType};
+use crate::ship::{Ship, ShipConfig};
 use crate::transfer::TransferOption;
 use crate::world::{SolarSystem, WorldConfig};
 
@@ -72,42 +71,12 @@ impl Camera {
     }
 }
 
-#[allow(missing_docs)]
-#[derive(Clone)]
-pub enum UiPanel {
-    Market,
-    Upgrades,
-    Stats,
-}
-
 /// Modal windows that can be opened over the map.
 #[allow(missing_docs)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Modal {
-    Market,
     Ship,
     Stats,
-}
-
-/// A pending buy/sell trade awaiting confirmation.
-#[allow(missing_docs)]
-#[derive(Clone, Debug)]
-pub struct PendingTrade {
-    pub resource: Resource,
-    pub amount_kg: f64,
-    pub is_buy: bool,
-    pub unit_price: f64,
-}
-
-impl PendingTrade {
-    /// Net cost of this pending trade (positive for buy, negative for sell).
-    pub fn total_cost(&self) -> f64 {
-        if self.is_buy {
-            self.amount_kg * self.unit_price
-        } else {
-            -(self.amount_kg * self.unit_price)
-        }
-    }
 }
 
 /// Full configuration for creating a new game.
@@ -117,17 +86,11 @@ pub struct GameConfig {
     pub seed: u64,
     pub world: WorldConfig,
     pub ship: ShipConfig,
-    pub economy: EconomyConfig,
 }
 
 impl Default for GameConfig {
     fn default() -> Self {
-        Self {
-            seed: 42,
-            world: WorldConfig::default(),
-            ship: ShipConfig::default(),
-            economy: EconomyConfig::default(),
-        }
+        Self { seed: 42, world: WorldConfig::default(), ship: ShipConfig::default() }
     }
 }
 
@@ -241,26 +204,18 @@ pub const SECONDS_PER_YEAR: f64 = 365.25 * 86_400.0;
 /// Tracks cumulative player statistics.
 pub struct GameStats {
     pub bodies_visited: HashSet<usize>,
-    pub trades_completed: u32,
-    pub credits_earned: f64,
     pub fuel_consumed: f64,
     pub distance_traveled: f64,
     pub play_time: f64,
-    pub upgrades_purchased: u32,
-    pub discovery_bonuses: f64,
 }
 
 impl Default for GameStats {
     fn default() -> Self {
         Self {
             bodies_visited: HashSet::new(),
-            trades_completed: 0,
-            credits_earned: 0.0,
             fuel_consumed: 0.0,
             distance_traveled: 0.0,
             play_time: 0.0,
-            upgrades_purchased: 0,
-            discovery_bonuses: 0.0,
         }
     }
 }
@@ -288,12 +243,8 @@ pub struct Game {
     pub notifications: Vec<Notification>,
     pub arrival_timer: f64,
     pub rng: Rng,
-    pub ui_panel: Option<UiPanel>,
     /// Currently open modal window (rendered over the map).
     pub active_modal: Option<Modal>,
-    /// Pending trades awaiting confirmation in the market modal.
-    pub pending_trades: Vec<PendingTrade>,
-    pub trade_amount: f64,
     pub drag: DragState,
     pub suggested_transfers: Vec<SuggestedTransfer>,
     pub show_suggestions: bool,
@@ -303,11 +254,7 @@ pub struct Game {
     pub fastest_route: Option<Route>,
     pub cheapest_route: Option<Route>,
     pub prev_mouse_pos: Option<(f32, f32)>,
-    /// Last-seen buy prices: (`body_idx`, resource) -> price, for trend indicators.
-    pub last_prices: HashMap<(usize, Resource), f64>,
     pub stats: GameStats,
-    /// Whether the price comparison overlay is shown on the market panel.
-    pub compare_mode: bool,
     /// Whether this is a tutorial game (small system, no slingshots).
     pub is_tutorial: bool,
     /// Player aging tracker.
@@ -325,7 +272,7 @@ impl Game {
     pub fn new_with_config(config: GameConfig) -> Self {
         let seed = config.seed;
         debug!("Creating new game with seed {seed}");
-        let system = SolarSystem::generate_with_config(seed, &config.world, &config.economy);
+        let system = SolarSystem::generate_with_config(seed, &config.world);
         Self::from_system(config, system)
     }
 
@@ -349,16 +296,13 @@ impl Game {
             camera: Camera::new(),
             time: 0.0,
             time_warp: 1.0,
-            paused: false,
+            paused: true,
             docked_at: Some(start),
             selected_body: None,
             notifications: Vec::new(),
             arrival_timer: 0.0,
             rng,
-            ui_panel: Some(UiPanel::Market),
             active_modal: None,
-            pending_trades: Vec::new(),
-            trade_amount: 10.0,
             drag: DragState::new(),
             suggested_transfers: Vec::new(),
             show_suggestions: false,
@@ -368,9 +312,7 @@ impl Game {
             fastest_route: None,
             cheapest_route: None,
             prev_mouse_pos: None,
-            last_prices: HashMap::new(),
             stats: GameStats::default(),
-            compare_mode: false,
             is_tutorial: false,
             player_age: PlayerAge::default(),
             config,
@@ -389,7 +331,6 @@ impl Game {
 
         let mut ship = Ship::new_starter();
         ship.fuel = ship.fuel_capacity; // Start with full fuel
-        ship.credits = 15_000.0;
 
         // Tighter zoom for the small tutorial system
         let mut camera = Camera::new();
@@ -405,16 +346,13 @@ impl Game {
             camera,
             time: 0.0,
             time_warp: 1.0,
-            paused: false,
+            paused: true,
             docked_at: Some(start),
             selected_body: None,
             notifications: Vec::new(),
             arrival_timer: 0.0,
             rng,
-            ui_panel: Some(UiPanel::Market),
             active_modal: None,
-            pending_trades: Vec::new(),
-            trade_amount: 10.0,
             drag: DragState::new(),
             suggested_transfers: Vec::new(),
             show_suggestions: false,
@@ -424,9 +362,7 @@ impl Game {
             fastest_route: None,
             cheapest_route: None,
             prev_mouse_pos: None,
-            last_prices: HashMap::new(),
             stats: GameStats::default(),
-            compare_mode: false,
             is_tutorial: true,
             player_age: PlayerAge::new(25.0),
             config: GameConfig::default(),
@@ -482,13 +418,6 @@ impl Game {
 
         // Age the player
         self.player_age.advance(game_dt, 1.0);
-
-        // Tick markets on all inhabited bodies
-        for body in &mut self.system.bodies {
-            if let Some(market) = &mut body.market {
-                market.update(game_dt);
-            }
-        }
 
         // Recompute transfers if time has drifted too far from when they were computed
         if let GameState::TransferSelect { to, ref mut options, selected: _, ref mut computed_at } =
@@ -546,16 +475,11 @@ impl Game {
                 self.arrival_timer = 2.0;
                 let is_new = self.stats.bodies_visited.insert(dest);
                 if is_new {
-                    let bonus = self.discovery_bonus(dest);
-                    self.ship.credits += bonus;
-                    self.stats.credits_earned += bonus;
-                    self.stats.discovery_bonuses += bonus;
-                    self.notify(
-                        format!("Discovered {name}! +{bonus:.0} cr"),
-                        NotificationLevel::Info,
-                        4.0,
-                    );
+                    self.notify(format!("Discovered {name}!"), NotificationLevel::Info, 4.0);
                 }
+
+                // Auto-refuel at inhabited bodies
+                self.refuel();
 
                 // Auto-zoom to a reasonable level for the destination
                 if let Some(orbit) = &self.system.bodies[dest].orbit {
@@ -563,53 +487,13 @@ impl Game {
                     self.camera.target_zoom = scale;
                 }
 
-                // Snapshot prices for trend indicators
-                self.snapshot_prices(dest);
-
                 // Route auto-advance
                 self.advance_route(dest);
 
                 // Focus camera on destination
                 self.camera.center = self.orrery.body_position(dest);
-                self.ui_panel = Some(UiPanel::Market);
             }
         }
-    }
-
-    /// Record current prices at a body for trend comparison.
-    fn snapshot_prices(&mut self, body_idx: usize) {
-        if let Some(market) = &self.system.bodies[body_idx].market {
-            for entry in &market.entries {
-                self.last_prices.insert((body_idx, entry.resource), entry.buy_price());
-            }
-        }
-    }
-
-    /// Get the price trend for a resource at a body: positive = price went up.
-    pub fn price_trend(&self, body_idx: usize, resource: Resource) -> Option<f64> {
-        let last = self.last_prices.get(&(body_idx, resource))?;
-        let current =
-            self.system.bodies[body_idx].market.as_ref().and_then(|m| m.buy_price(resource))?;
-        Some(current - *last)
-    }
-
-    /// Get sell prices at ALL inhabited stations for a resource (excluding current).
-    /// Returns `(body_idx, name, buy_price, sell_price)` sorted by sell price descending.
-    pub fn all_station_prices(&self, resource: Resource) -> Vec<(usize, String, f64, f64)> {
-        let current = self.docked_at.unwrap_or(usize::MAX);
-        let mut results = Vec::new();
-        for (idx, body) in self.system.bodies.iter().enumerate() {
-            if idx == current || !body.inhabited {
-                continue;
-            }
-            if let Some(market) = &body.market {
-                let buy_price = market.buy_price(resource).unwrap_or(0.0);
-                let sell_price = market.sell_price(resource).unwrap_or(0.0);
-                results.push((idx, body.name.clone(), buy_price, sell_price));
-            }
-        }
-        results.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
-        results
     }
 
     /// Clear highlight state (called on destination selection, cancel, tab switch).
@@ -809,284 +693,10 @@ impl Game {
                 self.paused = false;
                 let min_warp = travel_time / 60.0;
                 self.time_warp = self.time_warp.max(min_warp);
-                self.ui_panel = None;
                 self.clear_highlight();
                 self.notify(format!("Departing for {dest_name}"), NotificationLevel::Info, 3.0);
             }
         }
-    }
-
-    pub fn buy_resource(&mut self, resource: Resource) {
-        let amount = self.trade_amount;
-        if let Some(body_idx) = self.docked_at {
-            let price =
-                self.system.bodies[body_idx].market.as_ref().and_then(|m| m.buy_price(resource));
-            if let Some(price) = price {
-                let total_cost = price * amount;
-                if self.ship.credits < total_cost {
-                    self.notify("Not enough credits", NotificationLevel::Error, 3.0);
-                } else if !self.ship.add_cargo(resource, amount) {
-                    self.notify("Cargo hold full", NotificationLevel::Error, 3.0);
-                } else {
-                    self.ship.credits -= total_cost;
-                    if let Some(market) = &mut self.system.bodies[body_idx].market {
-                        market.player_bought(resource, amount);
-                    }
-                }
-            }
-        }
-    }
-
-    pub fn sell_resource(&mut self, resource: Resource) {
-        let amount = self.trade_amount.min(self.ship.cargo_amount(resource));
-        if amount < 0.01 {
-            self.notify("Nothing to sell", NotificationLevel::Error, 3.0);
-            return;
-        }
-        if let Some(body_idx) = self.docked_at {
-            let price =
-                self.system.bodies[body_idx].market.as_ref().and_then(|m| m.sell_price(resource));
-            if let Some(price) = price {
-                let total_value = price * amount;
-                if self.ship.remove_cargo(resource, amount) {
-                    self.ship.credits += total_value;
-                    self.stats.trades_completed += 1;
-                    self.stats.credits_earned += total_value;
-                    if let Some(market) = &mut self.system.bodies[body_idx].market {
-                        market.player_sold(resource, amount);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Buy as much of a resource as credits and cargo space allow.
-    pub fn buy_max_resource(&mut self, resource: Resource) {
-        if let Some(body_idx) = self.docked_at {
-            let price =
-                self.system.bodies[body_idx].market.as_ref().and_then(|m| m.buy_price(resource));
-            if let Some(price) = price {
-                let max_by_credits = self.ship.credits / price;
-                let max_by_space = self.ship.cargo_space_remaining();
-                let amount = max_by_credits.min(max_by_space).floor();
-                if amount < 1.0 {
-                    if max_by_credits < 1.0 {
-                        self.notify("Not enough credits", NotificationLevel::Error, 3.0);
-                    } else {
-                        self.notify("Cargo hold full", NotificationLevel::Error, 3.0);
-                    }
-                    return;
-                }
-                if self.ship.add_cargo(resource, amount) {
-                    self.ship.credits -= price * amount;
-                    if let Some(market) = &mut self.system.bodies[body_idx].market {
-                        market.player_bought(resource, amount);
-                    }
-                    self.notify(
-                        format!("Bought {amount:.0} kg {}", resource.name()),
-                        NotificationLevel::Success,
-                        3.0,
-                    );
-                }
-            }
-        }
-    }
-
-    /// Sell all of a resource in the cargo hold.
-    pub fn sell_all_resource(&mut self, resource: Resource) {
-        let amount = self.ship.cargo_amount(resource);
-        if amount < 0.01 {
-            self.notify("Nothing to sell", NotificationLevel::Error, 3.0);
-            return;
-        }
-        if let Some(body_idx) = self.docked_at {
-            let price =
-                self.system.bodies[body_idx].market.as_ref().and_then(|m| m.sell_price(resource));
-            if let Some(price) = price {
-                let total_value = price * amount;
-                if self.ship.remove_cargo(resource, amount) {
-                    self.ship.credits += total_value;
-                    self.stats.trades_completed += 1;
-                    self.stats.credits_earned += total_value;
-                    if let Some(market) = &mut self.system.bodies[body_idx].market {
-                        market.player_sold(resource, amount);
-                    }
-                    self.notify(
-                        format!("Sold {amount:.0} kg for {total_value:.0} cr"),
-                        NotificationLevel::Success,
-                        3.0,
-                    );
-                }
-            }
-        }
-    }
-
-    /// Add a pending buy trade to the staging area.
-    pub fn stage_buy(&mut self, resource: Resource, amount: f64) {
-        let Some(body_idx) = self.docked_at else { return };
-        let Some(market) = &self.system.bodies[body_idx].market else { return };
-        let Some(price) = market.buy_price(resource) else { return };
-        self.pending_trades.push(PendingTrade {
-            resource,
-            amount_kg: amount,
-            is_buy: true,
-            unit_price: price,
-        });
-    }
-
-    /// Add a pending sell trade to the staging area.
-    pub fn stage_sell(&mut self, resource: Resource, amount: f64) {
-        let Some(body_idx) = self.docked_at else { return };
-        let Some(market) = &self.system.bodies[body_idx].market else { return };
-        let Some(price) = market.sell_price(resource) else { return };
-        self.pending_trades.push(PendingTrade {
-            resource,
-            amount_kg: amount,
-            is_buy: false,
-            unit_price: price,
-        });
-    }
-
-    /// Stage buying the maximum affordable amount of a resource.
-    pub fn stage_buy_max(&mut self, resource: Resource) {
-        let Some(body_idx) = self.docked_at else { return };
-        let Some(market) = &self.system.bodies[body_idx].market else { return };
-        let Some(price) = market.buy_price(resource) else { return };
-        let committed_credits: f64 = self.pending_trades.iter().map(PendingTrade::total_cost).sum();
-        let available = self.ship.credits - committed_credits;
-        let committed_cargo: f64 =
-            self.pending_trades.iter().filter(|t| t.is_buy).map(|t| t.amount_kg).sum();
-        let free_space = self.ship.cargo_space_remaining() - committed_cargo;
-        let max_by_credits = available / price;
-        let amount = max_by_credits.min(free_space).floor().max(0.0);
-        if amount >= 1.0 {
-            self.pending_trades.push(PendingTrade {
-                resource,
-                amount_kg: amount,
-                is_buy: true,
-                unit_price: price,
-            });
-        }
-    }
-
-    /// Stage selling all of a resource.
-    pub fn stage_sell_all(&mut self, resource: Resource) {
-        let Some(body_idx) = self.docked_at else { return };
-        let Some(market) = &self.system.bodies[body_idx].market else { return };
-        let Some(price) = market.sell_price(resource) else { return };
-        let already_selling: f64 = self
-            .pending_trades
-            .iter()
-            .filter(|t| !t.is_buy && t.resource == resource)
-            .map(|t| t.amount_kg)
-            .sum();
-        let available = self.ship.cargo_amount(resource) - already_selling;
-        if available >= 0.01 {
-            self.pending_trades.push(PendingTrade {
-                resource,
-                amount_kg: available,
-                is_buy: false,
-                unit_price: price,
-            });
-        }
-    }
-
-    /// Execute all pending trades and clear the queue.
-    pub fn confirm_pending_trades(&mut self) {
-        let trades = std::mem::take(&mut self.pending_trades);
-        for trade in &trades {
-            if trade.is_buy {
-                self.buy_resource_amount(trade.resource, trade.amount_kg);
-            } else {
-                self.sell_resource_amount(trade.resource, trade.amount_kg);
-            }
-        }
-    }
-
-    /// Buy a specific amount of a resource (used by confirm).
-    fn buy_resource_amount(&mut self, resource: Resource, amount: f64) {
-        let Some(body_idx) = self.docked_at else { return };
-        if let Some(market) = &self.system.bodies[body_idx].market {
-            if let Some(price) = market.buy_price(resource) {
-                let cost = price * amount;
-                if self.ship.credits >= cost && self.ship.add_cargo(resource, amount) {
-                    self.ship.credits -= cost;
-                    if let Some(market) = &mut self.system.bodies[body_idx].market {
-                        market.player_bought(resource, amount);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Sell a specific amount of a resource (used by confirm).
-    fn sell_resource_amount(&mut self, resource: Resource, amount: f64) {
-        let Some(body_idx) = self.docked_at else { return };
-        if let Some(market) = &self.system.bodies[body_idx].market {
-            if let Some(price) = market.sell_price(resource) {
-                let actual = amount.min(self.ship.cargo_amount(resource));
-                if actual >= 0.01 {
-                    self.ship.remove_cargo(resource, actual);
-                    let total_value = price * actual;
-                    self.ship.credits += total_value;
-                    self.stats.trades_completed += 1;
-                    self.stats.credits_earned += total_value;
-                    if let Some(market) = &mut self.system.bodies[body_idx].market {
-                        market.player_sold(resource, actual);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Total credit impact of all pending trades (positive = spending).
-    pub fn pending_total_cost(&self) -> f64 {
-        self.pending_trades.iter().map(PendingTrade::total_cost).sum()
-    }
-
-    /// Total cargo impact of pending buy trades.
-    pub fn pending_cargo_delta(&self) -> f64 {
-        self.pending_trades.iter().filter(|t| t.is_buy).map(|t| t.amount_kg).sum()
-    }
-
-    pub fn apply_upgrade(&mut self, upgrade: UpgradeType) {
-        if let Some(body_idx) = self.docked_at {
-            if let Some(settlement) = self.system.bodies[body_idx].settlement {
-                if !settlement.can_upgrade(upgrade) {
-                    self.notify(
-                        format!(
-                            "This {} can't service {} upgrades",
-                            settlement.name(),
-                            upgrade.name()
-                        ),
-                        NotificationLevel::Warning,
-                        3.0,
-                    );
-                    return;
-                }
-            }
-        }
-        if self.ship.apply_upgrade(upgrade) {
-            let msg = format!(
-                "{} upgraded to level {}",
-                upgrade.name(),
-                match upgrade {
-                    UpgradeType::Engine => self.ship.engine_level,
-                    UpgradeType::FuelTank => self.ship.fuel_tank_level,
-                    UpgradeType::CargoHold => self.ship.cargo_level,
-                    UpgradeType::Navigation => self.ship.nav_level,
-                }
-            );
-            self.notify(msg, NotificationLevel::Success, 3.0);
-            self.stats.upgrades_purchased = self.stats.upgrades_purchased.saturating_add(1);
-        }
-    }
-
-    /// Check whether a specific upgrade can be performed at the current station.
-    pub fn can_upgrade_here(&self, upgrade: UpgradeType) -> bool {
-        let Some(body_idx) = self.docked_at else { return false };
-        let Some(settlement) = self.system.bodies[body_idx].settlement else { return true };
-        settlement.can_upgrade(upgrade)
     }
 
     /// Whether the ship is currently in transit.
@@ -1104,72 +714,13 @@ impl Game {
         }
     }
 
+    /// Auto-refuel at inhabited bodies.
     pub fn refuel(&mut self) {
         if let Some(body_idx) = self.docked_at {
             if self.system.bodies[body_idx].inhabited {
-                let needed = self.ship.fuel_capacity - self.ship.fuel;
-                let cost = needed * 0.5; // 0.5 cr per kg of fuel
-                if self.ship.credits >= cost {
-                    self.ship.credits -= cost;
-                    self.ship.fuel = self.ship.fuel_capacity;
-                    self.notify(format!("Refueled for {cost:.0} cr"), NotificationLevel::Info, 3.0);
-                }
+                self.ship.fuel = self.ship.fuel_capacity;
             }
         }
-    }
-
-    /// Get available processing recipes at the current station.
-    pub fn available_recipes(&self) -> &'static [crate::economy::ProcessingRecipe] {
-        let Some(body_idx) = self.docked_at else { return &[] };
-        let Some(settlement) = self.system.bodies[body_idx].settlement else { return &[] };
-        settlement.processing_recipes()
-    }
-
-    /// Process resources using a recipe. Converts input cargo to output cargo.
-    /// Returns true if processing succeeded.
-    pub fn process_resource(&mut self, recipe_idx: usize) -> bool {
-        let recipes = self.available_recipes();
-        let Some(recipe) = recipes.get(recipe_idx) else { return false };
-        let input = recipe.input;
-        let input_ratio = recipe.input_ratio;
-        let output = recipe.output;
-        let cost_per_kg = recipe.cost_per_kg;
-
-        let input_available = self.ship.cargo_amount(input);
-        let max_output_by_input = input_available / input_ratio;
-        let max_output_by_credits = self.ship.credits / cost_per_kg;
-        let max_output_by_space = self.ship.cargo_space_remaining();
-        let output_amount =
-            max_output_by_input.min(max_output_by_credits).min(max_output_by_space).floor();
-
-        if output_amount < 1.0 {
-            self.notify("Not enough resources to process", NotificationLevel::Error, 3.0);
-            return false;
-        }
-
-        let input_consumed = output_amount * input_ratio;
-        let total_cost = output_amount * cost_per_kg;
-        self.ship.remove_cargo(input, input_consumed);
-        self.ship.add_cargo(output, output_amount);
-        self.ship.credits -= total_cost;
-        self.notify(
-            format!(
-                "Processed {input_consumed:.0} kg {} → {output_amount:.0} kg {} ({total_cost:.0} cr)",
-                input.name(),
-                output.name()
-            ),
-            NotificationLevel::Success,
-            4.0,
-        );
-        true
-    }
-
-    /// Calculate discovery bonus for visiting a new body.
-    /// Bonus scales with distance from the star (further = more rewarding).
-    fn discovery_bonus(&self, body_idx: usize) -> f64 {
-        let distance_m = self.system.approx_star_distance(body_idx);
-        let distance_au = distance_m / AU;
-        50.0_f64.mul_add(distance_au, 200.0)
     }
 
     /// Where the ship is right now.
@@ -1275,7 +826,6 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::economy::Resource;
 
     /// Small 4-body game with boosted ship stats for transfer tests.
     /// Uses tutorial system geometry (~0.1s for `select_destination` vs ~6.5s with full system).
@@ -1393,30 +943,6 @@ mod tests {
         assert!(camera.zoom < camera.target_zoom);
     }
 
-    // === PendingTrade ===
-
-    #[test]
-    fn pending_trade_cost_buy() {
-        let t = PendingTrade {
-            resource: Resource::Water,
-            amount_kg: 100.0,
-            is_buy: true,
-            unit_price: 5.0,
-        };
-        assert!((t.total_cost() - 500.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn pending_trade_cost_sell() {
-        let t = PendingTrade {
-            resource: Resource::Water,
-            amount_kg: 100.0,
-            is_buy: false,
-            unit_price: 5.0,
-        };
-        assert!((t.total_cost() + 500.0).abs() < 0.01);
-    }
-
     // === NewGameSettings ===
 
     #[test]
@@ -1480,13 +1006,9 @@ mod tests {
     fn game_stats_default() {
         let s = GameStats::default();
         assert!(s.bodies_visited.is_empty());
-        assert_eq!(s.trades_completed, 0);
-        assert!(s.credits_earned.abs() < 0.01);
         assert!(s.fuel_consumed.abs() < 0.01);
         assert!(s.distance_traveled.abs() < 0.01);
         assert!(s.play_time.abs() < 0.01);
-        assert_eq!(s.upgrades_purchased, 0);
-        assert!(s.discovery_bonuses.abs() < 0.01);
     }
 
     // === Game creation ===
@@ -1497,7 +1019,7 @@ mod tests {
         assert_eq!(g.seed, 42);
         assert!(g.docked_at.is_some());
         assert!(matches!(g.state, GameState::Docked));
-        assert!(!g.paused);
+        assert!(g.paused);
         assert!(g.time_warp > 0.0);
         assert!(!g.is_tutorial);
         assert!(g.stats.bodies_visited.contains(&g.docked_at.unwrap()));
@@ -1509,7 +1031,6 @@ mod tests {
         assert!(g.is_tutorial);
         assert!(g.docked_at.is_some());
         assert!(g.ship.fuel > 0.0);
-        assert!(g.ship.credits >= 15_000.0);
         assert!(g.stats.bodies_visited.contains(&g.docked_at.unwrap()));
     }
 
@@ -1541,6 +1062,7 @@ mod tests {
     #[test]
     fn update_time_advance() {
         let mut g = Game::new(42);
+        g.paused = false;
         g.time_warp = 10.0;
         let t = g.time;
         g.update(1.0);
@@ -1570,6 +1092,7 @@ mod tests {
     #[test]
     fn update_ages_player() {
         let mut g = Game::new(42);
+        g.paused = false;
         let start = g.player_age.chrono_seconds;
         g.update(1.0);
         assert!(g.player_age.chrono_seconds > start);
@@ -1591,7 +1114,7 @@ mod tests {
     }
 
     #[test]
-    fn update_transit_arrival_discovery_bonus() {
+    fn update_transit_arrival_discovery_notification() {
         let mut g = setup_transit_game();
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
@@ -1599,16 +1122,28 @@ mod tests {
         g.stats.bodies_visited.clear();
         g.select_destination(to);
         g.launch_transfer();
-        let old_credits = g.ship.credits;
         simulate_transit_to_arrival(&mut g);
-        // Discovery bonus should have been awarded
-        assert!(g.ship.credits > old_credits);
-        assert!(g.stats.discovery_bonuses > 0.0);
+        // Discovery notification should have been shown
+        assert!(g.notifications.iter().any(|n| n.message.contains("Discovered")));
+    }
+
+    #[test]
+    fn update_transit_arrival_auto_refuels() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let to = *inhabited.iter().find(|&&i| i != from).unwrap();
+        g.select_destination(to);
+        g.launch_transfer();
+        simulate_transit_to_arrival(&mut g);
+        // Should be fully refueled on arrival
+        assert!((g.ship.fuel - g.ship.fuel_capacity).abs() < 0.01);
     }
 
     #[test]
     fn update_transfer_recompute() {
         let mut g = setup_transit_game();
+        g.paused = false;
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let to = *inhabited.iter().find(|&&i| i != from).unwrap();
@@ -1620,42 +1155,6 @@ mod tests {
         g.update(0.01);
         if let GameState::TransferSelect { computed_at, .. } = g.state {
             assert!((computed_at - g.time).abs() < 10.0);
-        }
-    }
-
-    // === price_trend ===
-
-    #[test]
-    fn price_trend_with_last() {
-        let mut g = Game::new(42);
-        let idx = g.docked_at.unwrap();
-        g.last_prices.insert((idx, Resource::Water), 10.0);
-        let trend = g.price_trend(idx, Resource::Water);
-        assert!(trend.is_some());
-    }
-
-    #[test]
-    fn price_trend_without_last() {
-        let g = Game::new(42);
-        let idx = g.docked_at.unwrap();
-        assert!(g.price_trend(idx, Resource::Water).is_none());
-    }
-
-    // === all_station_prices ===
-
-    #[test]
-    fn all_station_prices() {
-        let g = Game::new(42);
-        let prices = g.all_station_prices(Resource::Water);
-        assert!(!prices.is_empty());
-        // Should not include current station
-        let docked = g.docked_at.unwrap();
-        for &(idx, _, _, _) in &prices {
-            assert_ne!(idx, docked);
-        }
-        // Should be sorted by sell price descending
-        for w in prices.windows(2) {
-            assert!(w[0].3 >= w[1].3);
         }
     }
 
@@ -1886,285 +1385,6 @@ mod tests {
         assert!(g.time > old_time);
     }
 
-    // === buy_resource ===
-
-    #[test]
-    fn buy_resource_success() {
-        let mut g = Game::new(42);
-        g.ship.credits = 100_000.0;
-        g.trade_amount = 10.0;
-        g.buy_resource(Resource::Water);
-        assert!(g.ship.cargo_amount(Resource::Water) > 0.0);
-    }
-
-    #[test]
-    fn buy_resource_insufficient_credits() {
-        let mut g = Game::new(42);
-        g.ship.credits = 0.01;
-        g.trade_amount = 1000.0;
-        g.buy_resource(Resource::Water);
-        assert!(g.notifications.iter().any(|n| n.message.contains("credits")));
-    }
-
-    #[test]
-    fn buy_resource_cargo_full() {
-        let mut g = Game::new(42);
-        g.ship.credits = 1_000_000.0;
-        g.trade_amount = g.ship.cargo_capacity + 10.0;
-        g.buy_resource(Resource::Water);
-        assert!(g.notifications.iter().any(|n| n.message.contains("Cargo hold full")));
-    }
-
-    #[test]
-    fn buy_resource_not_docked() {
-        let mut g = Game::new(42);
-        g.docked_at = None;
-        g.trade_amount = 10.0;
-        g.buy_resource(Resource::Water);
-        assert!(g.ship.cargo_amount(Resource::Water).abs() < 0.01);
-    }
-
-    // === sell_resource ===
-
-    #[test]
-    fn sell_resource_success() {
-        let mut g = Game::new(42);
-        g.ship.add_cargo(Resource::Water, 100.0);
-        g.trade_amount = 50.0;
-        let old = g.ship.credits;
-        g.sell_resource(Resource::Water);
-        assert!(g.ship.credits > old);
-        assert_eq!(g.stats.trades_completed, 1);
-    }
-
-    #[test]
-    fn sell_resource_nothing() {
-        let mut g = Game::new(42);
-        g.trade_amount = 50.0;
-        g.sell_resource(Resource::Water);
-        assert!(g.notifications.iter().any(|n| n.message.contains("Nothing to sell")));
-    }
-
-    #[test]
-    fn sell_resource_not_docked() {
-        let mut g = Game::new(42);
-        g.ship.add_cargo(Resource::Water, 100.0);
-        g.docked_at = None;
-        g.trade_amount = 50.0;
-        let old = g.ship.credits;
-        g.sell_resource(Resource::Water);
-        assert!((g.ship.credits - old).abs() < 0.01);
-    }
-
-    // === buy_max_resource ===
-
-    #[test]
-    fn buy_max_success() {
-        let mut g = Game::new(42);
-        g.ship.credits = 100_000.0;
-        g.buy_max_resource(Resource::Water);
-        assert!(g.ship.cargo_amount(Resource::Water) > 0.0);
-    }
-
-    #[test]
-    fn buy_max_no_credits() {
-        let mut g = Game::new(42);
-        g.ship.credits = 0.0;
-        g.buy_max_resource(Resource::Water);
-        assert!(g.notifications.iter().any(|n| n.message.contains("credits")));
-    }
-
-    #[test]
-    fn buy_max_cargo_full() {
-        let mut g = Game::new(42);
-        g.ship.credits = 1_000_000.0;
-        // Fill cargo first
-        g.ship.add_cargo(Resource::Hydrogen, g.ship.cargo_capacity);
-        g.buy_max_resource(Resource::Water);
-        assert!(g.notifications.iter().any(|n| n.message.contains("Cargo hold full")));
-    }
-
-    // === sell_all_resource ===
-
-    #[test]
-    fn sell_all_success() {
-        let mut g = Game::new(42);
-        g.ship.add_cargo(Resource::Water, 100.0);
-        let old = g.ship.credits;
-        g.sell_all_resource(Resource::Water);
-        assert!(g.ship.credits > old);
-        assert!(g.ship.cargo_amount(Resource::Water) < 0.01);
-    }
-
-    #[test]
-    fn sell_all_nothing() {
-        let mut g = Game::new(42);
-        g.sell_all_resource(Resource::Water);
-        assert!(g.notifications.iter().any(|n| n.message.contains("Nothing to sell")));
-    }
-
-    // === staging ===
-
-    #[test]
-    fn stage_buy_and_sell() {
-        let mut g = Game::new(42);
-        g.stage_buy(Resource::Water, 10.0);
-        assert_eq!(g.pending_trades.len(), 1);
-        assert!(g.pending_trades[0].is_buy);
-
-        g.ship.add_cargo(Resource::Hydrogen, 50.0);
-        g.stage_sell(Resource::Hydrogen, 20.0);
-        assert_eq!(g.pending_trades.len(), 2);
-        assert!(!g.pending_trades[1].is_buy);
-    }
-
-    #[test]
-    fn stage_buy_not_docked() {
-        let mut g = Game::new(42);
-        g.docked_at = None;
-        g.stage_buy(Resource::Water, 10.0);
-        assert!(g.pending_trades.is_empty());
-    }
-
-    #[test]
-    fn stage_sell_not_docked() {
-        let mut g = Game::new(42);
-        g.docked_at = None;
-        g.stage_sell(Resource::Water, 10.0);
-        assert!(g.pending_trades.is_empty());
-    }
-
-    #[test]
-    fn stage_buy_max() {
-        let mut g = Game::new(42);
-        g.ship.credits = 100_000.0;
-        g.stage_buy_max(Resource::Water);
-        assert!(!g.pending_trades.is_empty());
-    }
-
-    #[test]
-    fn stage_buy_max_not_docked() {
-        let mut g = Game::new(42);
-        g.docked_at = None;
-        g.stage_buy_max(Resource::Water);
-        assert!(g.pending_trades.is_empty());
-    }
-
-    #[test]
-    fn stage_sell_all() {
-        let mut g = Game::new(42);
-        g.ship.add_cargo(Resource::Water, 100.0);
-        g.stage_sell_all(Resource::Water);
-        assert_eq!(g.pending_trades.len(), 1);
-    }
-
-    #[test]
-    fn stage_sell_all_not_docked() {
-        let mut g = Game::new(42);
-        g.docked_at = None;
-        g.stage_sell_all(Resource::Water);
-        assert!(g.pending_trades.is_empty());
-    }
-
-    #[test]
-    fn stage_sell_all_already_selling() {
-        let mut g = Game::new(42);
-        g.ship.add_cargo(Resource::Water, 100.0);
-        g.stage_sell_all(Resource::Water);
-        g.stage_sell_all(Resource::Water);
-        // Second stage_sell_all should add nothing (already selling all)
-        assert_eq!(g.pending_trades.len(), 1);
-    }
-
-    // === confirm_pending_trades ===
-
-    #[test]
-    fn confirm_pending_trades() {
-        let mut g = Game::new(42);
-        g.ship.credits = 100_000.0;
-        g.stage_buy(Resource::Water, 10.0);
-        g.ship.add_cargo(Resource::Hydrogen, 50.0);
-        g.stage_sell(Resource::Hydrogen, 20.0);
-        g.confirm_pending_trades();
-        assert!(g.pending_trades.is_empty());
-        assert!(g.ship.cargo_amount(Resource::Water) > 0.0);
-    }
-
-    // === pending_total_cost / pending_cargo_delta ===
-
-    #[test]
-    fn pending_cost_and_cargo() {
-        let mut g = Game::new(42);
-        g.stage_buy(Resource::Water, 10.0);
-        assert!(g.pending_total_cost() > 0.0);
-        assert!((g.pending_cargo_delta() - 10.0).abs() < 0.01);
-    }
-
-    // === apply_upgrade ===
-
-    #[test]
-    fn apply_upgrade_success() {
-        let mut g = Game::new(42);
-        g.ship.credits = 1_000_000.0;
-        let old = g.ship.engine_level;
-        g.apply_upgrade(UpgradeType::Engine);
-        // Upgrade might fail due to settlement type; just verify the code ran
-        if g.ship.engine_level > old {
-            assert!(g.stats.upgrades_purchased > 0);
-        }
-    }
-
-    #[test]
-    fn apply_upgrade_all_types() {
-        let mut g = Game::new(42);
-        g.ship.credits = 1_000_000.0;
-        g.apply_upgrade(UpgradeType::FuelTank);
-        g.apply_upgrade(UpgradeType::CargoHold);
-        g.apply_upgrade(UpgradeType::Navigation);
-    }
-
-    #[test]
-    fn apply_upgrade_wrong_settlement() {
-        let mut g = Game::new(42);
-        g.ship.credits = 1_000_000.0;
-        // Find a settlement that can't do engine upgrades
-        let inhabited = g.system.inhabited_indices();
-        for &idx in &inhabited {
-            if let Some(s) = g.system.bodies[idx].settlement {
-                if !s.can_upgrade(UpgradeType::Engine) {
-                    g.docked_at = Some(idx);
-                    g.apply_upgrade(UpgradeType::Engine);
-                    assert!(g.notifications.iter().any(|n| n.message.contains("can't service")));
-                    return;
-                }
-            }
-        }
-    }
-
-    // === can_upgrade_here ===
-
-    #[test]
-    fn can_upgrade_here_with_settlement() {
-        let g = Game::new(42);
-        // Just exercises the method
-        let _ = g.can_upgrade_here(UpgradeType::Engine);
-    }
-
-    #[test]
-    fn can_upgrade_here_not_docked() {
-        let mut g = Game::new(42);
-        g.docked_at = None;
-        assert!(!g.can_upgrade_here(UpgradeType::Engine));
-    }
-
-    #[test]
-    fn can_upgrade_here_no_settlement() {
-        let mut g = Game::new(42);
-        let idx = g.docked_at.unwrap();
-        g.system.bodies[idx].settlement = None;
-        assert!(g.can_upgrade_here(UpgradeType::Engine));
-    }
-
     // === is_in_transit / transit_progress ===
 
     #[test]
@@ -2199,7 +1419,6 @@ mod tests {
     fn refuel_success() {
         let mut g = Game::new(42);
         g.ship.fuel = 100.0;
-        g.ship.credits = 100_000.0;
         g.refuel();
         assert!((g.ship.fuel - g.ship.fuel_capacity).abs() < 0.01);
     }
@@ -2219,74 +1438,8 @@ mod tests {
         let uninhabited = g.system.bodies.iter().position(|b| !b.inhabited).unwrap();
         g.docked_at = Some(uninhabited);
         g.ship.fuel = 100.0;
-        g.ship.credits = 100_000.0;
         g.refuel();
         assert!((g.ship.fuel - 100.0).abs() < 0.01);
-    }
-
-    // === available_recipes / process_resource ===
-
-    #[test]
-    fn available_recipes_docked() {
-        let g = Game::new(42);
-        let _ = g.available_recipes();
-    }
-
-    #[test]
-    fn available_recipes_not_docked() {
-        let mut g = Game::new(42);
-        g.docked_at = None;
-        assert!(g.available_recipes().is_empty());
-    }
-
-    #[test]
-    fn process_resource_success() {
-        let mut g = Game::new(42);
-        g.ship.credits = 100_000.0;
-        // Find a refinery body
-        let refinery_idx = g.system.bodies.iter().position(|b| {
-            b.settlement == Some(crate::economy::SettlementType::Refinery) && b.inhabited
-        });
-        if let Some(idx) = refinery_idx {
-            g.docked_at = Some(idx);
-            let recipes = g.available_recipes();
-            if !recipes.is_empty() {
-                g.ship.add_cargo(recipes[0].input, 200.0);
-                assert!(g.process_resource(0));
-            }
-        }
-    }
-
-    #[test]
-    fn process_resource_not_enough() {
-        let mut g = Game::new(42);
-        g.ship.credits = 100_000.0;
-        let refinery_idx = g.system.bodies.iter().position(|b| {
-            b.settlement == Some(crate::economy::SettlementType::Refinery) && b.inhabited
-        });
-        if let Some(idx) = refinery_idx {
-            g.docked_at = Some(idx);
-            // No cargo, so process should fail
-            assert!(!g.process_resource(0));
-        }
-    }
-
-    #[test]
-    fn process_resource_invalid_recipe() {
-        let mut g = Game::new(42);
-        assert!(!g.process_resource(999));
-    }
-
-    // === discovery_bonus ===
-
-    #[test]
-    fn discovery_bonus_scales_with_distance() {
-        let g = Game::new(42);
-        let inhabited = g.system.inhabited_indices();
-        if inhabited.len() >= 2 {
-            let b1 = g.discovery_bonus(inhabited[0]);
-            assert!(b1 >= 200.0);
-        }
     }
 
     // === ship_position ===
@@ -2407,6 +1560,7 @@ mod tests {
     #[test]
     fn update_transfer_recompute_tutorial() {
         let mut g = Game::new_tutorial();
+        g.paused = false;
         g.ship.fuel = 100_000.0;
         g.ship.fuel_capacity = 100_000.0;
         g.ship.exhaust_velocity = 500_000.0;
@@ -2477,24 +1631,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_upgrade_navigation() {
-        let mut g = Game::new(42);
-        g.ship.credits = 1_000_000.0;
-        // Find a station that can service navigation upgrades
-        let inhabited = g.system.inhabited_indices();
-        for &idx in &inhabited {
-            g.docked_at = Some(idx);
-            if g.can_upgrade_here(UpgradeType::Navigation) {
-                let old = g.ship.nav_level;
-                g.apply_upgrade(UpgradeType::Navigation);
-                if g.ship.nav_level > old {
-                    return;
-                }
-            }
-        }
-    }
-
-    #[test]
     fn select_destination_no_affordable_with_route_found() {
         let mut g = setup_transit_game();
         // Zero fuel → all direct transfers unaffordable
@@ -2520,11 +1656,11 @@ mod tests {
     }
 
     #[test]
-    fn update_markets_tick() {
+    fn update_time_advances() {
         let mut g = Game::new(42);
+        g.paused = false;
         g.time_warp = 1000.0;
         g.update(10.0);
-        // Markets should have been updated (game_dt = 10_000)
         assert!(g.time > 0.0);
     }
 }

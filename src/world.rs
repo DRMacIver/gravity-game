@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use crate::economy::{EconomyConfig, Market, SettlementType, ALL_SETTLEMENTS};
+use crate::economy::{SettlementType, ALL_SETTLEMENTS};
 use glam::DVec2;
 
 use crate::orbit::{OrbitalElements, AU};
@@ -56,7 +56,6 @@ pub struct Body {
     pub orbit: Option<OrbitalElements>,
     pub inhabited: bool,
     pub settlement: Option<SettlementType>,
-    pub market: Option<Market>,
 }
 
 /// Configuration for solar system generation.
@@ -106,10 +105,10 @@ pub struct SolarSystem {
 
 impl SolarSystem {
     pub fn generate(seed: u64) -> Self {
-        Self::generate_with_config(seed, &WorldConfig::default(), &EconomyConfig::default())
+        Self::generate_with_config(seed, &WorldConfig::default())
     }
 
-    pub fn generate_with_config(seed: u64, config: &WorldConfig, economy: &EconomyConfig) -> Self {
+    pub fn generate_with_config(seed: u64, config: &WorldConfig) -> Self {
         use std::collections::HashSet;
         let mut rng = Rng::new(seed);
         let mut bodies = Vec::with_capacity(500);
@@ -126,7 +125,6 @@ impl SolarSystem {
             orbit: None,
             inhabited: false,
             settlement: None,
-            market: None,
         });
 
         // Inner rocky planets (0.4 - 1.8 AU)
@@ -152,7 +150,6 @@ impl SolarSystem {
                 )),
                 inhabited: false,
                 settlement: None,
-                market: None,
             });
 
             // Moons for rocky planets (0-2)
@@ -162,7 +159,6 @@ impl SolarSystem {
                 let parent_mass = bodies[planet_idx].mass;
                 let inhabited = rng.gen_bool(0.6 * config.inhabited_density);
                 let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
-                let market = settlement.map(|s| Market::generate_with_config(s, &mut rng, economy));
                 bodies.push(Body {
                     name: format!("{}-{}", bodies[planet_idx].name, roman(j + 1)),
                     mass: 7.35e22 * rng.gen_range(0.1, 1.5),
@@ -178,7 +174,6 @@ impl SolarSystem {
                     )),
                     inhabited,
                     settlement,
-                    market,
                 });
             }
         }
@@ -190,7 +185,6 @@ impl SolarSystem {
             let dist = AU * rng.gen_range(2.2, 3.5);
             let inhabited = rng.gen_bool(0.85 * config.inhabited_density);
             let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
-            let market = settlement.map(|s| Market::generate_with_config(s, &mut rng, economy));
             bodies.push(Body {
                 name: unique_name(&mut rng, &mut used_names),
                 mass: 1e18 * rng.gen_range(0.1, 100.0),
@@ -206,7 +200,6 @@ impl SolarSystem {
                 )),
                 inhabited,
                 settlement,
-                market,
             });
         }
 
@@ -234,7 +227,6 @@ impl SolarSystem {
                 )),
                 inhabited: false,
                 settlement: None,
-                market: None,
             });
 
             // Gas giant moons (10-25)
@@ -244,7 +236,6 @@ impl SolarSystem {
                     * rng.gen_range(0.8f64.mul_add(j as f64, 1.0), 0.8f64.mul_add(j as f64, 1.8));
                 let inhabited = rng.gen_bool(0.7 * config.inhabited_density);
                 let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
-                let market = settlement.map(|s| Market::generate_with_config(s, &mut rng, economy));
                 let moon_name = format!("{}-{}", bodies[planet_idx].name, roman(j + 1));
                 used_names.insert(moon_name.clone());
                 bodies.push(Body {
@@ -262,7 +253,6 @@ impl SolarSystem {
                     )),
                     inhabited,
                     settlement,
-                    market,
                 });
             }
         }
@@ -291,7 +281,6 @@ impl SolarSystem {
                 )),
                 inhabited: false,
                 settlement: None,
-                market: None,
             });
 
             // Ice giant moons (5-15)
@@ -301,7 +290,6 @@ impl SolarSystem {
                     * rng.gen_range(0.7f64.mul_add(j as f64, 1.0), 0.7f64.mul_add(j as f64, 1.6));
                 let inhabited = rng.gen_bool(0.6 * config.inhabited_density);
                 let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
-                let market = settlement.map(|s| Market::generate_with_config(s, &mut rng, economy));
                 let moon_name = format!("{}-{}", bodies[planet_idx].name, roman(j + 1));
                 used_names.insert(moon_name.clone());
                 bodies.push(Body {
@@ -319,7 +307,6 @@ impl SolarSystem {
                     )),
                     inhabited,
                     settlement,
-                    market,
                 });
             }
         }
@@ -331,7 +318,6 @@ impl SolarSystem {
             let dist = AU * rng.gen_range(30.0, config.outer_extent_au);
             let inhabited = rng.gen_bool(0.7 * config.inhabited_density);
             let settlement = if inhabited { Some(*rng.pick(ALL_SETTLEMENTS)) } else { None };
-            let market = settlement.map(|s| Market::generate_with_config(s, &mut rng, economy));
             bodies.push(Body {
                 name: unique_name(&mut rng, &mut used_names),
                 mass: 1e18 * rng.gen_range(0.1, 50.0),
@@ -347,7 +333,6 @@ impl SolarSystem {
                 )),
                 inhabited,
                 settlement,
-                market,
             });
         }
 
@@ -393,8 +378,6 @@ impl SolarSystem {
 
     /// Generate a simplified tutorial solar system with 4 bodies.
     pub fn generate_tutorial() -> Self {
-        let mut rng = Rng::new(100);
-
         let bodies = vec![
             // Star
             Body {
@@ -406,9 +389,8 @@ impl SolarSystem {
                 orbit: None,
                 inhabited: false,
                 settlement: None,
-                market: None,
             },
-            // Alpha Station — 0.8 AU, Ice Harvester (produces Water, cheap to buy)
+            // Alpha Station — 0.8 AU
             Body {
                 name: "Alpha Station".to_string(),
                 mass: 5.972e24,
@@ -418,11 +400,8 @@ impl SolarSystem {
                 orbit: Some(OrbitalElements::new(AU * 0.8, 0.02, 0.0, 0.0, STAR_MASS)),
                 inhabited: true,
                 settlement: Some(SettlementType::IceHarvester),
-                market: Some(Market::generate(SettlementType::IceHarvester, &mut rng)),
             },
-            // Beta Colony — 1.5 AU, Colony (consumes Water, expensive to sell)
-            // Positioned so that a near-Hohmann transfer from Alpha at t=0 is feasible.
-            // Ideal start angle ≈ 59° for a 225-day Hohmann from 0.8→1.5 AU.
+            // Beta Colony — 1.5 AU
             Body {
                 name: "Beta Colony".to_string(),
                 mass: 5.972e24 * 1.2,
@@ -432,11 +411,8 @@ impl SolarSystem {
                 orbit: Some(OrbitalElements::new(AU * 1.5, 0.02, 0.0, 1.033, STAR_MASS)),
                 inhabited: true,
                 settlement: Some(SettlementType::Colony),
-                market: Some(Market::generate(SettlementType::Colony, &mut rng)),
             },
-            // Gamma Hub — 3.0 AU, Tech Hub
-            // Positioned for a near-Hohmann from Alpha at t=0.
-            // Ideal start angle ≈ 89° for a 478-day Hohmann from 0.8→3.0 AU.
+            // Gamma Hub — 3.0 AU
             Body {
                 name: "Gamma Hub".to_string(),
                 mass: 5.972e24 * 0.8,
@@ -446,7 +422,6 @@ impl SolarSystem {
                 orbit: Some(OrbitalElements::new(AU * 3.0, 0.02, 0.0, 1.558, STAR_MASS)),
                 inhabited: true,
                 settlement: Some(SettlementType::TechHub),
-                market: Some(Market::generate(SettlementType::TechHub, &mut rng)),
             },
         ];
 
@@ -576,6 +551,7 @@ mod tests {
         assert_eq!(roman(1), "I");
         assert_eq!(roman(4), "IV");
         assert_eq!(roman(10), "X");
+        assert_eq!(roman(11), "XI");
         assert_eq!(roman(12), "XII");
         assert_eq!(roman(13), "XIII");
         assert_eq!(roman(14), "XIV");
@@ -624,7 +600,6 @@ mod tests {
         for i in 1..4 {
             assert!(system.bodies[i].inhabited);
             assert!(system.bodies[i].settlement.is_some());
-            assert!(system.bodies[i].market.is_some());
         }
     }
 

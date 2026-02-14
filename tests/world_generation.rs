@@ -70,12 +70,11 @@ fn test_first_inhabited() {
 }
 
 #[test]
-fn test_inhabited_have_markets() {
+fn test_inhabited_have_settlements() {
     let system = SolarSystem::generate(42);
     for &idx in &system.inhabited_indices() {
         let body = &system.bodies[idx];
         assert!(body.settlement.is_some());
-        assert!(body.market.is_some());
     }
 }
 
@@ -120,11 +119,11 @@ fn test_multi_seed_inhabited_count() {
 }
 
 #[test]
-fn test_multi_seed_all_have_markets() {
+fn test_multi_seed_all_have_settlements() {
     for seed in [0, 1, 7, 42, 100, 999] {
         let system = SolarSystem::generate(seed);
         for &idx in &system.inhabited_indices() {
-            assert!(system.bodies[idx].market.is_some());
+            assert!(system.bodies[idx].settlement.is_some());
         }
     }
 }
@@ -160,20 +159,6 @@ fn test_multi_seed_no_duplicate_names() {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), total);
-    }
-}
-
-#[test]
-fn test_multi_seed_buy_sell_spread() {
-    for seed in [0, 7, 42, 100] {
-        let system = SolarSystem::generate(seed);
-        for body in &system.bodies {
-            if let Some(market) = &body.market {
-                for entry in &market.entries {
-                    assert!(entry.buy_price() >= entry.sell_price());
-                }
-            }
-        }
     }
 }
 
@@ -213,12 +198,11 @@ fn test_orbital_hierarchy_valid() {
 }
 
 #[test]
-fn test_uninhabited_have_no_market() {
+fn test_uninhabited_have_no_settlement() {
     let system = SolarSystem::generate(42);
     for body in &system.bodies {
         if !body.inhabited {
             assert!(body.settlement.is_none());
-            assert!(body.market.is_none());
         }
     }
 }
@@ -346,10 +330,10 @@ mod proptests {
         }
 
         #[test]
-        fn all_inhabited_have_markets(seed in 0_u64..200) {
+        fn all_inhabited_have_settlements(seed in 0_u64..200) {
             let system = SolarSystem::generate(seed);
             for &idx in &system.inhabited_indices() {
-                prop_assert!(system.bodies[idx].market.is_some());
+                prop_assert!(system.bodies[idx].settlement.is_some());
             }
         }
 

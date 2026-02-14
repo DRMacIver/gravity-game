@@ -17,7 +17,6 @@ fn test_time_limit_bailout() {
     ship.fuel_capacity = 2000.0;
     ship.fuel = 0.0;
     ship.exhaust_velocity = 50_000.0;
-    ship.nav_level = 3;
     let far = inhabited.last().copied().unwrap_or(inhabited[0]);
     let config = RouteConfig {
         max_iterations: 100_000,

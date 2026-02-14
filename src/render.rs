@@ -4,7 +4,6 @@ use std::sync::{Mutex, OnceLock};
 use macroquad::prelude::*;
 use macroquad::text::{draw_text_ex, TextParams};
 
-use crate::economy::{best_sell_elsewhere, ALL_RESOURCES};
 use crate::game::{Game, GameConfig, GameState, Modal, NewGameSettings};
 use crate::input_state::InputState;
 use crate::orbit::AU;
@@ -387,7 +386,6 @@ fn handle_input(game: &mut Game, input: &InputState) {
     // Modal handling: Escape closes modal, click outside closes modal
     if game.active_modal.is_some() {
         if input.is_key_pressed(KeyCode::Escape) {
-            game.pending_trades.clear();
             game.active_modal = None;
         }
         // Click outside modal bounds closes it
@@ -397,30 +395,12 @@ fn handle_input(game: &mut Game, input: &InputState) {
             let mx0 = (sw - mw) / 2.0;
             let my0 = (sh - mh) / 2.0;
             if mx < mx0 || mx > mx0 + mw || my < my0 || my > my0 + mh {
-                game.pending_trades.clear();
                 game.active_modal = None;
             }
         }
         // Keyboard shortcuts that work even with modal open
-        if matches!(game.state, GameState::Docked) {
-            if input.is_key_pressed(KeyCode::C) {
-                game.compare_mode = !game.compare_mode;
-            }
-            if input.is_key_pressed(KeyCode::R) {
-                game.refuel();
-            }
-            if input.is_key_pressed(KeyCode::Key1) {
-                game.trade_amount = 10.0;
-            }
-            if input.is_key_pressed(KeyCode::Key2) {
-                game.trade_amount = 50.0;
-            }
-            if input.is_key_pressed(KeyCode::Key3) {
-                game.trade_amount = 100.0;
-            }
-            if input.is_key_pressed(KeyCode::Key4) {
-                game.trade_amount = 500.0;
-            }
+        if matches!(game.state, GameState::Docked) && input.is_key_pressed(KeyCode::R) {
+            game.refuel();
         }
         game.prev_mouse_pos = Some((mx, my));
         return;
@@ -471,11 +451,6 @@ fn handle_input(game: &mut Game, input: &InputState) {
     // Escape to cancel transfer select (not docked — docked escape is handled in run_game_frame)
     if input.is_key_pressed(KeyCode::Escape) {
         game.cancel_transfer();
-    }
-
-    // C key toggles price comparison in market panel
-    if input.is_key_pressed(KeyCode::C) && matches!(game.state, GameState::Docked) {
-        game.compare_mode = !game.compare_mode;
     }
 
     // Up/Down to change transfer selection
@@ -530,22 +505,6 @@ fn handle_input(game: &mut Game, input: &InputState) {
         }
         game.drag.start = None;
         game.drag.dragging = false;
-    }
-
-    // Trade amount adjustment (only when suggestions not showing)
-    if !game.show_suggestions {
-        if input.is_key_pressed(KeyCode::Key1) {
-            game.trade_amount = 10.0;
-        }
-        if input.is_key_pressed(KeyCode::Key2) {
-            game.trade_amount = 50.0;
-        }
-        if input.is_key_pressed(KeyCode::Key3) {
-            game.trade_amount = 100.0;
-        }
-        if input.is_key_pressed(KeyCode::Key4) {
-            game.trade_amount = 500.0;
-        }
     }
 
     // Store current mouse position for next frame's delta
@@ -863,44 +822,28 @@ pub fn draw_arrowhead(x: f32, y: f32, dx: f32, dy: f32, size: f32, color: Color)
     );
 }
 
-const EQUIP_COLOR: Color = Color::new(0.4, 0.7, 1.0, 0.35);
-const EQUIP_GRID_NX: usize = 80;
-const EQUIP_GRID_NY: usize = 60;
-const EQUIP_NUM_LEVELS: usize = 12;
+/// Grid resolution for the gravity field heatmap.
+const GRAVITY_GRID_W: usize = 160;
+const GRAVITY_GRID_H: usize = 120;
 
-const EQUIP_DASH: f32 = 6.0;
-const EQUIP_GAP: f32 = 4.0;
-
-fn draw_dashed_segment(x0: f32, y0: f32, x1: f32, y1: f32, color: Color) {
-    let dx = x1 - x0;
-    let dy = y1 - y0;
-    let total = dx.hypot(dy);
-    if total < 0.5 {
-        return;
+/// Map a gravity acceleration magnitude to a blue-tinted color.
+/// Uses logarithmic scaling. Returns (r, g, b) in 0..=255.
+pub fn gravity_color(accel: f64, log_min: f64, log_range: f64) -> (u8, u8, u8) {
+    if accel <= 0.0 || !accel.is_finite() {
+        return (0, 0, 0);
     }
-    let ux = dx / total;
-    let uy = dy / total;
-    let cycle = EQUIP_DASH + EQUIP_GAP;
-    let steps = (total / cycle).ceil() as u32;
-    for i in 0..steps {
-        let d = f32::from(i as u16) * cycle;
-        let seg_end = (d + EQUIP_DASH).min(total);
-        draw_line(
-            ux.mul_add(d, x0),
-            uy.mul_add(d, y0),
-            ux.mul_add(seg_end, x0),
-            uy.mul_add(seg_end, y0),
-            1.0,
-            color,
-        );
-    }
+    let log_a = accel.log10();
+    let t = ((log_a - log_min) / log_range).clamp(0.0, 1.0);
+    let r = (t * 0.05 * 255.0) as u8;
+    let g = (t * 0.15 * 255.0) as u8;
+    let b = (t * 0.6 * 255.0) as u8;
+    (r, g, b)
 }
 
-fn draw_equipotential_lines(game: &Game) {
+fn draw_gravity_field(game: &Game) {
     let sw = screen_width();
     let sh = screen_height();
 
-    // Convert screen corners to world coordinates
     let viewport_min = glam::DVec2::new(
         (f64::from(-sw / 2.0)).mul_add(game.camera.zoom, game.camera.center.x),
         (f64::from(-sh / 2.0)).mul_add(game.camera.zoom, game.camera.center.y),
@@ -911,36 +854,53 @@ fn draw_equipotential_lines(game: &Game) {
     );
 
     let orrery = &game.orrery;
-    let ship_phi = orrery.potential_at(game.ship_position());
+    let dx = (viewport_max.x - viewport_min.x) / GRAVITY_GRID_W as f64;
+    let dy = (viewport_max.y - viewport_min.y) / GRAVITY_GRID_H as f64;
 
-    // Sample potential at viewport corners + center
-    let corners = [
-        viewport_min,
-        glam::DVec2::new(viewport_max.x, viewport_min.y),
-        viewport_max,
-        glam::DVec2::new(viewport_min.x, viewport_max.y),
-        (viewport_min + viewport_max) * 0.5,
-    ];
-    let phi_samples: Vec<f64> = corners.iter().map(|&c| orrery.potential_at(c)).collect();
-
-    let levels = crate::contour::equipotential_levels(ship_phi, &phi_samples, EQUIP_NUM_LEVELS);
-
-    let contours = crate::contour::compute_contours(
-        &|pos| orrery.potential_at(pos),
-        viewport_min,
-        viewport_max,
-        &levels,
-        EQUIP_GRID_NX,
-        EQUIP_GRID_NY,
-    );
-
-    for (_level, segments) in &contours {
-        for seg in segments {
-            let (x0, y0) = game.camera.world_to_screen(seg.start, sw, sh);
-            let (x1, y1) = game.camera.world_to_screen(seg.end, sw, sh);
-            draw_dashed_segment(x0, y0, x1, y1, EQUIP_COLOR);
+    // First pass: compute accelerations and find min/max
+    let mut accels = vec![0.0_f64; GRAVITY_GRID_W * GRAVITY_GRID_H];
+    let mut a_min = f64::MAX;
+    let mut a_max = 0.0_f64;
+    for gy in 0..GRAVITY_GRID_H {
+        let world_y = (gy as f64 + 0.5).mul_add(dy, viewport_min.y);
+        for gx in 0..GRAVITY_GRID_W {
+            let world_x = (gx as f64 + 0.5).mul_add(dx, viewport_min.x);
+            let pos = glam::DVec2::new(world_x, world_y);
+            let a = orrery.gravity_at(pos).length();
+            let idx = gy * GRAVITY_GRID_W + gx;
+            accels[idx] = a;
+            if a > 0.0 && a.is_finite() {
+                a_min = a_min.min(a);
+                a_max = a_max.max(a);
+            }
         }
     }
+
+    // Star gravity ensures all grid cells have positive acceleration
+    assert!(a_min > 0.0 && a_max > a_min);
+    let log_min = a_min.log10();
+    let log_range = a_max.log10() - log_min;
+
+    // Second pass: build RGBA pixel buffer
+    let mut pixels = vec![0_u8; GRAVITY_GRID_W * GRAVITY_GRID_H * 4];
+    for (i, &a) in accels.iter().enumerate() {
+        let (r, g, b) = gravity_color(a, log_min, log_range);
+        let base = i * 4;
+        pixels[base] = r;
+        pixels[base + 1] = g;
+        pixels[base + 2] = b;
+        pixels[base + 3] = 255;
+    }
+
+    let texture = Texture2D::from_rgba8(GRAVITY_GRID_W as u16, GRAVITY_GRID_H as u16, &pixels);
+    texture.set_filter(FilterMode::Linear);
+    draw_texture_ex(
+        &texture,
+        0.0,
+        0.0,
+        WHITE,
+        DrawTextureParams { dest_size: Some(Vec2::new(sw, sh)), ..Default::default() },
+    );
 }
 
 fn draw_ship(game: &Game) {
@@ -1056,7 +1016,7 @@ fn draw_action_bar(game: &mut Game, input: &InputState) {
     }
 
     // Modal buttons
-    let buttons = [("Market", Modal::Market), ("Ship", Modal::Ship), ("Stats", Modal::Stats)];
+    let buttons = [("Ship", Modal::Ship), ("Stats", Modal::Stats)];
 
     let btn_w = 80.0_f32;
     let btn_h = 30.0_f32;
@@ -1080,7 +1040,6 @@ fn draw_action_bar(game: &mut Game, input: &InputState) {
         let is_active = game.active_modal.as_ref() == Some(modal);
         let btn_clicked = action_bar_button(bx, btn_y, btn_w, btn_h, label, is_active, input);
         if btn_clicked && !suppress_clicks && !is_active {
-            game.pending_trades.clear();
             game.active_modal = Some(modal.clone());
         }
     }
@@ -1114,9 +1073,8 @@ fn action_bar_button(
 }
 
 /// Dispatch modal drawing to the correct panel function.
-fn draw_modal(game: &mut Game, modal: &Modal, input: &InputState) {
+fn draw_modal(game: &Game, modal: &Modal, _input: &InputState) {
     match modal {
-        Modal::Market => draw_market_modal(game, input),
         Modal::Ship => draw_ship_modal(game),
         Modal::Stats => draw_stats_modal(game),
     }
@@ -1141,278 +1099,6 @@ fn simple_button(x: f32, y: f32, w: f32, h: f32, label: &str, input: &InputState
     hovered && input.is_mouse_button_pressed(MouseButton::Left)
 }
 
-fn draw_market_modal(game: &mut Game, input: &InputState) {
-    let Some(body_idx) = game.docked_at else {
-        return;
-    };
-    let (mx, mut y, mw, mh) = draw_modal_frame("MARKET");
-    let bottom = y + mh;
-
-    // Top bar: fuel, cargo, refuel, compare toggle, qty selector
-    let fuel_pct = game.ship.fuel / game.ship.fuel_capacity * 100.0;
-    let remaining = game.ship.cargo_space_remaining();
-    let capacity = game.ship.cargo_capacity;
-    bold_text(
-        &format!(
-            "Fuel:{fuel_pct:.0}%  Space:{remaining:.0}/{capacity:.0}kg  Qty:{}",
-            game.trade_amount
-        ),
-        mx + 8.0,
-        y + 14.0,
-        FONT_DATA,
-        DIM_TEXT,
-    );
-    if simple_button(mx + mw - 150.0, y - 4.0, 60.0, 20.0, "REFUEL", input) {
-        game.refuel();
-    }
-    if simple_button(mx + mw - 80.0, y - 4.0, 70.0, 20.0, "Compare", input) {
-        game.compare_mode = !game.compare_mode;
-    }
-    y += 20.0;
-
-    if game.compare_mode {
-        draw_price_comparison_modal(game, mx, y, bottom);
-        return;
-    }
-
-    // Column headers
-    bold_text("Resource", mx + 8.0, y + 14.0, FONT_SMALL, DIM_TEXT);
-    bold_text("Buy", mx + 140.0, y + 14.0, FONT_SMALL, DIM_TEXT);
-    bold_text("Sell", mx + 195.0, y + 14.0, FONT_SMALL, DIM_TEXT);
-    bold_text("Profit", mx + 250.0, y + 14.0, FONT_SMALL, DIM_TEXT);
-    bold_text("Have", mx + 310.0, y + 14.0, FONT_SMALL, DIM_TEXT);
-    y += 18.0;
-
-    let market_entries = game.system.bodies[body_idx].market.as_ref().map(|m| m.entries.clone());
-    let settlement = game.system.bodies[body_idx].settlement;
-
-    // Reserve space for staging area at the bottom
-    let staging_h = if game.pending_trades.is_empty() { 0.0 } else { 100.0 };
-    let resource_bottom = bottom - staging_h - 20.0;
-
-    if let Some(entries) = market_entries {
-        for entry in &entries {
-            if y > resource_bottom {
-                unreachable!("14 market entries overflow");
-            }
-            let have = game.ship.cargo_amount(entry.resource);
-            let name = entry.resource.name();
-            let short_name = if name.len() > 14 { &name[..14] } else { name };
-
-            let name_color = settlement.map_or(TEXT, |s| {
-                if s.produces().contains(&entry.resource) {
-                    BRIGHT
-                } else if s.consumes().contains(&entry.resource) {
-                    WARNING
-                } else {
-                    TEXT
-                }
-            });
-
-            let row_h = 20.0_f32;
-            let fs = FONT_DATA;
-            bold_text(short_name, mx + 8.0, y + 14.0, fs, name_color);
-
-            let trend = game.price_trend(body_idx, entry.resource);
-            let trend_str = trend.map_or(String::new(), |t| {
-                if t > 0.1 {
-                    "^".to_string()
-                } else if t < -0.1 {
-                    "v".to_string()
-                } else {
-                    String::new()
-                }
-            });
-            let trend_color = if trend_str == "^" { DANGER } else { BRIGHT };
-            bold_text(
-                &format!("{:.0}{trend_str}", entry.buy_price()),
-                mx + 140.0,
-                y + 14.0,
-                fs,
-                TEXT,
-            );
-            if !trend_str.is_empty() {
-                let price_str = format!("{:.0}", entry.buy_price());
-                let x_off = text_width(&price_str, fs);
-                bold_text(&trend_str, mx + 140.0 + x_off, y + 14.0, fs, trend_color);
-            }
-            bold_text(&format!("{:.0}", entry.sell_price()), mx + 195.0, y + 14.0, fs, TEXT);
-
-            let profit_text = best_sell_elsewhere(entry.resource, body_idx, &game.system)
-                .map(|(_, best_sell)| {
-                    let margin = best_sell - entry.buy_price();
-                    format!("{margin:+.0}")
-                })
-                .unwrap_or_default();
-            let profit_color = if profit_text.starts_with('+') {
-                BRIGHT
-            } else if profit_text.starts_with('-') {
-                DANGER
-            } else {
-                DIM_TEXT
-            };
-            bold_text(&profit_text, mx + 250.0, y + 14.0, fs, profit_color);
-            bold_text(&format!("{have:.0}"), mx + 310.0, y + 14.0, fs, TEXT);
-
-            // Stage buy/sell buttons
-            let btn_x = mx + 360.0;
-            if simple_button(btn_x, y - 2.0, 22.0, row_h, "B", input) {
-                game.stage_buy(entry.resource, game.trade_amount);
-            }
-            if simple_button(btn_x + 24.0, y - 2.0, 22.0, row_h, "+", input) {
-                game.stage_buy_max(entry.resource);
-            }
-            if simple_button(btn_x + 48.0, y - 2.0, 22.0, row_h, "S", input) {
-                game.stage_sell(entry.resource, game.trade_amount);
-            }
-            if simple_button(btn_x + 72.0, y - 2.0, 22.0, row_h, "-", input) {
-                game.stage_sell_all(entry.resource);
-            }
-            y += row_h;
-        }
-    }
-
-    // Processing section
-    let recipes = game.available_recipes();
-    if !recipes.is_empty() && y < resource_bottom - 40.0 {
-        y += 6.0;
-        let proc_color = Color::new(0.4, 0.8, 1.0, 1.0);
-        bold_text("PROCESSING", mx + 8.0, y + 14.0, FONT_DATA, proc_color);
-        y += 18.0;
-        for (idx, recipe) in recipes.iter().enumerate() {
-            if y > resource_bottom - 20.0 {
-                unreachable!("recipes overflow");
-            }
-            let have = game.ship.cargo_amount(recipe.input);
-            let label = format!(
-                "{} > {} ({:.0}:{:.0}, {:.0}cr)",
-                recipe.input.name(),
-                recipe.output.name(),
-                recipe.input_ratio,
-                1.0,
-                recipe.cost_per_kg
-            );
-            bold_text(&label, mx + 8.0, y + 14.0, FONT_SMALL, proc_color);
-            bold_text(&format!("have:{have:.0}"), mx + mw - 180.0, y + 14.0, FONT_SMALL, TEXT);
-            if simple_button(mx + mw - 78.0, y - 2.0, 70.0, 20.0, "Process", input) {
-                game.process_resource(idx);
-            }
-            y += 20.0;
-        }
-    }
-
-    // Transaction staging area
-    if !game.pending_trades.is_empty() {
-        let stage_y = bottom - staging_h;
-        draw_line(mx, stage_y, mx + mw, stage_y, 1.0, BORDER);
-        bold_text("STAGED TRADES", mx + 8.0, stage_y + 16.0, FONT_DATA, BRIGHT);
-        let total_cost = game.pending_total_cost();
-        let cargo_delta = game.pending_cargo_delta();
-        let cost_color = if total_cost > 0.0 { DANGER } else { BRIGHT };
-        bold_text(
-            &format!(
-                "Cost: {total_cost:+.0} cr  Cargo: +{cargo_delta:.0} kg  ({} items)",
-                game.pending_trades.len()
-            ),
-            mx + 140.0,
-            stage_y + 16.0,
-            15.0,
-            cost_color,
-        );
-
-        let mut sy = stage_y + 22.0;
-        for trade in &game.pending_trades {
-            if sy > bottom - 30.0 {
-                break;
-            }
-            let action = if trade.is_buy { "BUY" } else { "SELL" };
-            let color = if trade.is_buy { WARNING } else { BRIGHT };
-            bold_text(
-                &format!(
-                    "{action} {:.0}kg {} @ {:.0}",
-                    trade.amount_kg,
-                    trade.resource.name(),
-                    trade.unit_price
-                ),
-                mx + 8.0,
-                sy + 14.0,
-                15.0,
-                color,
-            );
-            sy += 16.0;
-        }
-
-        // Confirm / Clear buttons
-        if simple_button(mx + mw - 170.0, bottom - 28.0, 80.0, 24.0, "CONFIRM", input) {
-            game.confirm_pending_trades();
-        }
-        if simple_button(mx + mw - 80.0, bottom - 28.0, 70.0, 24.0, "CLEAR", input) {
-            game.pending_trades.clear();
-        }
-    }
-}
-
-fn draw_price_comparison_modal(game: &Game, mx: f32, mut y: f32, bottom: f32) {
-    let current = game.docked_at.unwrap_or(usize::MAX);
-    let current_market = game.docked_at.and_then(|i| game.system.bodies[i].market.as_ref());
-
-    let mut candidates: Vec<(usize, f64)> = Vec::new();
-    for (idx, body) in game.system.bodies.iter().enumerate() {
-        if idx == current || !body.inhabited {
-            continue;
-        }
-        let Some(market) = &body.market else { continue };
-        let mut total_profit = 0.0_f64;
-        if let Some(here_market) = current_market {
-            for resource in ALL_RESOURCES {
-                let buy_here = here_market.buy_price(*resource).unwrap_or(0.0);
-                let sell_there = market.sell_price(*resource).unwrap_or(0.0);
-                total_profit += (sell_there - buy_here).max(0.0);
-            }
-        }
-        candidates.push((idx, total_profit));
-    }
-    candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    let stations: Vec<usize> = candidates.iter().take(4).map(|(idx, _)| *idx).collect();
-
-    if stations.is_empty() {
-        bold_text("No other stations to compare.", mx + 8.0, y + LINE_H, FONT_SUBHEAD, DIM_TEXT);
-        return;
-    }
-
-    bold_text("Resource", mx + 8.0, y + 16.0, FONT_SMALL, DIM_TEXT);
-    bold_text("Here", mx + 120.0, y + 16.0, FONT_SMALL, DIM_TEXT);
-    for (i, &idx) in stations.iter().enumerate() {
-        let name = &game.system.bodies[idx].name;
-        let short = if name.len() > 9 { &name[..9] } else { name };
-        let col_x = (i as f32).mul_add(100.0, 190.0);
-        bold_text(short, mx + col_x, y + 16.0, FONT_SMALL, DIM_TEXT);
-    }
-    y += 22.0;
-
-    for resource in ALL_RESOURCES {
-        if y > bottom - 20.0 {
-            unreachable!("14 resources overflow");
-        }
-        let name = resource.name();
-        let short_name = if name.len() > 14 { &name[..14] } else { name };
-        bold_text(short_name, mx + 8.0, y + 16.0, FONT_SMALL, TEXT);
-        let here_buy = current_market.and_then(|m| m.buy_price(*resource)).unwrap_or(0.0);
-        bold_text(&format!("{here_buy:.1}"), mx + 120.0, y + 16.0, FONT_SMALL, TEXT);
-        for (i, &idx) in stations.iter().enumerate() {
-            let col_x = (i as f32).mul_add(100.0, 190.0);
-            let sell = game.system.bodies[idx]
-                .market
-                .as_ref()
-                .and_then(|m| m.sell_price(*resource))
-                .unwrap_or(0.0);
-            let color = if sell > here_buy + 0.1 { BRIGHT } else { TEXT };
-            bold_text(&format!("{sell:.1}"), mx + col_x, y + 16.0, FONT_SMALL, color);
-        }
-        y += LINE_H;
-    }
-}
-
 fn draw_ship_modal(game: &Game) {
     let (mx, mut y, _mw, _mh) = draw_modal_frame("SHIP");
 
@@ -1428,18 +1114,6 @@ fn draw_ship_modal(game: &Game) {
         FONT_DATA,
         TEXT,
     );
-    y += 22.0;
-
-    bold_text(
-        &format!("Cargo: {:.0}/{:.0} kg", game.ship.cargo_mass(), game.ship.cargo_capacity),
-        mx + 8.0,
-        y + 16.0,
-        FONT_DATA,
-        TEXT,
-    );
-    y += 22.0;
-
-    bold_text(&format!("Credits: {:.0}", game.ship.credits), mx + 8.0, y + 16.0, FONT_DATA, TEXT);
     y += 22.0;
 
     bold_text(
@@ -1480,8 +1154,6 @@ fn draw_stats_modal(game: &Game) {
     let stat_lines = [
         format!("Play time: {}", Game::format_time(stats.play_time)),
         format!("Bodies visited: {}", stats.bodies_visited.len()),
-        format!("Trades completed: {}", stats.trades_completed),
-        format!("Credits earned: {:.0}", stats.credits_earned),
         format!("Fuel consumed: {:.0} kg", stats.fuel_consumed),
     ];
     for line in &stat_lines {
@@ -1506,15 +1178,9 @@ const FIELD_ICE_MIN: usize = 10;
 const FIELD_ICE_MAX: usize = 11;
 const FIELD_OUTER_MIN: usize = 12;
 const FIELD_OUTER_MAX: usize = 13;
-const FIELD_CREDITS: usize = 14;
-const FIELD_FUEL_FRAC: usize = 15;
-const FIELD_ENGINE_LVL: usize = 16;
-const FIELD_FUEL_LVL: usize = 17;
-const FIELD_CARGO_LVL: usize = 18;
-const FIELD_NAV_LVL: usize = 19;
-const FIELD_SUPPLY_MULT: usize = 20;
-const FIELD_PRICE_VOL: usize = 21;
-const FIELD_COUNT: usize = 22;
+const FIELD_FUEL_FRAC: usize = 14;
+const FIELD_ENGINE_LVL: usize = 15;
+const FIELD_FUEL_LVL: usize = 16;
 
 fn config_field_text(settings: &NewGameSettings, field: usize) -> String {
     let c = &settings.config;
@@ -1533,14 +1199,9 @@ fn config_field_text(settings: &NewGameSettings, field: usize) -> String {
         FIELD_ICE_MAX => c.world.ice_giants.1.to_string(),
         FIELD_OUTER_MIN => c.world.outer_belt_size.0.to_string(),
         FIELD_OUTER_MAX => c.world.outer_belt_size.1.to_string(),
-        FIELD_CREDITS => format!("{:.0}", c.ship.starting_credits),
         FIELD_FUEL_FRAC => format!("{:.2}", c.ship.fuel_fraction),
         FIELD_ENGINE_LVL => c.ship.engine_level.to_string(),
         FIELD_FUEL_LVL => c.ship.fuel_tank_level.to_string(),
-        FIELD_CARGO_LVL => c.ship.cargo_level.to_string(),
-        FIELD_NAV_LVL => c.ship.nav_level.to_string(),
-        FIELD_SUPPLY_MULT => format!("{:.2}", c.economy.supply_multiplier),
-        FIELD_PRICE_VOL => format!("{:.2}", c.economy.price_volatility),
         _ => unreachable!(),
     }
 }
@@ -1614,11 +1275,6 @@ fn apply_config_field(settings: &mut NewGameSettings, field: usize, text: &str) 
                 c.world.outer_belt_size.1 = v.max(c.world.outer_belt_size.0).max(1);
             }
         }
-        FIELD_CREDITS => {
-            if let Ok(v) = text.parse::<f64>() {
-                c.ship.starting_credits = v.clamp(0.0, 1_000_000.0);
-            }
-        }
         FIELD_FUEL_FRAC => {
             if let Ok(v) = text.parse::<f64>() {
                 c.ship.fuel_fraction = v.clamp(0.0, 1.0);
@@ -1632,26 +1288,6 @@ fn apply_config_field(settings: &mut NewGameSettings, field: usize, text: &str) 
         FIELD_FUEL_LVL => {
             if let Ok(v) = text.parse::<u32>() {
                 c.ship.fuel_tank_level = v.clamp(1, 4);
-            }
-        }
-        FIELD_CARGO_LVL => {
-            if let Ok(v) = text.parse::<u32>() {
-                c.ship.cargo_level = v.clamp(1, 4);
-            }
-        }
-        FIELD_NAV_LVL => {
-            if let Ok(v) = text.parse::<u32>() {
-                c.ship.nav_level = v.clamp(1, 3);
-            }
-        }
-        FIELD_SUPPLY_MULT => {
-            if let Ok(v) = text.parse::<f64>() {
-                c.economy.supply_multiplier = v.clamp(0.1, 5.0);
-            }
-        }
-        FIELD_PRICE_VOL => {
-            if let Ok(v) = text.parse::<f64>() {
-                c.economy.price_volatility = v.clamp(0.1, 5.0);
             }
         }
         _ => unreachable!(),
@@ -1773,8 +1409,6 @@ fn draw_config_row(
             FIELD_INHABITED_DENSITY => settings.config.world.inhabited_density,
             FIELD_OUTER_EXTENT => settings.config.world.outer_extent_au,
             FIELD_FUEL_FRAC => settings.config.ship.fuel_fraction,
-            FIELD_SUPPLY_MULT => settings.config.economy.supply_multiplier,
-            FIELD_PRICE_VOL => settings.config.economy.price_volatility,
             _ => unreachable!(),
         };
         if let Some(new_val) = draw_slider(slider_x, y, slider_w, current, min, max, input) {
@@ -1783,8 +1417,6 @@ fn draw_config_row(
                 FIELD_INHABITED_DENSITY => settings.config.world.inhabited_density = new_val,
                 FIELD_OUTER_EXTENT => settings.config.world.outer_extent_au = new_val,
                 FIELD_FUEL_FRAC => settings.config.ship.fuel_fraction = new_val,
-                FIELD_SUPPLY_MULT => settings.config.economy.supply_multiplier = new_val,
-                FIELD_PRICE_VOL => settings.config.economy.price_volatility = new_val,
                 _ => unreachable!(),
             }
             settings.edit_buffer = config_field_text(settings, field_id);
@@ -1982,8 +1614,6 @@ pub fn draw_new_game_config(
     // --- SHIP ---
     bold_text("SHIP", lx, y + 15.0, FONT_HEADING, BRIGHT);
     y += 28.0;
-    y += draw_config_row(lx, y, "Starting Credits:", FIELD_CREDITS, settings, input, None);
-    y += 4.0;
     y += draw_config_row(
         lx,
         y,
@@ -1997,34 +1627,6 @@ pub fn draw_new_game_config(
     y += draw_config_row(lx, y, "Engine Level:", FIELD_ENGINE_LVL, settings, input, None);
     y += 4.0;
     y += draw_config_row(lx, y, "Fuel Tank Level:", FIELD_FUEL_LVL, settings, input, None);
-    y += 4.0;
-    y += draw_config_row(lx, y, "Cargo Level:", FIELD_CARGO_LVL, settings, input, None);
-    y += 4.0;
-    y += draw_config_row(lx, y, "Nav Level:", FIELD_NAV_LVL, settings, input, None);
-    y += 12.0;
-
-    // --- ECONOMY ---
-    bold_text("ECONOMY", lx, y + 15.0, FONT_HEADING, BRIGHT);
-    y += 28.0;
-    y += draw_config_row(
-        lx,
-        y,
-        "Supply Multiplier:",
-        FIELD_SUPPLY_MULT,
-        settings,
-        input,
-        Some((0.1, 5.0)),
-    );
-    y += 4.0;
-    y += draw_config_row(
-        lx,
-        y,
-        "Price Volatility:",
-        FIELD_PRICE_VOL,
-        settings,
-        input,
-        Some((0.1, 5.0)),
-    );
     y += 24.0;
 
     // Clamp scroll
@@ -2093,28 +1695,6 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
     if let Some(s) = settlement {
         bold_text(&format!("Type: {}", s.name()), px + 8.0, y + 14.0, FONT_BODY, TEXT);
         y += 20.0;
-        let produces: Vec<&str> = s.produces().iter().map(|r| r.name()).collect();
-        let consumes: Vec<&str> = s.consumes().iter().map(|r| r.name()).collect();
-        if !produces.is_empty() {
-            bold_text(
-                &format!("Produces: {}", produces.join(", ")),
-                px + 8.0,
-                y + 14.0,
-                FONT_SMALL,
-                BRIGHT,
-            );
-            y += 18.0;
-        }
-        if !consumes.is_empty() {
-            bold_text(
-                &format!("Needs: {}", consumes.join(", ")),
-                px + 8.0,
-                y + 14.0,
-                FONT_SMALL,
-                WARNING,
-            );
-            y += 18.0;
-        }
     }
     if let Some(dist) = distance_au {
         bold_text(&format!("Distance: {dist:.2} AU"), px + 8.0, y + 14.0, FONT_SMALL, DIM_TEXT);
@@ -2163,9 +1743,8 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
             if *affordable { DIM_TEXT } else { DANGER },
         );
         let fuel_color = if *affordable { BRIGHT } else { DANGER };
-        let fuel_cost_cr = fuel_req * 0.5;
         bold_text(
-            &format!("  Fuel: {fuel_req:.0} / {:.0} kg ({fuel_cost_cr:.0} cr)", game.ship.fuel),
+            &format!("  Fuel: {fuel_req:.0} / {:.0} kg", game.ship.fuel),
             px + 8.0,
             y + 52.0,
             FONT_BODY,
@@ -2198,14 +1777,7 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
         let fuel_needed =
             options_data.get(selected).map_or(0.0, |(_, _, _, _, fuel_req, _)| *fuel_req);
         let gap = fuel_needed - game.ship.fuel;
-        let refuel_cost = gap * 0.5;
-        bold_text(
-            &format!("Need {gap:.0} more kg fuel ({refuel_cost:.0} cr to refuel)"),
-            px + 8.0,
-            y + 20.0,
-            FONT_HEADING,
-            DANGER,
-        );
+        bold_text(&format!("Need {gap:.0} more kg fuel"), px + 8.0, y + 20.0, FONT_HEADING, DANGER);
     }
 
     y += 36.0;
@@ -2309,15 +1881,9 @@ fn draw_hud(game: &Game) {
     draw_rectangle(0.0, bar_y, sw, 28.0, Color::new(0.0, 0.03, 0.06, 0.9));
     draw_line(0.0, bar_y, sw, bar_y, 1.0, BORDER);
 
-    let credits = game.ship.credits;
     let fuel_pct = game.ship.fuel / game.ship.fuel_capacity * 100.0;
-    let cargo_used = game.ship.cargo_mass();
-    let cargo_cap = game.ship.cargo_capacity;
 
-    let status = format!(
-        "Credits: {credits:.0}  |  Fuel: {fuel_pct:.0}%  |  Cargo: {cargo_used:.0}/{cargo_cap:.0} kg  |  Ship: {}",
-        game.ship.name
-    );
+    let status = format!("Fuel: {fuel_pct:.0}%  |  Ship: {}", game.ship.name);
     bold_text(&status, 10.0, bar_y + 20.0, FONT_BODY, TEXT);
 
     // Fuel gauge bar
@@ -2335,13 +1901,7 @@ fn draw_hud(game: &Game) {
     let help_x = sw - PANEL_W - 280.0;
     bold_text("[Space] Pause  [+/-] Time warp", help_x, 28.0, FONT_BODY, DIM_TEXT);
     bold_text("[WASD] Pan  [Scroll] Zoom  [Tab] Panels", help_x, 48.0, FONT_BODY, DIM_TEXT);
-    bold_text(
-        "[R] Refuel  [O] Options  [1-4] Trade  [Esc] Menu",
-        help_x,
-        68.0,
-        FONT_BODY,
-        DIM_TEXT,
-    );
+    bold_text("[O] Options  [Esc] Menu", help_x, 68.0, FONT_BODY, DIM_TEXT);
 }
 
 fn draw_arrival_summary(game: &Game) {
@@ -2469,7 +2029,7 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
 
     clear_background(BG);
     draw_system_map(game);
-    draw_equipotential_lines(game);
+    draw_gravity_field(game);
     draw_suggestions_trajectories(game);
     draw_ship(game);
     draw_ui(game, input);

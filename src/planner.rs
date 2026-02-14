@@ -1032,7 +1032,7 @@ pub fn quick_transfers(
     let escape_dv_val = escape_delta_v(system, from_idx);
     let capture_dv_val = escape_delta_v(system, to_idx);
 
-    let num_options = crate::ship::nav_options(ship.nav_level);
+    let num_options = crate::ship::nav_options(1);
     let time_multipliers: &[f64] = &[1.0, 0.8, 0.6, 0.4, 0.25, 0.12, 0.06];
     let labels: &[&str] =
         &["Economy", "Standard", "Express", "Fast", "Rapid", "Emergency", "Maximum Burn"];
@@ -1225,7 +1225,6 @@ mod tests {
             engine_level: 3,
             fuel_fraction: 1.0,
             fuel_tank_level: 4,
-            ..Default::default()
         });
         let config = coverage_config();
         let t_horizon = config.horizon;
@@ -1249,7 +1248,6 @@ mod tests {
             engine_level: 3,
             fuel_fraction: 1.0,
             fuel_tank_level: 4,
-            ..Default::default()
         });
         let mut config = coverage_config();
         // min_tof (3600s) > horizon (1000s), so every grid point overflows
@@ -1309,7 +1307,6 @@ mod tests {
             engine_level: 3,
             fuel_fraction: 1.0,
             fuel_tank_level: 4,
-            ..Default::default()
         });
         let config = coverage_config();
 
@@ -1331,7 +1328,6 @@ mod tests {
             engine_level: 3,
             fuel_fraction: 1.0,
             fuel_tank_level: 4,
-            ..Default::default()
         });
         let config = coverage_config();
 
@@ -1443,7 +1439,6 @@ mod tests {
             engine_level: 5,
             fuel_fraction: 1.0,
             fuel_tank_level: 4,
-            ..Default::default()
         });
         // Give extra fuel capacity and fuel for continuous thrust
         ship.fuel_capacity = 500_000.0;
@@ -1473,7 +1468,6 @@ mod tests {
                 orbit: None,
                 inhabited: false,
                 settlement: None,
-                market: None,
             },
             Body {
                 name: "Origin".into(),
@@ -1484,7 +1478,6 @@ mod tests {
                 orbit: Some(OrbitalElements::circular(AU, 0.0, star_mass)),
                 inhabited: true,
                 settlement: None,
-                market: None,
             },
             Body {
                 name: "SuperJupiter".into(),
@@ -1495,7 +1488,6 @@ mod tests {
                 orbit: Some(OrbitalElements::circular(3.0 * AU, 0.5, star_mass)),
                 inhabited: false,
                 settlement: None,
-                market: None,
             },
             Body {
                 name: "Dest".into(),
@@ -1506,7 +1498,6 @@ mod tests {
                 orbit: Some(OrbitalElements::circular(5.0 * AU, 2.0, star_mass)),
                 inhabited: true,
                 settlement: None,
-                market: None,
             },
         ];
         SolarSystem { bodies, star_mass }
@@ -1561,7 +1552,6 @@ mod tests {
                 orbit: None,
                 inhabited: false,
                 settlement: None,
-                market: None,
             },
             Body {
                 name: "Origin".into(),
@@ -1572,7 +1562,6 @@ mod tests {
                 orbit: Some(OrbitalElements::circular(AU, 0.0, star_mass)),
                 inhabited: true,
                 settlement: None,
-                market: None,
             },
             Body {
                 name: "Giant".into(),
@@ -1583,7 +1572,6 @@ mod tests {
                 orbit: Some(OrbitalElements::circular(3.0 * AU, 1.0, star_mass)),
                 inhabited: false,
                 settlement: None,
-                market: None,
             },
             Body {
                 name: "Dest".into(),
@@ -1594,7 +1582,6 @@ mod tests {
                 orbit: Some(OrbitalElements::circular(8.0 * AU, 2.5, star_mass)),
                 inhabited: true,
                 settlement: None,
-                market: None,
             },
         ];
         SolarSystem { bodies, star_mass }

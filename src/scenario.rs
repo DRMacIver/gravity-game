@@ -1,4 +1,3 @@
-use crate::economy::EconomyConfig;
 use crate::game::{Camera, Game, GameConfig};
 use crate::orbit::AU;
 use crate::scenario_data::{build_system_from_params, load_slingshot_params};
@@ -33,21 +32,10 @@ pub fn build_slingshot_scenario() -> Game {
     let params = load_slingshot_params();
     let (system, _ship) = build_system_from_params(&params);
 
-    let ship_config = ShipConfig {
-        starting_credits: 50_000.0,
-        fuel_fraction: params.fuel_fraction,
-        engine_level: 2,
-        fuel_tank_level: 1,
-        cargo_level: 1,
-        nav_level: 3,
-    };
+    let ship_config =
+        ShipConfig { fuel_fraction: params.fuel_fraction, engine_level: 2, fuel_tank_level: 1 };
 
-    let config = GameConfig {
-        seed: 999,
-        world: WorldConfig::default(),
-        ship: ship_config,
-        economy: EconomyConfig::default(),
-    };
+    let config = GameConfig { seed: 999, world: WorldConfig::default(), ship: ship_config };
 
     let mut game = Game::new_scenario(config, system);
 

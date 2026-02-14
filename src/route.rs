@@ -411,7 +411,7 @@ mod tests {
         let mut ship = Ship::new_starter();
         ship.fuel = ship.fuel_capacity;
         ship.exhaust_velocity = 100_000.0;
-        ship.nav_level = 3;
+
         (system, ship)
     }
 
@@ -577,7 +577,7 @@ mod tests {
         ship.fuel_capacity = 2000.0;
         ship.fuel = 0.0; // No fuel → try_direct fails
         ship.exhaust_velocity = 50_000.0;
-        ship.nav_level = 3;
+
         ship
     }
 
@@ -832,7 +832,7 @@ mod tests {
     fn cheapest_metric_exercises_min_by_comparison() {
         // Ship with 0 fuel so direct transfer fails, but high capacity so the
         // refueled ship (used inside A*) has many affordable transfer options.
-        // With nav_level=3, quick_transfers generates multiple options per hop.
+        // quick_transfers generates multiple options per hop.
         // A high exhaust_velocity + fuel_capacity ensures most are affordable,
         // so min_by actually compares 2+ Cheapest-keyed elements.
         let system = SolarSystem::generate_tutorial();
@@ -840,7 +840,7 @@ mod tests {
         ship.fuel = 0.0;
         ship.fuel_capacity = 100_000.0;
         ship.exhaust_velocity = 500_000.0;
-        ship.nav_level = 3;
+
         let inhabited = system.inhabited_indices();
         let config = RouteConfig { time_samples: 3, ..RouteConfig::default() };
         let route = find_route_with_config(

@@ -622,7 +622,6 @@ mod tests {
                 orbit: None,
                 inhabited: false,
                 settlement: None,
-                market: None,
             },
             Body {
                 name: "Planet".into(),
@@ -633,7 +632,6 @@ mod tests {
                 orbit: Some(OrbitalElements::circular(AU, 0.0, star_mass)),
                 inhabited: true,
                 settlement: None,
-                market: None,
             },
             Body {
                 name: "Moon".into(),
@@ -644,7 +642,6 @@ mod tests {
                 orbit: Some(OrbitalElements::circular(3.8e8, 0.0, planet_mass)),
                 inhabited: false,
                 settlement: None,
-                market: None,
             },
             Body {
                 name: "Giant".into(),
@@ -655,7 +652,6 @@ mod tests {
                 orbit: Some(OrbitalElements::circular(5.0 * AU, 1.0, star_mass)),
                 inhabited: false,
                 settlement: None,
-                market: None,
             },
             Body {
                 name: "Asteroid".into(),
@@ -666,7 +662,6 @@ mod tests {
                 orbit: Some(OrbitalElements::circular(2.0 * AU, 0.5, star_mass)),
                 inhabited: false,
                 settlement: None,
-                market: None,
             },
         ];
         SolarSystem { bodies, star_mass }
