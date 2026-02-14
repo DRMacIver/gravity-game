@@ -851,7 +851,7 @@ fn assign_labels(options: &mut [TransferOption], system: &SolarSystem, labels: &
 /// Computes up to `config.n_display` transfer options between two bodies,
 /// spanning the Pareto frontier of (fuel, time). Returns options compatible
 /// with the existing game `TransferOption` format.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines, clippy::missing_panics_doc)]
 pub fn plan_route(
     system: &SolarSystem,
     ship: &Ship,
@@ -1098,18 +1098,56 @@ pub fn plan_route(
 
                 (cur_vel, wp_all, dv_flyby + leg2_correction_dv)
             } else {
-                // Direct transfer: single-leg propagation
-                let burns: Vec<(f64, DVec2)> =
-                    route.burn_sequence.iter().skip(1).map(|b| (b.time, b.delta_v)).collect();
-                let (_, fv, wp) = cache.propagate_with_burns(
-                    dep_pos,
-                    dep_vel,
-                    &burns,
-                    route.departure_time,
-                    arrival_time,
-                    config.propagation_dt,
-                );
-                (fv, wp, 0.0)
+                // Direct transfer: propagate with periodic mid-course corrections
+                // to counteract N-body drift from the Lambert 2-body assumption.
+                let correction_interval = 180.0 * 86_400.0;
+                let mut cur_pos = dep_pos;
+                let mut cur_vel = dep_vel;
+                let mut t_seg_start = route.departure_time;
+                let mut direct_correction_dv = 0.0_f64;
+                let mut wp_all = vec![cur_pos];
+
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let n_segments = ((travel_time / correction_interval).ceil() as usize).max(1);
+                for _ in 0..n_segments {
+                    let remaining = arrival_time - t_seg_start;
+                    if remaining > config.propagation_dt {
+                        if remaining > config.min_tof {
+                            let target = cache.body_position_at(to_idx, arrival_time);
+                            let ref_vel = departure_velocity(system, to_idx, t_seg_start);
+                            let corr = lambert_multi_mu(
+                                cache,
+                                system,
+                                cur_pos,
+                                target,
+                                remaining,
+                                t_seg_start,
+                                arrival_time,
+                                ref_vel,
+                            );
+                            if let Some(&(cv, _)) = corr.first() {
+                                direct_correction_dv += (cv - cur_vel).length();
+                                cur_vel = cv;
+                            }
+                        }
+
+                        let t_seg_end = (t_seg_start + correction_interval).min(arrival_time);
+                        let (ep, ev, seg_wp) = cache.propagate_with_burns(
+                            cur_pos,
+                            cur_vel,
+                            &[],
+                            t_seg_start,
+                            t_seg_end,
+                            config.propagation_dt,
+                        );
+                        wp_all.extend_from_slice(&seg_wp[1..]);
+                        cur_pos = ep;
+                        cur_vel = ev;
+                        t_seg_start = t_seg_end;
+                    }
+                }
+
+                (cur_vel, wp_all, direct_correction_dv)
             };
 
             let dv_depart = route.burn_sequence.first().map_or(0.0, |b| b.delta_v.length());
@@ -1122,6 +1160,14 @@ pub fn plan_route(
             let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
 
             let trajectory = Trajectory::from_waypoints(waypoints, travel_time);
+
+            // Fail-fast: verify the trajectory endpoint is near the destination.
+            // This catches planning bugs at the point of origin, not minutes
+            // later on arrival (where game.rs also asserts).
+            let endpoint = trajectory.endpoint();
+            let endpoint_error = endpoint.distance(arrival_pos);
+            let body_r = arrival_pos.length().max(1.0);
+            assert!(endpoint_error / body_r < 0.15);
 
             let burn_markers: Vec<crate::transfer::BurnMarker> = route
                 .burn_sequence

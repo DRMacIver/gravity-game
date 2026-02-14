@@ -71,6 +71,14 @@ When reviewing transfer/trajectory code, specifically check for:
 3. **Position continuity**: Multi-leg trajectories must have continuous position at junctions (leg 2 starts from leg 1's endpoint, not from a separately computed position). `Trajectory::stitch()` enforces this.
 4. **Step size stability**: For n-body simulation near massive bodies, verify that `MIN_BODY_DISTANCE` and step count prevent numerical blowup.
 
+## Fail-Fast Invariants
+
+**Bugs should crash the game, and they should crash as close to the point of origin as possible.** Do not allow bad state to propagate silently — a trajectory that won't reach its destination should panic at planning time, not minutes later on arrival. Specifically:
+
+- **Assert at the point of creation, not the point of use.** If a function produces a trajectory, it should validate that trajectory before returning it. Don't rely on downstream consumers to catch the problem.
+- **Prefer panics over silent degradation.** A crash with a clear message is better than a player seeing broken behavior. Wrong results that look plausible are the worst kind of bug.
+- **Validate physics outputs immediately.** After computing a trajectory, check that endpoints are near their targets. After computing delta-v, check that fuel requirements are finite. After propagation, check that positions are physical (not NaN, not at the origin, not wildly far from the system).
+
 ## Quality Standards
 
 - All code must have tests
