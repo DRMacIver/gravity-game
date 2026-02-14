@@ -829,8 +829,9 @@ pub fn plan_route(
                     None => unreachable!(),
                 };
 
-                // Leg 2: propagate with periodic mid-course corrections
-                let correction_interval = 365.0 * 86_400.0;
+                // Leg 2: propagate with periodic mid-course corrections.
+                // Use ~8 segments so corrections are small and the trajectory stays smooth.
+                let correction_interval = (tof2 / 8.0).min(365.0 * 86_400.0);
                 let mut cur_pos = leg1_end_pos;
                 let mut cur_vel = leg2_vel;
                 let mut t_seg_start = t_flyby;
@@ -881,7 +882,8 @@ pub fn plan_route(
             } else {
                 // Direct transfer: propagate with periodic mid-course corrections
                 // to counteract N-body drift from the Lambert 2-body assumption.
-                let correction_interval = 365.0 * 86_400.0;
+                // Use ~8 segments so corrections are small and the trajectory stays smooth.
+                let correction_interval = (travel_time / 8.0).min(365.0 * 86_400.0);
                 let mut cur_pos = dep_pos;
                 let mut cur_vel = dep_vel;
                 let mut t_seg_start = route.departure_time;
