@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8f5830592e348b7713ded7f528512f0879c19cf9a6994bd4a1f27363dc0e9420 # shrinks to r1_au = 1.0256734485217605, r2_au = 2.8997979001605936, angle_deg = 312.06128820641226
