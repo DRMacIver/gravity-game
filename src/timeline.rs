@@ -175,9 +175,12 @@ impl WorldTimeline {
 
     /// Sample orbit points for rendering a body's orbit over one period.
     ///
-    /// Returns `n_points + 1` positions evenly spaced over `[t_center, t_center + period]`.
-    /// Uses analytical Keplerian orbits relative to the parent's position at `t_center`,
-    /// so the orbit is always a complete ellipse regardless of timeline buffer size.
+    /// Uses the actual simulation data (`body_position()`) for all bodies — massive
+    /// bodies get N-body accurate Hermite spline positions, passive bodies get their
+    /// computed positions (parent N-body + Keplerian offset). Sampling is clamped to
+    /// the timeline range; if the period exceeds the remaining buffer, a partial orbit
+    /// is shown with proportionally fewer points.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn orbit_points(
         &self,
         sys_idx: usize,
@@ -189,14 +192,25 @@ impl WorldTimeline {
             return vec![];
         }
         let body = &self.system.bodies[sys_idx];
-        let Some(orbit) = &body.orbit else {
+        if body.orbit.is_none() {
             return vec![];
-        };
-        let parent_idx = body.parent.unwrap_or(0);
-        let parent_pos = self.body_position(parent_idx, t_center);
-        let dt = period / n_points as f64;
-        (0..=n_points)
-            .map(|i| parent_pos + orbit.position_at_time((i as f64).mul_add(dt, t_center)))
+        }
+        // Clamp sampling to the timeline range
+        let t_end = (t_center + period).min(self.end_time);
+        let duration = t_end - t_center;
+        if duration <= 0.0 {
+            return vec![];
+        }
+        // Scale point count proportionally when showing a partial orbit
+        let actual_points = if duration < period {
+            ((n_points as f64) * duration / period) as usize
+        } else {
+            n_points
+        }
+        .max(2);
+        let dt = duration / actual_points as f64;
+        (0..=actual_points)
+            .map(|i| self.body_position(sys_idx, (i as f64).mul_add(dt, t_center)))
             .collect()
     }
 
@@ -350,6 +364,30 @@ mod tests {
         assert!(tl.orbit_points(1, 0.0, 1000.0, 0).is_empty());
         // Star (body 0) has no orbit
         assert!(tl.orbit_points(0, 0.0, 1000.0, 256).is_empty());
+    }
+
+    #[test]
+    fn test_orbit_points_partial_when_clamped() {
+        // Short timeline — period exceeds buffer, should get partial orbit
+        let system = tutorial_system();
+        let period = system.bodies[1].orbit.as_ref().unwrap().period;
+        // Make timeline much shorter than the orbit period
+        let short_horizon = period * 0.25;
+        let tl = WorldTimeline::new(&system, 0.0, short_horizon, 3600.0);
+        let points = tl.orbit_points(1, 0.0, period, 256);
+        // Should get fewer than 257 points (proportional to 25% of period)
+        assert!(points.len() < 257);
+        assert!(points.len() >= 3); // at least min 2+1
+    }
+
+    #[test]
+    fn test_orbit_points_beyond_end_time() {
+        // When t_center is near the end of the timeline, duration → 0 → empty
+        let system = tutorial_system();
+        let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
+        // Query at the very end of the timeline
+        let points = tl.orbit_points(1, 86_400.0 + 1.0, 1000.0, 256);
+        assert!(points.is_empty());
     }
 
     #[test]

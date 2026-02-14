@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::time::Instant;
 
 use glam::DVec2;
 use log::debug;
@@ -39,6 +40,9 @@ pub struct Camera {
     pub center: DVec2,
     pub zoom: f64,
     pub target_zoom: f64,
+    /// Screen-space pixel offset from center for zoom-toward-mouse.
+    /// Set on scroll, cleared when zoom animation completes or on pan.
+    zoom_anchor: Option<DVec2>,
 }
 
 impl Default for Camera {
@@ -50,7 +54,26 @@ impl Default for Camera {
 #[allow(missing_docs)]
 impl Camera {
     pub fn new() -> Self {
-        Self { center: DVec2::ZERO, zoom: AU * 8.0 / 600.0, target_zoom: AU * 8.0 / 600.0 }
+        Self {
+            center: DVec2::ZERO,
+            zoom: AU * 8.0 / 600.0,
+            target_zoom: AU * 8.0 / 600.0,
+            zoom_anchor: None,
+        }
+    }
+
+    /// Record the screen-space offset from center where the mouse is,
+    /// so that the world point under the cursor stays fixed as zoom animates.
+    pub fn set_zoom_anchor(&mut self, mx: f32, my: f32, sw: f32, sh: f32) {
+        self.zoom_anchor = Some(DVec2::new(
+            f64::from(mx) - f64::from(sw) / 2.0,
+            -(f64::from(my) - f64::from(sh) / 2.0),
+        ));
+    }
+
+    /// Clear the zoom anchor (e.g. on pan or drag).
+    pub fn clear_zoom_anchor(&mut self) {
+        self.zoom_anchor = None;
     }
 
     pub fn world_to_screen(&self, world: DVec2, screen_w: f32, screen_h: f32) -> (f32, f32) {
@@ -67,8 +90,18 @@ impl Camera {
     }
 
     pub fn update(&mut self, dt: f64) {
+        let old_zoom = self.zoom;
         let ratio = (dt * 4.0).min(1.0);
         self.zoom += (self.target_zoom - self.zoom) * ratio;
+        // Adjust center so the world point under the zoom anchor stays fixed.
+        // Invariant: world_at_mouse = center + anchor * zoom is constant.
+        // When zoom changes by dz, center must change by -anchor * dz.
+        if let Some(anchor) = self.zoom_anchor {
+            self.center -= anchor * (self.zoom - old_zoom);
+            if (self.zoom - self.target_zoom).abs() < self.target_zoom * 1e-6 {
+                self.zoom_anchor = None;
+            }
+        }
     }
 }
 
@@ -276,6 +309,9 @@ pub struct Game {
     /// Pre-computed body positions as Hermite splines.
     /// Replaces per-frame orrery stepping and orbit preview system.
     pub timeline: WorldTimeline,
+    /// Label bounding rects from the last frame: `(body_idx, x, y, w, h)`.
+    /// Used for click-on-label detection.
+    pub label_rects: Vec<(usize, f32, f32, f32, f32)>,
 }
 
 #[allow(missing_docs)]
@@ -335,6 +371,7 @@ impl Game {
             player_age: PlayerAge::default(),
             config,
             timeline,
+            label_rects: Vec::new(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -387,6 +424,7 @@ impl Game {
             player_age: PlayerAge::new(25.0),
             config: GameConfig::default(),
             timeline,
+            label_rects: Vec::new(),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -439,20 +477,25 @@ impl Game {
             self.timeline.extend(year);
         }
 
-        // Recompute transfers if time has drifted too far from when they were computed
+        // Recompute transfers if time has drifted significantly.
+        // Threshold is generous (5% of shortest travel time, min 10 days)
+        // to avoid expensive recomputes while the player is watching.
         if let GameState::TransferSelect { to, ref mut options, selected: _, ref mut computed_at } =
             self.state
         {
             let shortest = options.iter().map(|o| o.travel_time).reduce(f64::min).unwrap_or(1e6);
-            let threshold = (shortest * 0.01).clamp(86_400.0, 864_000.0);
+            let threshold = (shortest * 0.05).clamp(864_000.0, 8_640_000.0);
             if (self.time - *computed_at).abs() > threshold {
                 let from = self.docked_at.unwrap_or(0);
-                let planner_config = PlannerConfig::default().for_transfer(&self.system, from, to);
-                let cache = EphemerisCache::precompute(
+                let mut planner_config =
+                    PlannerConfig::default().for_transfer(&self.system, from, to);
+                planner_config.deadline =
+                    Some(Instant::now() + std::time::Duration::from_millis(100));
+                let minimal_cache = EphemerisCache::precompute_gravity_only(
                     &self.system,
                     self.time,
-                    self.time + planner_config.horizon,
-                    planner_config.ephemeris_dt,
+                    self.time + 1.0,
+                    1.0,
                 );
                 *options = planner::plan_route(
                     &self.system,
@@ -460,7 +503,7 @@ impl Game {
                     from,
                     to,
                     self.time,
-                    &cache,
+                    &minimal_cache,
                     &planner_config,
                 );
                 *computed_at = self.time;
@@ -648,8 +691,11 @@ impl Game {
                 self.clear_highlight();
                 let name = self.system.bodies[body_idx].name.clone();
                 debug!("Selecting destination: {name} (body {body_idx})");
-                let planner_config =
+                let mut planner_config =
                     PlannerConfig::default().for_transfer(&self.system, docked, body_idx);
+                // Hard deadline: never block the game for more than 200ms
+                planner_config.deadline =
+                    Some(Instant::now() + std::time::Duration::from_millis(200));
                 // plan_route uses analytical Keplerian positions for sampling
                 // and computes its own lazy ephemeris for Phase 5 propagation.
                 // A minimal cache is passed for API compatibility.
@@ -670,6 +716,11 @@ impl Game {
                 );
                 let affordable = options.iter().filter(|o| o.affordable).count();
                 debug!("Transfer options: {} total, {affordable} affordable", options.len());
+                // Clear stale route data from any previous destination
+                self.planned_route = None;
+                self.fastest_route = None;
+                self.cheapest_route = None;
+
                 if affordable == 0 {
                     // Full cache needed for multi-hop route planning
                     let cache = EphemerisCache::precompute(
@@ -1000,6 +1051,53 @@ mod tests {
         assert!(camera.zoom < camera.target_zoom);
     }
 
+    #[test]
+    fn camera_zoom_anchor_adjusts_center() {
+        let mut camera = Camera::new();
+        let old_center = camera.center;
+        // Set anchor at top-right of screen (offset from center)
+        camera.set_zoom_anchor(600.0, 200.0, 800.0, 600.0);
+        camera.target_zoom = camera.zoom * 0.5; // zoom in
+        camera.update(1.0); // large dt for full convergence
+                            // Center should have shifted toward the anchor point
+        assert!(camera.center != old_center);
+    }
+
+    #[test]
+    fn camera_zoom_anchor_cleared_on_convergence() {
+        let mut camera = Camera::new();
+        camera.set_zoom_anchor(400.0, 300.0, 800.0, 600.0);
+        camera.target_zoom = camera.zoom * 0.9;
+        // Run many updates to converge
+        for _ in 0..100 {
+            camera.update(0.1);
+        }
+        // Anchor should have been cleared once zoom converged
+        assert!(camera.zoom_anchor.is_none());
+    }
+
+    #[test]
+    fn camera_clear_zoom_anchor() {
+        let mut camera = Camera::new();
+        camera.set_zoom_anchor(100.0, 100.0, 800.0, 600.0);
+        assert!(camera.zoom_anchor.is_some());
+        camera.clear_zoom_anchor();
+        assert!(camera.zoom_anchor.is_none());
+    }
+
+    #[test]
+    fn camera_zoom_anchor_center_at_screen_center() {
+        // When mouse is at screen center, anchor is (0,0) — center shouldn't move
+        let mut camera = Camera::new();
+        let old_center = camera.center;
+        camera.set_zoom_anchor(400.0, 300.0, 800.0, 600.0);
+        camera.target_zoom = camera.zoom * 0.5;
+        camera.update(1.0);
+        // Anchor is at center, so center should not change
+        assert!((camera.center.x - old_center.x).abs() < 1e-6);
+        assert!((camera.center.y - old_center.y).abs() < 1e-6);
+    }
+
     // === NewGameSettings ===
 
     #[test]
@@ -1080,6 +1178,7 @@ mod tests {
         assert!(g.time_warp > 0.0);
         assert!(!g.is_tutorial);
         assert!(g.stats.bodies_visited.contains(&g.docked_at.unwrap()));
+        assert!(g.label_rects.is_empty());
     }
 
     #[test]

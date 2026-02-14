@@ -1,4 +1,5 @@
 use std::f64::consts::PI;
+use std::time::Instant;
 
 use glam::DVec2;
 
@@ -39,6 +40,9 @@ pub struct PlannerConfig {
     pub max_flybys: usize,
     /// Propagation timestep for N-body refinement (seconds).
     pub propagation_dt: f64,
+    /// Hard deadline — if exceeded, return whatever options have been found so far.
+    /// `None` means no time limit.
+    pub deadline: Option<Instant>,
 }
 
 impl PlannerConfig {
@@ -74,6 +78,7 @@ impl PlannerConfig {
             ephemeris_dt: 3600.0,
             max_flybys: 1,
             propagation_dt: 3600.0,
+            deadline: None,
         }
     }
 
@@ -94,6 +99,7 @@ impl PlannerConfig {
                 ephemeris_dt: 3600.0,
                 max_flybys: 1,
                 propagation_dt: 3600.0,
+                deadline: None,
             };
         }
 
@@ -110,6 +116,7 @@ impl PlannerConfig {
             ephemeris_dt: 3600.0,
             max_flybys: 1,
             propagation_dt: 3600.0,
+            deadline: None,
         }
     }
 }
@@ -709,9 +716,12 @@ pub fn plan_route(
     );
     all_candidates.extend(direct);
 
-    // Single-flyby transfers
+    // Single-flyby transfers (check deadline each iteration)
     if config.max_flybys >= 1 {
         for &via_idx in &flyby_candidates {
+            if config.deadline.is_some_and(|d| Instant::now() > d) {
+                break;
+            }
             let flyby = sample_single_flyby_transfers(
                 system,
                 ship,
@@ -1778,6 +1788,7 @@ mod tests {
             ephemeris_dt: 3600.0,
             max_flybys: 1,
             propagation_dt: 600.0,
+            deadline: None,
         };
 
         let options = plan_route(&system, &ship, 1, 3, 0.0, &cache, &config);
@@ -1931,6 +1942,7 @@ mod tests {
             ephemeris_dt: 3600.0,
             max_flybys: 1,
             propagation_dt: 600.0,
+            deadline: None,
         };
 
         let options = plan_route(&system, &ship, 1, 3, 0.0, &cache, &config);
@@ -1964,5 +1976,38 @@ mod tests {
         let to = inhabited[1];
         let result = quick_transfer_cost(&cache, &system, &ship, from, to, 0.0);
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_plan_route_deadline_skips_flybys() {
+        use std::time::Duration;
+
+        let system = flyby_system();
+        let horizon = 86_400.0 * 365.0 * 3.0;
+        let cache = EphemerisCache::precompute(&system, 0.0, horizon, 3600.0);
+        let mut ship = well_fueled_ship();
+        ship.exhaust_velocity = 500_000.0;
+
+        // Already-expired deadline: flyby loop should break immediately
+        let config = PlannerConfig {
+            n_depart: 5,
+            n_arrive: 5,
+            n_single_flyby: 200,
+            n_double_flyby: 0,
+            n_refine: 3,
+            refine_max_iters: 5,
+            min_tof: 3600.0,
+            horizon,
+            n_display: 3,
+            ephemeris_dt: 3600.0,
+            max_flybys: 1,
+            propagation_dt: 600.0,
+            deadline: Some(Instant::now().checked_sub(Duration::from_secs(1)).unwrap()),
+        };
+
+        // Should still return direct transfers (computed before flyby loop)
+        let options = plan_route(&system, &ship, 1, 3, 0.0, &cache, &config);
+        // Direct transfers still computed, but flybys skipped by deadline
+        assert!(!options.is_empty());
     }
 }

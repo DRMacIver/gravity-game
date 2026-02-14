@@ -406,17 +406,19 @@ fn handle_input(game: &mut Game, input: &InputState) {
         return;
     }
 
-    // Zoom with scroll wheel
+    // Zoom with scroll wheel — zoom toward mouse cursor
     let scroll = input.mouse_wheel_y();
     if scroll != 0.0 {
         let factor = if scroll > 0.0 { 0.9 } else { 1.0 / 0.9 };
+        game.camera.set_zoom_anchor(mx, my, sw, sh);
         game.camera.target_zoom *= factor;
         game.camera.target_zoom =
             game.camera.target_zoom.clamp(AU * 0.0001 / 600.0, AU * 100.0 / 600.0);
     }
 
-    // Pan with right mouse button or WASD
+    // Pan with right mouse button or WASD — clears zoom anchor to avoid conflict
     if input.is_mouse_button_down(MouseButton::Right) {
+        game.camera.clear_zoom_anchor();
         game.camera.center.x -= f64::from(pixel_delta.0) * game.camera.zoom;
         game.camera.center.y += f64::from(pixel_delta.1) * game.camera.zoom;
     }
@@ -425,15 +427,19 @@ fn handle_input(game: &mut Game, input: &InputState) {
     let dt = f64::from(input.frame_time());
     let in_transfer_select = matches!(game.state, GameState::TransferSelect { .. });
     if input.is_key_down(KeyCode::W) || (!in_transfer_select && input.is_key_down(KeyCode::Up)) {
+        game.camera.clear_zoom_anchor();
         game.camera.center.y += pan_speed * dt;
     }
     if input.is_key_down(KeyCode::S) || (!in_transfer_select && input.is_key_down(KeyCode::Down)) {
+        game.camera.clear_zoom_anchor();
         game.camera.center.y -= pan_speed * dt;
     }
     if input.is_key_down(KeyCode::A) || input.is_key_down(KeyCode::Left) {
+        game.camera.clear_zoom_anchor();
         game.camera.center.x -= pan_speed * dt;
     }
     if input.is_key_down(KeyCode::D) || input.is_key_down(KeyCode::Right) {
+        game.camera.clear_zoom_anchor();
         game.camera.center.x += pan_speed * dt;
     }
 
@@ -484,6 +490,7 @@ fn handle_input(game: &mut Game, input: &InputState) {
                 game.drag.dragging = true;
             }
             if game.drag.dragging {
+                game.camera.clear_zoom_anchor();
                 game.camera.center.x -= f64::from(pixel_delta.0) * game.camera.zoom;
                 game.camera.center.y += f64::from(pixel_delta.1) * game.camera.zoom;
             }
@@ -528,6 +535,16 @@ fn handle_body_click(game: &mut Game, mx: f32, my: f32, sw: f32, sh: f32) {
         }
     }
 
+    // Also check label rects if no body circle matched
+    if closest_idx.is_none() {
+        for &(idx, lx, ly, lw, lh) in &game.label_rects {
+            if mx >= lx && mx <= lx + lw && my >= ly && my <= ly + lh {
+                closest_idx = Some(idx);
+                break;
+            }
+        }
+    }
+
     if let Some(idx) = closest_idx {
         game.selected_body = Some(idx);
         let body = &game.system.bodies[idx];
@@ -545,7 +562,20 @@ fn handle_body_click(game: &mut Game, mx: f32, my: f32, sw: f32, sh: f32) {
     }
 }
 
-fn draw_system_map(game: &Game) {
+struct LabelPlacement {
+    body_idx: usize,
+    body_x: f32,
+    body_y: f32,
+    body_radius: f32,
+    text: String,
+    text_w: f32,
+    text_h: f32,
+    label_x: f32,
+    label_y: f32,
+    color: Color,
+}
+
+fn draw_system_map(game: &mut Game) {
     let sw = screen_width();
     let sh = screen_height();
 
@@ -581,7 +611,8 @@ fn draw_system_map(game: &Game) {
         }
     }
 
-    // Draw bodies
+    // Draw bodies — collect labels for de-overlap pass
+    let mut labels: Vec<LabelPlacement> = Vec::new();
     for (i, body) in game.system.bodies.iter().enumerate() {
         let pos = game.timeline.body_position(i, game.time);
         let (bx, by) = game.camera.world_to_screen(pos, sw, sh);
@@ -650,7 +681,7 @@ fn draw_system_map(game: &Game) {
             draw_circle(bx + size + 2.0, by - size - 2.0, 2.0, BRIGHT);
         }
 
-        // Labels for larger or important bodies
+        // Collect labels for de-overlap pass
         let show_label = size > 4.0 || is_selected || is_docked || body.inhabited;
         if show_label {
             let label_color = if is_docked {
@@ -660,8 +691,60 @@ fn draw_system_map(game: &Game) {
             } else {
                 DIM_TEXT
             };
-            bold_text(&body.name, bx + size + 5.0, by + 4.0, FONT_INTRO_BODY, label_color);
+            let dims = measure_text(&body.name, game_font(), FONT_INTRO_BODY as u16, 1.0);
+            labels.push(LabelPlacement {
+                body_idx: i,
+                body_x: bx,
+                body_y: by,
+                body_radius: size,
+                text: body.name.clone(),
+                text_w: dims.width,
+                text_h: dims.height,
+                label_x: bx + size + 5.0,
+                label_y: by + 4.0,
+                color: label_color,
+            });
         }
+    }
+
+    // De-overlap labels: sort by y, push overlapping labels down
+    labels.sort_by(|a, b| a.label_y.partial_cmp(&b.label_y).unwrap_or(std::cmp::Ordering::Equal));
+    for i in 1..labels.len() {
+        for j in 0..i {
+            let gap = 2.0;
+            let overlap = (labels[j].label_y + labels[j].text_h + gap) - labels[i].label_y;
+            let x_overlap = labels[i].label_x < labels[j].label_x + labels[j].text_w + 4.0
+                && labels[j].label_x < labels[i].label_x + labels[i].text_w + 4.0;
+            if overlap > 0.0 && x_overlap {
+                labels[i].label_y += overlap;
+            }
+        }
+    }
+
+    // Draw labels with leader lines and store rects for click detection
+    game.label_rects.clear();
+    for label in &labels {
+        bold_text(&label.text, label.label_x, label.label_y, FONT_INTRO_BODY, label.color);
+        // Leader line from label to body if displaced significantly
+        let displacement = (label.label_y - (label.body_y + 4.0)).abs();
+        if displacement > 10.0 {
+            let line_color = Color::new(label.color.r, label.color.g, label.color.b, 0.4);
+            draw_line(
+                label.label_x - 2.0,
+                label.text_h.mul_add(-0.5, label.label_y),
+                label.body_x + label.body_radius + 2.0,
+                label.body_y,
+                1.0,
+                line_color,
+            );
+        }
+        game.label_rects.push((
+            label.body_idx,
+            label.label_x,
+            label.label_y - label.text_h,
+            label.text_w,
+            label.text_h,
+        ));
     }
 
     // Draw transfer trajectory
@@ -1676,11 +1759,12 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
             FONT_INTRO_BODY,
             color,
         );
+        let total_time = travel_time + wait_time;
         bold_text(
             &format!(
                 "  dv: {}  time: {}",
                 Game::format_delta_v(*dv),
-                Game::format_time(*travel_time),
+                Game::format_time(total_time),
             ),
             px + 8.0,
             y + 36.0,
@@ -1721,8 +1805,18 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
         // Show how much more fuel is needed
         let fuel_needed =
             options_data.get(selected).map_or(0.0, |(_, _, _, _, fuel_req, _)| *fuel_req);
-        let gap = fuel_needed - game.ship.fuel;
-        bold_text(&format!("Need {gap:.0} more kg fuel"), px + 8.0, y + 20.0, FONT_HEADING, DANGER);
+        let gap = (fuel_needed - game.ship.fuel).max(0.0);
+        if gap > 0.0 {
+            bold_text(
+                &format!("Need {gap:.0} more kg fuel"),
+                px + 8.0,
+                y + 20.0,
+                FONT_HEADING,
+                DANGER,
+            );
+        } else {
+            bold_text("Transfer not available", px + 8.0, y + 20.0, FONT_HEADING, DANGER);
+        }
     }
 
     y += 36.0;

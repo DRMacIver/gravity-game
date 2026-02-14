@@ -1090,6 +1090,20 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
     game.system.bodies[temp_uninhabited].inhabited = true; // restore
 
+    // --- Click on a label rect (body circle miss, label hit) ---
+    // After a frame render, label_rects should be populated.
+    // Fake a label rect at a position far from any body circle.
+    game.selected_body = None;
+    game.label_rects = vec![(dest, 50.0, 50.0, 80.0, 20.0)];
+    game.drag = DragState { start: Some((60.0, 55.0)), dragging: false };
+    let label_release = InputState::empty(0.016)
+        .with_mouse_pos(60.0, 55.0)
+        .with_mouse_btn_released(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &label_release);
+    capture_screenshot(screenshots, "map_click_label");
+    next_frame().await;
+
     // --- Click on empty space to deselect (no body within 20 px) ---
     // Use a far-off-screen world point that maps to a known empty area
     game.drag = DragState { start: Some((5.0, 5.0)), dragging: false };
@@ -1290,6 +1304,18 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &InputState::empty(0.016));
     capture_screenshot(screenshots, "transfer_insufficient_fuel");
+    next_frame().await;
+
+    // Transfer select with empty options (covers "Transfer not available" text)
+    game.state = GameState::TransferSelect {
+        to: dest,
+        options: vec![],
+        selected: 0,
+        computed_at: game.time,
+    };
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    capture_screenshot(screenshots, "transfer_not_available");
     next_frame().await;
 
     // Click launch button when affordable
