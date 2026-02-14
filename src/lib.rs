@@ -197,8 +197,8 @@ pub mod test_support {
 
     // --- route ---
     pub use crate::route::{
-        find_route, find_route_with_config, heuristic, nearest_neighbors, try_direct, Route,
-        RouteConfig, RouteHop, RouteMetric,
+        find_route, find_route_with_cache, find_route_with_config, heuristic, nearest_neighbors,
+        try_direct, Route, RouteConfig, RouteHop, RouteMetric,
     };
 
     // --- planner ---

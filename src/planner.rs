@@ -55,7 +55,7 @@ impl PlannerConfig {
             min_tof: 3600.0,
             horizon: 86_400.0 * 365.0,
             n_display: 5,
-            ephemeris_dt: 600.0,
+            ephemeris_dt: 3600.0,
             max_flybys: 1,
             propagation_dt: 600.0,
         }
@@ -82,17 +82,17 @@ impl PlannerConfig {
         }
 
         Self {
-            n_depart: 200,
-            n_arrive: 200,
-            n_single_flyby: 125_000,
-            n_double_flyby: 500_000,
-            n_refine: 20,
-            refine_max_iters: 500,
+            n_depart: 20,
+            n_arrive: 20,
+            n_single_flyby: 500,
+            n_double_flyby: 0,
+            n_refine: 5,
+            refine_max_iters: 0,
             min_tof: 3600.0,
-            horizon: 86_400.0 * 365.0 * 3.0,
+            horizon: 86_400.0 * 365.0 * 2.0,
             n_display: 5,
-            ephemeris_dt: 60.0,
-            max_flybys: 2,
+            ephemeris_dt: 3600.0,
+            max_flybys: 1,
             propagation_dt: 600.0,
         }
     }
@@ -392,7 +392,6 @@ fn lambert_multi_mu(
     // Strategy 2: Nearest massive body to departure (if different from star)
     if let Some((body_idx, mu)) = nearest_massive_body(cache, from_pos, t_depart) {
         if mu > G * system.star_mass * 0.01 {
-            // Only if significant
             let (dep_pos, dep_vel) = cache.body_state_at(body_idx, t_depart);
             let (arr_pos, arr_vel) = cache.body_state_at(body_idx, t_arrive);
             let rel_from = from_pos - dep_pos;
@@ -418,9 +417,6 @@ fn lambert_multi_mu(
     solutions
 }
 
-/// Find the nearest massive body (by gravitational influence) to a position.
-///
-/// Returns `(system_body_index, mu)` where `mu = G * mass`.
 fn nearest_massive_body(cache: &EphemerisCache, pos: DVec2, t: f64) -> Option<(usize, f64)> {
     let mut best = None;
     let mut best_influence = 0.0_f64;
@@ -1089,9 +1085,7 @@ pub fn quick_transfers(
             let idx = offset + i;
             let travel_time = base_time * time_multipliers[idx];
             let t_arrive = depart_time + travel_time;
-            if t_arrive > cache.t_end() {
-                return None;
-            }
+            (t_arrive <= cache.t_end()).then_some(())?;
 
             let arrival_pos = cache.body_position_at(to_idx, t_arrive);
 
@@ -1178,6 +1172,67 @@ pub fn quick_transfers(
     options
 }
 
+/// Lightweight transfer cost estimate for A* routing.
+///
+/// Returns `(travel_time, fuel_required, affordable)` for the cheapest (Economy)
+/// transfer. Skips N-body propagation and trajectory generation — uses analytical
+/// Lambert arrival velocity instead.
+pub fn quick_transfer_cost(
+    cache: &EphemerisCache,
+    system: &SolarSystem,
+    ship: &Ship,
+    from_idx: usize,
+    to_idx: usize,
+    current_time: f64,
+) -> Option<(f64, f64, bool)> {
+    let from_pos = cache.body_position_at(from_idx, current_time);
+    let r1 = from_pos.length().max(1.0);
+    let r2 = system.approx_star_distance(to_idx).max(1.0);
+
+    let a_transfer = (r1 + r2) / 2.0;
+    let hohmann_time = PI * (a_transfer.powi(3) / (G * system.star_mass)).sqrt();
+
+    let (base_wait, base_time) = crate::transfer::find_min_energy_time(
+        system,
+        from_idx,
+        to_idx,
+        current_time,
+        system.star_mass,
+        hohmann_time,
+    );
+
+    let escape_dv_val = escape_delta_v(system, from_idx);
+    let capture_dv_val = escape_delta_v(system, to_idx);
+
+    let depart_time = current_time + base_wait;
+    let depart_pos = cache.body_position_at(from_idx, depart_time);
+    let depart_orbital_vel = departure_velocity(system, from_idx, depart_time);
+
+    // Only evaluate the economy (cheapest) option
+    let travel_time = base_time;
+    let t_arrive = depart_time + travel_time;
+    (t_arrive <= cache.t_end()).then_some(())?;
+
+    let arrival_pos = cache.body_position_at(to_idx, t_arrive);
+
+    // Star-only Lambert (skip multi-mu for speed)
+    let dep_vel =
+        solve_lambert(system.star_mass, depart_pos, arrival_pos, travel_time, depart_orbital_vel);
+    let dep_dv = (dep_vel - depart_orbital_vel).length();
+
+    // Analytical arrival velocity (skip N-body propagation)
+    let arr_vel =
+        crate::transfer::integrate_velocity(system.star_mass, depart_pos, dep_vel, travel_time);
+    let dest_orbital_vel = departure_velocity(system, to_idx, t_arrive);
+    let arr_dv = (arr_vel - dest_orbital_vel).length();
+
+    let delta_v = (dep_dv + arr_dv + escape_dv_val + capture_dv_val).max(100.0);
+    let fuel_required = ship.fuel_for_delta_v(delta_v).unwrap_or(f64::INFINITY);
+    let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
+
+    Some((travel_time + base_wait, fuel_required, affordable))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1189,7 +1244,7 @@ mod tests {
 
     fn tutorial_cache(system: &SolarSystem) -> EphemerisCache {
         let horizon = 86_400.0 * 365.0 * 2.0;
-        EphemerisCache::precompute(system, 0.0, horizon, 600.0)
+        EphemerisCache::precompute(system, 0.0, horizon, 3600.0)
     }
 
     fn coverage_config() -> PlannerConfig {
@@ -1530,9 +1585,9 @@ mod tests {
     #[test]
     fn test_from_max_samples_zero_is_production() {
         let config = PlannerConfig::from_max_samples(0);
-        assert_eq!(config.n_depart, 200);
-        assert_eq!(config.n_arrive, 200);
-        assert_eq!(config.max_flybys, 2);
+        assert_eq!(config.n_depart, 20);
+        assert_eq!(config.n_arrive, 20);
+        assert_eq!(config.max_flybys, 1);
     }
 
     // ---------------------------------------------------------------
@@ -1652,9 +1707,8 @@ mod tests {
     fn test_lambert_multi_mu_strategy_2_and_3() {
         let system = massive_planet_system();
         let horizon = 86_400.0 * 365.0 * 2.0;
-        let cache = EphemerisCache::precompute(&system, 0.0, horizon, 600.0);
+        let cache = EphemerisCache::precompute(&system, 0.0, horizon, 3600.0);
 
-        // Position near the SuperJupiter so its gravitational influence is dominant
         let from_pos = cache.body_position_at(2, 0.0) + DVec2::new(AU * 0.1, 0.0);
         let to_pos = DVec2::new(0.0, 5.0 * AU);
         let tof = 86_400.0 * 200.0;
@@ -1662,7 +1716,6 @@ mod tests {
 
         let solutions =
             lambert_multi_mu(&cache, &system, from_pos, to_pos, tof, 0.0, tof, orbital_vel);
-        // Strategy 1 always produces a solution; strategy 2 and/or 3 may add more
         assert!(solutions.len() >= 2);
     }
 
@@ -1670,14 +1723,12 @@ mod tests {
     fn test_nearest_massive_body_returns_mu() {
         let system = massive_planet_system();
         let horizon = 86_400.0 * 365.0;
-        let cache = EphemerisCache::precompute(&system, 0.0, horizon, 600.0);
+        let cache = EphemerisCache::precompute(&system, 0.0, horizon, 3600.0);
 
-        // Position at 1 AU — the star should dominate by far
         let pos = DVec2::new(AU, 0.0);
         let result = nearest_massive_body(&cache, pos, 0.0);
         assert!(result.is_some());
         let (_, mu) = result.unwrap();
-        // Should return a real mu > 0
         assert!(mu > 0.0);
     }
 
@@ -1744,16 +1795,16 @@ mod tests {
     fn test_sample_single_flyby_transfers() {
         let system = flyby_system();
         let horizon = 86_400.0 * 365.0 * 3.0;
-        let cache = EphemerisCache::precompute(&system, 0.0, horizon, 600.0);
+        let cache = EphemerisCache::precompute(&system, 0.0, horizon, 3600.0);
         let mut ship = well_fueled_ship();
         ship.exhaust_velocity = 500_000.0;
 
         let config = PlannerConfig {
-            n_single_flyby: 500,
+            n_single_flyby: 200,
             min_tof: 3600.0,
             horizon,
             propagation_dt: 600.0,
-            ephemeris_dt: 600.0,
+            ephemeris_dt: 3600.0,
             ..coverage_config()
         };
 
@@ -1890,7 +1941,7 @@ mod tests {
     fn test_plan_route_with_flyby_system() {
         let system = flyby_system();
         let horizon = 86_400.0 * 365.0 * 3.0;
-        let cache = EphemerisCache::precompute(&system, 0.0, horizon, 600.0);
+        let cache = EphemerisCache::precompute(&system, 0.0, horizon, 3600.0);
         let mut ship = well_fueled_ship();
         ship.exhaust_velocity = 500_000.0;
 
@@ -1904,7 +1955,7 @@ mod tests {
             min_tof: 3600.0,
             horizon,
             n_display: 3,
-            ephemeris_dt: 600.0,
+            ephemeris_dt: 3600.0,
             max_flybys: 1,
             propagation_dt: 600.0,
         };
@@ -2042,21 +2093,21 @@ mod tests {
     fn test_plan_route_flyby_burn_markers() {
         let system = flyby_system();
         let horizon = 86_400.0 * 365.0 * 3.0;
-        let cache = EphemerisCache::precompute(&system, 0.0, horizon, 600.0);
+        let cache = EphemerisCache::precompute(&system, 0.0, horizon, 3600.0);
         let mut ship = well_fueled_ship();
         ship.exhaust_velocity = 500_000.0;
 
         let config = PlannerConfig {
             n_depart: 10,
             n_arrive: 10,
-            n_single_flyby: 1000,
+            n_single_flyby: 200,
             n_double_flyby: 0,
             n_refine: 5,
             refine_max_iters: 10,
             min_tof: 3600.0,
             horizon,
             n_display: 5,
-            ephemeris_dt: 600.0,
+            ephemeris_dt: 3600.0,
             max_flybys: 1,
             propagation_dt: 600.0,
         };
@@ -2064,5 +2115,33 @@ mod tests {
         let options = plan_route(&system, &ship, 1, 3, 0.0, &cache, &config);
         // Regardless of whether flyby was found, verify the code ran
         let _ = options;
+    }
+
+    #[test]
+    fn test_quick_transfer_cost_returns_estimate() {
+        let system = tutorial_system();
+        let cache = tutorial_cache(&system);
+        let ship = crate::ship::Ship::new_from_config(&crate::ship::ShipConfig::default());
+        let inhabited = system.inhabited_indices();
+        let from = inhabited[0];
+        let to = inhabited[1];
+        let result = quick_transfer_cost(&cache, &system, &ship, from, to, 0.0);
+        assert!(result.is_some());
+        let (travel, fuel, _) = result.unwrap();
+        assert!(travel > 0.0);
+        assert!(fuel > 0.0);
+    }
+
+    #[test]
+    fn test_quick_transfer_cost_short_cache() {
+        let system = tutorial_system();
+        // Very short cache — arrival will exceed cache end
+        let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0, 600.0);
+        let ship = crate::ship::Ship::new_from_config(&crate::ship::ShipConfig::default());
+        let inhabited = system.inhabited_indices();
+        let from = inhabited[0];
+        let to = inhabited[1];
+        let result = quick_transfer_cost(&cache, &system, &ship, from, to, 0.0);
+        assert!(result.is_none());
     }
 }

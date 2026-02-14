@@ -105,6 +105,15 @@ pub fn nearest_neighbors(
     result
 }
 
+/// Lightweight hop descriptor for A* search (no trajectory data).
+#[derive(Clone, Debug)]
+struct CostHop {
+    body_idx: usize,
+    departure_time: f64,
+    arrival_time: f64,
+    fuel_cost: f64,
+}
+
 /// A* node for the priority queue.
 #[derive(Clone, Debug)]
 struct AStarNode {
@@ -112,7 +121,7 @@ struct AStarNode {
     time: f64,
     g_cost: f64,
     f_cost: f64,
-    hops: Vec<RouteHop>,
+    hops: Vec<CostHop>,
 }
 
 impl PartialEq for AStarNode {
@@ -145,7 +154,18 @@ pub fn find_route(
     current_time: f64,
     metric: RouteMetric,
 ) -> Option<Route> {
-    find_route_with_config(system, ship, from, to, current_time, metric, &RouteConfig::default())
+    let horizon = 86_400.0 * 365.0 * 2.0;
+    let cache = EphemerisCache::precompute(system, current_time, current_time + horizon, 43_200.0);
+    find_route_with_cache(
+        system,
+        ship,
+        from,
+        to,
+        current_time,
+        metric,
+        &RouteConfig::default(),
+        &cache,
+    )
 }
 
 /// Find a route with custom configuration (for testing).
@@ -159,19 +179,29 @@ pub fn find_route_with_config(
     metric: RouteMetric,
     config: &RouteConfig,
 ) -> Option<Route> {
+    let horizon = 86_400.0 * 365.0 * 2.0;
+    let cache = EphemerisCache::precompute(system, current_time, current_time + horizon, 43_200.0);
+    find_route_with_cache(system, ship, from, to, current_time, metric, config, &cache)
+}
+
+/// Find a route using a pre-built ephemeris cache.
+#[allow(clippy::too_many_arguments)]
+pub fn find_route_with_cache(
+    system: &SolarSystem,
+    ship: &Ship,
+    from: usize,
+    to: usize,
+    current_time: f64,
+    metric: RouteMetric,
+    config: &RouteConfig,
+    cache: &EphemerisCache,
+) -> Option<Route> {
     if from == to {
         return None;
     }
 
-    // Build a shared ephemeris cache for all transfer computations.
-    // Uses a coarse dt (600s) for speed — fine for route evaluation.
-    let horizon = 86_400.0 * 365.0 * 5.0; // 5 years
-    let cache = EphemerisCache::precompute(system, current_time, current_time + horizon, 600.0);
-
-    // Try direct transfer first using the full planner (handles direct + slingshot)
-    let planner_config = PlannerConfig::coverage();
-    let options =
-        planner::plan_route(system, ship, from, to, current_time, &cache, &planner_config);
+    // Try direct transfer first using lightweight quick_transfers
+    let options = planner::quick_transfers(cache, system, ship, from, to, current_time);
     if let Some(route) = best_affordable_route(&options, to, current_time) {
         return Some(route);
     }
@@ -197,6 +227,8 @@ pub fn find_route_with_config(
     let start_time = Instant::now();
     let time_limit = std::time::Duration::from_millis(200);
 
+    let mut winning_hops: Option<Vec<CostHop>> = None;
+
     while let Some(current) = open.pop() {
         iterations += 1;
         // Bail on iteration limit or wall-clock time (checked every 50 iters)
@@ -207,7 +239,8 @@ pub fn find_route_with_config(
         }
 
         if current.body_idx == to {
-            return Some(Route::from_hops(current.hops));
+            winning_hops = Some(current.hops);
+            break;
         }
 
         if current.hops.len() >= config.max_hops {
@@ -233,39 +266,26 @@ pub fn find_route_with_config(
                 };
                 let depart_time = current.time + wait;
 
-                // Use ephemeris-backed quick_transfers (replaces old compute_transfers)
-                let options = planner::quick_transfers(
-                    &cache,
+                // Lightweight cost estimation (no trajectory generation)
+                let Some((travel_time, fuel_cost, affordable)) = planner::quick_transfer_cost(
+                    cache,
                     system,
                     &refueled_ship,
                     current.body_idx,
                     neighbor,
                     depart_time,
-                );
-
-                // Pick the best affordable option based on metric
-                let best_option = options.into_iter().filter(|o| o.affordable).min_by(|a, b| {
-                    let key_a = match metric {
-                        RouteMetric::Fastest => a.travel_time,
-                        RouteMetric::Cheapest => a.fuel_required,
-                    };
-                    let key_b = match metric {
-                        RouteMetric::Fastest => b.travel_time,
-                        RouteMetric::Cheapest => b.fuel_required,
-                    };
-                    key_a.partial_cmp(&key_b).unwrap_or(Ordering::Equal)
-                });
-
-                let Some(option) = best_option else {
+                ) else {
                     continue;
                 };
+                if !affordable {
+                    continue;
+                }
 
-                let arrival_time = depart_time + option.travel_time;
-                let fuel_cost = option.fuel_required;
+                let arrival_time = depart_time + travel_time;
                 let refuel_cost = fuel_cost * 0.5; // 0.5 cr/kg fuel price
 
                 let hop_cost = match metric {
-                    RouteMetric::Fastest => option.travel_time + wait,
+                    RouteMetric::Fastest => travel_time + wait,
                     RouteMetric::Cheapest => fuel_cost,
                 };
                 let new_g = current.g_cost + hop_cost;
@@ -280,17 +300,16 @@ pub fn find_route_with_config(
                 let h = heuristic(system, neighbor, to, arrival_time);
                 let new_f = new_g + h;
 
-                let hop = RouteHop {
+                let cost_hop = CostHop {
                     body_idx: neighbor,
                     departure_time: depart_time,
                     arrival_time,
-                    transfer: option,
                     fuel_cost,
-                    refuel_cost,
                 };
+                let _ = refuel_cost; // used when materializing
 
                 let mut new_hops = current.hops.clone();
-                new_hops.push(hop);
+                new_hops.push(cost_hop);
 
                 open.push(AStarNode {
                     body_idx: neighbor,
@@ -303,7 +322,35 @@ pub fn find_route_with_config(
         }
     }
 
-    None
+    // Materialize the winning route with full transfer options
+    let cost_hops = winning_hops?;
+    let mut full_hops = Vec::with_capacity(cost_hops.len());
+    let mut prev_body = from;
+    for ch in &cost_hops {
+        let mut options = planner::quick_transfers(
+            cache,
+            system,
+            &refueled_ship,
+            prev_body,
+            ch.body_idx,
+            ch.departure_time,
+        );
+        (!options.is_empty()).then_some(())?;
+        // Prefer affordable; fall back to first available
+        let idx = options.iter().position(|o| o.affordable).unwrap_or(0);
+        let transfer = options.swap_remove(idx);
+        full_hops.push(RouteHop {
+            body_idx: ch.body_idx,
+            departure_time: ch.departure_time,
+            arrival_time: ch.arrival_time,
+            fuel_cost: ch.fuel_cost,
+            refuel_cost: ch.fuel_cost * 0.5,
+            transfer,
+        });
+        prev_body = ch.body_idx;
+    }
+
+    Some(Route::from_hops(full_hops))
 }
 
 /// Pick the cheapest affordable option and wrap it as a single-hop Route.
@@ -417,7 +464,7 @@ mod tests {
     fn test_heuristic_admissible() {
         // Heuristic should be <= actual transfer time for admissibility
         let (system, ship) = tutorial_system_and_ship();
-        let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0 * 365.0 * 3.0, 600.0);
+        let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0 * 365.0, 1800.0);
         let options = planner::quick_transfers(&cache, &system, &ship, 1, 2, 0.0);
         let fastest = options.iter().map(|o| o.travel_time).fold(f64::INFINITY, f64::min);
         let h = heuristic(&system, 1, 2, 0.0);

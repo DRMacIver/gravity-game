@@ -221,13 +221,15 @@ fn slingshot_score_vec(v: &[f64]) -> f64 {
     let sling_fuel = slingshots.first().map_or(f64::INFINITY, |o| o.fuel_required);
     let direct_fuel = direct.first().map_or(f64::INFINITY, |o| o.fuel_required);
 
-    // Cap infinite values so gradient still works
-    let cap = ship.fuel * 5.0;
+    compute_score(sling_fuel, direct_fuel, ship.fuel)
+}
+
+/// Pure scoring logic: positive when direct > ship fuel AND sling < ship fuel.
+fn compute_score(sling_fuel: f64, direct_fuel: f64, ship_fuel: f64) -> f64 {
+    let cap = ship_fuel * 5.0;
     let d = direct_fuel.min(cap);
     let s = sling_fuel.min(cap);
-
-    // Positive when direct > ship.fuel AND sling < ship.fuel
-    (d - ship.fuel) / ship.fuel + (ship.fuel - s) / ship.fuel
+    (d - ship_fuel) / ship_fuel + (ship_fuel - s) / ship_fuel
 }
 
 /// Generic gradient ascent using forward finite-difference gradients.
@@ -340,15 +342,23 @@ pub fn sweep_parameter(
 /// 2. Fuel fraction sweep — for the best geometry, sweep fuel fraction
 ///    to maximize the margin between slingshot and direct affordability.
 pub fn optimize_slingshot(initial: &ScenarioParams, max_evals: usize) -> ScenarioParams {
-    let mut best = initial.to_vec();
-    let mut best_score = slingshot_score_vec(&best);
+    optimize_with_scorer(initial, max_evals, &slingshot_score_vec)
+}
 
-    random_search(&mut best, &mut best_score, &SLINGSHOT_BOUNDS, max_evals, &slingshot_score_vec);
+fn optimize_with_scorer(
+    initial: &ScenarioParams,
+    max_evals: usize,
+    score_fn: &dyn Fn(&[f64]) -> f64,
+) -> ScenarioParams {
+    let mut best = initial.to_vec();
+    let mut best_score = score_fn(&best);
+
+    random_search(&mut best, &mut best_score, &SLINGSHOT_BOUNDS, max_evals, score_fn);
 
     let fi = 5; // fuel_fraction index
     let (lo, hi) = SLINGSHOT_BOUNDS[fi];
     let sweep_steps = max_evals.min(20);
-    sweep_parameter(&mut best, &mut best_score, fi, lo, hi, sweep_steps, &slingshot_score_vec);
+    sweep_parameter(&mut best, &mut best_score, fi, lo, hi, sweep_steps, score_fn);
 
     ScenarioParams::from_vec(&best)
 }
@@ -457,5 +467,28 @@ mod tests {
         sweep_parameter(&mut best, &mut best_score, 0, 0.0, 6.0, 20, &scorer);
         assert!(best_score > scorer(&[0.0]));
         assert!((best[0] - 3.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn test_optimize_with_scorer() {
+        // Mock scorer: peaks at fuel_fraction=0.7 (index 5)
+        let scorer = |v: &[f64]| -(v[5] - 0.7).powi(2);
+        let initial = ScenarioParams::default();
+        let result = optimize_with_scorer(&initial, 5, &scorer);
+        assert!(result.fuel_fraction > 0.0);
+    }
+
+    #[test]
+    fn test_compute_score_sling_cheaper() {
+        // Sling cheaper than direct → positive contribution from sling
+        let score = compute_score(500.0, 2000.0, 1000.0);
+        assert!(score > 0.0);
+    }
+
+    #[test]
+    fn test_compute_score_caps_infinite() {
+        // Infinite costs get capped to 5× ship fuel
+        let score = compute_score(f64::INFINITY, f64::INFINITY, 1000.0);
+        assert!(score.is_finite());
     }
 }

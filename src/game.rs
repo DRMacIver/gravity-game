@@ -9,7 +9,7 @@ use crate::orbit::AU;
 use crate::orrery::Orrery;
 use crate::planner::{self, PlannerConfig};
 use crate::rng::Rng;
-use crate::route::{find_route, Route, RouteMetric};
+use crate::route::{find_route_with_cache, Route, RouteConfig, RouteMetric};
 use crate::ship::{Ship, ShipConfig, UpgradeType};
 use crate::transfer::TransferOption;
 use crate::world::{SolarSystem, WorldConfig};
@@ -532,7 +532,8 @@ impl Game {
                 let body_pos = self.orrery.body_position(to);
                 let arrival_error = trajectory_end.distance(body_pos);
                 let body_r = body_pos.length().max(1.0);
-                assert!(arrival_error / body_r < 0.15);
+                let error_ratio = arrival_error / body_r;
+                assert!(error_ratio < 0.15);
 
                 debug!("Arrived at body {to}");
                 let dest = to;
@@ -628,9 +629,13 @@ impl Game {
         // Try to compute a trajectory preview using the ephemeris-backed planner
         if let Some(docked) = self.docked_at {
             if docked != dest_idx {
-                let horizon = 86_400.0 * 365.0 * 3.0;
-                let cache =
-                    EphemerisCache::precompute(&self.system, self.time, self.time + horizon, 600.0);
+                let horizon = 86_400.0 * 365.0;
+                let cache = EphemerisCache::precompute(
+                    &self.system,
+                    self.time,
+                    self.time + horizon,
+                    1800.0,
+                );
                 let options = planner::quick_transfers(
                     &cache,
                     &self.system,
@@ -648,13 +653,37 @@ impl Game {
 
     /// Plan a multi-hop route to a destination. Computes both fastest and cheapest.
     pub fn plan_route(&mut self, to_idx: usize) {
+        let horizon = 86_400.0 * 365.0 * 2.0;
+        let cache =
+            EphemerisCache::precompute(&self.system, self.time, self.time + horizon, 43_200.0);
+        self.plan_route_with_cache(to_idx, &cache);
+    }
+
+    fn plan_route_with_cache(&mut self, to_idx: usize, cache: &EphemerisCache) {
         let Some(from) = self.docked_at else {
             return;
         };
-        let fastest =
-            find_route(&self.system, &self.ship, from, to_idx, self.time, RouteMetric::Fastest);
-        let cheapest =
-            find_route(&self.system, &self.ship, from, to_idx, self.time, RouteMetric::Cheapest);
+        let config = RouteConfig::default();
+        let fastest = find_route_with_cache(
+            &self.system,
+            &self.ship,
+            from,
+            to_idx,
+            self.time,
+            RouteMetric::Fastest,
+            &config,
+            cache,
+        );
+        let cheapest = find_route_with_cache(
+            &self.system,
+            &self.ship,
+            from,
+            to_idx,
+            self.time,
+            RouteMetric::Cheapest,
+            &config,
+            cache,
+        );
         self.fastest_route = fastest;
         self.cheapest_route = cheapest;
 
@@ -715,7 +744,7 @@ impl Game {
                 let affordable = options.iter().filter(|o| o.affordable).count();
                 debug!("Transfer options: {} total, {affordable} affordable", options.len());
                 if affordable == 0 {
-                    self.plan_route(body_idx);
+                    self.plan_route_with_cache(body_idx, &cache);
                     if self.planned_route.is_some() {
                         let hop_count = self.planned_route.as_ref().map_or(0, |r| r.hops.len());
                         self.notify(
@@ -1163,8 +1192,9 @@ impl Game {
         let mut by_fuel: Vec<SuggestedTransfer> = Vec::new();
 
         // Build a shared ephemeris cache for all destination evaluations
-        let horizon = 86_400.0 * 365.0 * 3.0;
-        let cache = EphemerisCache::precompute(&self.system, self.time, self.time + horizon, 600.0);
+        let horizon = 86_400.0 * 365.0;
+        let cache =
+            EphemerisCache::precompute(&self.system, self.time, self.time + horizon, 1800.0);
 
         for &idx in &inhabited {
             if idx == docked {

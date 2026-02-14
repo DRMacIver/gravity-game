@@ -91,12 +91,10 @@ impl Trajectory {
         self.waypoints.last().copied().unwrap_or(DVec2::ZERO)
     }
 
-    /// Create a trajectory from raw waypoints (test/debug/gui builds only).
+    /// Create a trajectory from raw waypoints.
     ///
-    /// This bypasses physics simulation — only for test harness and binary
-    /// test code (screenshot tests). Not available in non-gui release builds.
-    /// Assumes uniform time spacing.
-    #[cfg(any(test, debug_assertions, feature = "gui"))]
+    /// Used by the planner for placeholder trajectories before final simulation,
+    /// and by test/screenshot code. Assumes uniform time spacing.
     pub fn from_waypoints(waypoints: Vec<DVec2>, travel_time: f64) -> Self {
         let time_fractions = uniform_time_fractions(waypoints.len());
         Self { waypoints, travel_time, time_fractions }
@@ -1521,6 +1519,7 @@ mod tests {
         // Via body with very small mass → tiny SOI. The N-body trajectory
         // deviates enough from the star-only Lambert aim that the closest
         // approach exceeds 2×SOI, triggering the early return.
+        // Asteroid at 1.5 AU (close to origin) keeps leg 1 short and test fast.
         use crate::orbit::OrbitalElements;
         use crate::ship::Ship;
         use crate::world::{Body, BodyType, SolarSystem};
@@ -1555,7 +1554,7 @@ mod tests {
                 radius: 1e4,
                 body_type: BodyType::Rocky,
                 parent: Some(0),
-                orbit: Some(OrbitalElements::circular(5.0 * AU, 1.0, star_mass)),
+                orbit: Some(OrbitalElements::circular(1.5 * AU, 1.0, star_mass)),
                 inhabited: false,
                 settlement: None,
                 market: None,
@@ -1585,6 +1584,7 @@ mod tests {
     #[test]
     fn test_slingshot_leg2_convergence_failure() {
         // Destination at 0.02 AU — too close to star for leg 2 Lambert to converge.
+        // Giant at 1.5 AU (close to origin) to keep leg 1 short and test fast.
         use crate::orbit::OrbitalElements;
         use crate::ship::Ship;
         use crate::world::{Body, BodyType, SolarSystem};
@@ -1619,7 +1619,7 @@ mod tests {
                 radius: 7e7,
                 body_type: BodyType::GasGiant,
                 parent: Some(0),
-                orbit: Some(OrbitalElements::circular(5.0 * AU, 1.0, star_mass)),
+                orbit: Some(OrbitalElements::circular(1.5 * AU, 1.0, star_mass)),
                 inhabited: false,
                 settlement: None,
                 market: None,
