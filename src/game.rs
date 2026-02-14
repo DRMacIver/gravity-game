@@ -498,7 +498,7 @@ impl Game {
             let threshold = (shortest * 0.01).clamp(86_400.0, 864_000.0);
             if (self.time - *computed_at).abs() > threshold {
                 let from = self.docked_at.unwrap_or(0);
-                let planner_config = PlannerConfig::default();
+                let planner_config = PlannerConfig::default().for_transfer(&self.system, from, to);
                 let cache = EphemerisCache::precompute(
                     &self.system,
                     self.time,
@@ -725,7 +725,8 @@ impl Game {
                 self.clear_highlight();
                 let name = self.system.bodies[body_idx].name.clone();
                 debug!("Selecting destination: {name} (body {body_idx})");
-                let planner_config = PlannerConfig::default();
+                let planner_config =
+                    PlannerConfig::default().for_transfer(&self.system, docked, body_idx);
                 let cache = EphemerisCache::precompute(
                     &self.system,
                     self.time,

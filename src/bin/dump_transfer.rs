@@ -1,13 +1,22 @@
 //! Dump orbit and transfer trajectory data as JSON for verification.
-use gravity_game::test_harness::{compute_transfers, Game};
+use gravity_game::test_support::{planner_quick_transfers, EphemerisCache, Game};
 
 const AU: f64 = 1.496e11;
 const G: f64 = 6.674e-11;
+/// Five years of ephemeris coverage for transfer planning.
+const FIVE_YEARS: f64 = 5.0 * 365.25 * 86400.0;
 
-fn dump_scenario(name: &str, game: &Game, from_idx: usize, to_idx: usize, time: f64) {
+fn dump_scenario(
+    name: &str,
+    game: &Game,
+    cache: &EphemerisCache,
+    from_idx: usize,
+    to_idx: usize,
+    time: f64,
+) {
     let system = &game.system;
     let ship = &game.ship;
-    let options = compute_transfers(system, ship, from_idx, to_idx, time);
+    let options = planner_quick_transfers(cache, system, ship, from_idx, to_idx, time);
 
     let from_pos = system.body_position(from_idx, time);
     let to_pos = system.body_position(to_idx, time);
@@ -115,6 +124,7 @@ fn dump_scenario(name: &str, game: &Game, from_idx: usize, to_idx: usize, time: 
 
 fn main() {
     let game = Game::new(42);
+    let cache = EphemerisCache::precompute(&game.system, 0.0, FIVE_YEARS, 86_400.0);
     let inhabited = game.system.inhabited_indices();
 
     println!("{{");
@@ -122,21 +132,22 @@ fn main() {
     println!("  \"scenarios\": [");
 
     // Scenario 1: First two inhabited bodies
-    dump_scenario("inhabited_pair", &game, inhabited[0], inhabited[1], 0.0);
+    dump_scenario("inhabited_pair", &game, &cache, inhabited[0], inhabited[1], 0.0);
     println!(",");
 
     // Scenario 2: Reverse direction
-    dump_scenario("inhabited_reverse", &game, inhabited[1], inhabited[0], 0.0);
+    dump_scenario("inhabited_reverse", &game, &cache, inhabited[1], inhabited[0], 0.0);
     println!(",");
 
     // Scenario 3: First and third inhabited
-    dump_scenario("inhabited_far", &game, inhabited[0], inhabited[2], 0.0);
+    dump_scenario("inhabited_far", &game, &cache, inhabited[0], inhabited[2], 0.0);
     println!(",");
 
     // Scenario 4: Different seed
     let game2 = Game::new(99);
+    let cache2 = EphemerisCache::precompute(&game2.system, 0.0, FIVE_YEARS, 86_400.0);
     let inhabited2 = game2.system.inhabited_indices();
-    dump_scenario("seed_99", &game2, inhabited2[0], inhabited2[1], 0.0);
+    dump_scenario("seed_99", &game2, &cache2, inhabited2[0], inhabited2[1], 0.0);
     println!();
 
     println!("  ]");

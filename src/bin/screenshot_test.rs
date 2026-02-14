@@ -2383,7 +2383,7 @@ async fn phase_text_overlap(screenshots: &mut Vec<Snapshot>) {
 
 async fn phase_slingshot_flyby(screenshots: &mut Vec<Snapshot>) {
     use gravity_game::test_harness::{
-        build_slingshot_scenario, compute_slingshot_transfers, Orrery,
+        build_slingshot_scenario, plan_route, EphemerisCache, Orrery, PlannerConfig,
     };
 
     let input = InputState::empty(0.016);
@@ -2394,9 +2394,18 @@ async fn phase_slingshot_flyby(screenshots: &mut Vec<Snapshot>) {
     let to_idx = 3; // Frontier Post
     let via_idx = 2; // Jove (GasGiant)
 
-    // Compute slingshot transfer
-    let options =
-        compute_slingshot_transfers(&game.system, &game.ship, from_idx, to_idx, game.time);
+    // Compute slingshot transfer via planner (fast config with coarse ephemeris)
+    let mut config = PlannerConfig::coverage().for_transfer(&game.system, from_idx, to_idx);
+    config.ephemeris_dt = 43_200.0; // 12-hour steps for speed
+    let cache = EphemerisCache::precompute(
+        &game.system,
+        game.time,
+        game.time + config.horizon,
+        config.ephemeris_dt,
+    );
+    let all_options =
+        plan_route(&game.system, &game.ship, from_idx, to_idx, game.time, &cache, &config);
+    let options: Vec<_> = all_options.into_iter().filter(|o| o.via_body.is_some()).collect();
     assert!(!options.is_empty());
 
     let option = &options[0];

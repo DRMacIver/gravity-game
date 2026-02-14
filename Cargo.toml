@@ -18,7 +18,6 @@ required-features = ["gui"]
 [[bin]]
 name = "dump-transfer"
 path = "src/bin/dump_transfer.rs"
-required-features = ["gui"]
 
 [[bin]]
 name = "screenshot-test"
@@ -28,11 +27,6 @@ required-features = ["gui"]
 [[bin]]
 name = "optimize-scenario"
 path = "src/bin/optimize_scenario.rs"
-
-# Diagnostic/debugging binaries — not covered by tests
-[[bin]]
-name = "slingshot-diagnostic"
-path = "src/diagnostics/slingshot_diagnostic.rs"
 
 [features]
 default = []

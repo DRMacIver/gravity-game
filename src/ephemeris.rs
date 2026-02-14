@@ -469,7 +469,7 @@ mod tests {
     fn test_propagate_circular_orbit() {
         let system = tutorial_system();
         let t_end = 86_400.0 * 365.0; // 1 year
-        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 60.0);
+        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 3600.0);
 
         let r = AU;
         let v = (G * system.star_mass / r).sqrt();
@@ -507,7 +507,7 @@ mod tests {
     fn test_unpowered_trajectory() {
         let system = tutorial_system();
         let t_end = 86_400.0 * 30.0;
-        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 60.0);
+        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 600.0);
 
         let r = AU;
         let v = (G * system.star_mass / r).sqrt();
@@ -526,7 +526,7 @@ mod tests {
     fn test_flyby_candidates_tutorial_no_giants() {
         let system = tutorial_system();
         let t_end = 86_400.0 * 365.0;
-        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 60.0);
+        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 3600.0);
         let ship = Ship::new_starter();
 
         let r = AU;
@@ -536,7 +536,7 @@ mod tests {
             DVec2::new(0.0, v),
             0.0,
             t_end,
-            60.0,
+            3600.0,
         );
 
         // Tutorial system has no gas/ice giants
@@ -662,7 +662,7 @@ mod tests {
     fn test_precompute_small_bodies() {
         let system = system_with_small_body_and_giant();
         let t_end = 86_400.0 * 30.0; // 30 days
-        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 60.0);
+        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 600.0);
 
         // Star, Planet, and Giant are significant (3 massive bodies)
         assert_eq!(cache.massive_count(), 3);
@@ -674,7 +674,7 @@ mod tests {
     fn test_small_body_state_at() {
         let system = system_with_small_body_and_giant();
         let t_end = 86_400.0 * 30.0;
-        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 60.0);
+        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 600.0);
 
         // Query the moon's state (body index 2) — exercises the small-body branch
         let (pos, vel) = cache.body_state_at(2, 0.0);

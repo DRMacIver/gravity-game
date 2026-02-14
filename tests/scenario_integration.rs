@@ -1,10 +1,22 @@
 //! Slow correctness tests for scenario gameplay.
 //!
-//! These tests exercise the full transfer computation pipeline
+//! These tests exercise the planner-based transfer pipeline
 //! and are too expensive for the coverage test suite.
 
 use gravity_game::scenario_data::load_slingshot_params;
 use gravity_game::test_support::*;
+
+/// Helper: compute transfer options via the planner for the slingshot scenario.
+fn plan_slingshot_transfers(game: &Game) -> Vec<TransferOption> {
+    let config = PlannerConfig::default().for_transfer(&game.system, 1, 3);
+    let cache = EphemerisCache::precompute(
+        &game.system,
+        game.time,
+        game.time + config.horizon,
+        config.ephemeris_dt,
+    );
+    planner_plan_route(&game.system, &game.ship, 1, 3, game.time, &cache, &config)
+}
 
 #[test]
 fn test_slingshot_scenario_geometry() {
@@ -31,16 +43,16 @@ fn test_slingshot_scenario_has_slingshot_option() {
     let game = build_slingshot_scenario();
     assert_eq!(game.system.bodies[2].body_type, BodyType::GasGiant);
     assert!(game.system.bodies[2].orbit.is_some());
-    let options = compute_slingshot_transfers(&game.system, &game.ship, 1, 3, 0.0);
-    assert!(!options.is_empty());
-    assert!(options[0].label.contains("Jove"));
+    let options = plan_slingshot_transfers(&game);
+    let slingshot = options.iter().find(|o| o.via_body.is_some()).expect("no slingshot option");
+    assert!(slingshot.label.contains("Jove"));
 }
 
 #[test]
 fn test_slingshot_scenario_has_direct_option() {
     let game = build_slingshot_scenario();
-    let options = compute_transfers(&game.system, &game.ship, 1, 3, 0.0);
-    assert!(!options.is_empty());
+    let options = plan_slingshot_transfers(&game);
+    assert!(options.iter().any(|o| o.via_body.is_none()));
 }
 
 #[test]
@@ -89,11 +101,10 @@ fn test_slingshot_scenario_select_destination_includes_slingshots() {
 #[test]
 fn test_slingshot_is_cheapest() {
     let game = build_slingshot_scenario();
-    let direct = compute_transfers(&game.system, &game.ship, 1, 3, 0.0);
-    let slingshots = compute_slingshot_transfers(&game.system, &game.ship, 1, 3, 0.0);
-    let cheapest_direct = direct.first().unwrap();
+    let options = plan_slingshot_transfers(&game);
+    let cheapest_direct = options.iter().find(|o| o.via_body.is_none()).unwrap();
     assert!(!cheapest_direct.affordable);
-    let cheapest_slingshot = slingshots.first().unwrap();
+    let cheapest_slingshot = options.iter().find(|o| o.via_body.is_some()).unwrap();
     assert!(cheapest_slingshot.affordable);
     assert!(cheapest_slingshot.fuel_required < game.ship.fuel);
 }
@@ -103,10 +114,11 @@ fn test_slingshot_scenario_full_playthrough() {
     let mut game = build_slingshot_scenario();
     assert_eq!(game.docked_at, Some(1));
 
-    let direct = compute_transfers(&game.system, &game.ship, 1, 3, 0.0);
-    let slingshots = compute_slingshot_transfers(&game.system, &game.ship, 1, 3, 0.0);
-    assert!(!direct.first().unwrap().affordable);
-    assert!(slingshots.first().unwrap().affordable);
+    let options = plan_slingshot_transfers(&game);
+    let cheapest_direct = options.iter().find(|o| o.via_body.is_none()).unwrap();
+    assert!(!cheapest_direct.affordable);
+    let cheapest_slingshot = options.iter().find(|o| o.via_body.is_some()).unwrap();
+    assert!(cheapest_slingshot.affordable);
 
     game.select_destination(3);
 

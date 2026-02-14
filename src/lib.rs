@@ -159,12 +159,10 @@ pub mod test_support {
 
     // --- transfer ---
     pub use crate::transfer::{
-        compute_single_slingshot, compute_slingshot_transfers, compute_transfers,
         correct_departure_for_nbody, departure_velocity, escape_delta_v, find_min_energy_time,
-        integrate_endpoint, integrate_velocity, newton_lambert, orrery_body_position_at,
-        prograde_direction, simulate_endpoint_nbody, simulate_transfer, simulate_with_orrery,
-        solve_lambert, star_orbiting_ancestor, BurnMarker, Trajectory, TransferOption,
-        MAX_SAMPLE_DT, NUM_SAMPLES,
+        integrate_endpoint, integrate_velocity, newton_lambert, prograde_direction,
+        simulate_endpoint_nbody, simulate_transfer, simulate_with_orrery, solve_lambert,
+        star_orbiting_ancestor, BurnMarker, Trajectory, TransferOption, MAX_SAMPLE_DT, NUM_SAMPLES,
     };
 
     // --- orrery ---
@@ -232,6 +230,7 @@ pub mod test_support {
 pub mod test_harness {
     pub use crate::economy::EconomyConfig;
     pub use crate::economy::{Market, ProcessingRecipe, Resource, SettlementType};
+    pub use crate::ephemeris::EphemerisCache;
     pub use crate::game::{
         Camera, DragState, Game, GameConfig, GameState, Modal, NewGameSettings, NotificationLevel,
         PendingTrade, SuggestedTransfer, UiPanel,
@@ -239,6 +238,7 @@ pub mod test_harness {
     pub use crate::input_state::InputState;
     pub use crate::orbit::AU;
     pub use crate::orrery::Orrery;
+    pub use crate::planner::{plan_route, PlannerConfig};
     pub use crate::render::{
         drain_text_rects, draw_arrowhead, draw_main_menu, draw_new_game_config, draw_scenario_list,
         init_font, menu_button, run_game_frame, set_collect_text_rects, text_width, wrap_text,
@@ -248,9 +248,7 @@ pub mod test_harness {
     pub use crate::scenario::{build_slingshot_scenario, scenarios, Scenario};
     pub use crate::ship::ShipConfig;
     pub use crate::ship_position::ShipPosition;
-    pub use crate::transfer::{
-        compute_slingshot_transfers, compute_transfers, BurnMarker, Trajectory, TransferOption,
-    };
+    pub use crate::transfer::{BurnMarker, Trajectory, TransferOption};
     pub use crate::world::{BodyType, SolarSystem, WorldConfig};
     pub use crate::{step_app, window_conf, AppScreen};
 }

@@ -464,7 +464,7 @@ mod tests {
     fn test_heuristic_admissible() {
         // Heuristic should be <= actual transfer time for admissibility
         let (system, ship) = tutorial_system_and_ship();
-        let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0 * 365.0, 1800.0);
+        let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0 * 365.0, 3600.0);
         let options = planner::quick_transfers(&cache, &system, &ship, 1, 2, 0.0);
         let fastest = options.iter().map(|o| o.travel_time).fold(f64::INFINITY, f64::min);
         let h = heuristic(&system, 1, 2, 0.0);

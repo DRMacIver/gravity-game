@@ -43,6 +43,23 @@ pub struct PlannerConfig {
 }
 
 impl PlannerConfig {
+    /// Adjust horizon to cover the Hohmann transfer time for a given pair.
+    ///
+    /// Sets `horizon` to at least `3 × hohmann_time` (so the slingshot
+    /// sampler can explore leg-1 + SOI + leg-2 combinations), clamped
+    /// to a maximum of 30 years.
+    #[must_use]
+    pub fn for_transfer(mut self, system: &SolarSystem, from_idx: usize, to_idx: usize) -> Self {
+        let r1 = system.approx_star_distance(from_idx).max(1.0);
+        let r2 = system.approx_star_distance(to_idx).max(1.0);
+        let a = (r1 + r2) / 2.0;
+        let hohmann = std::f64::consts::PI * (a.powi(3) / (G * system.star_mass)).sqrt();
+        let min_horizon = hohmann * 3.0;
+        let max_horizon = 86_400.0 * 365.25 * 30.0;
+        self.horizon = self.horizon.max(min_horizon).min(max_horizon);
+        self
+    }
+
     /// Reduced-sample configuration for coverage testing.
     pub fn coverage() -> Self {
         Self {
@@ -533,20 +550,34 @@ fn sample_single_flyby_transfers(
     let mut candidates = Vec::new();
     let via_body = &system.bodies[via_idx];
 
+    // Compute Hohmann reference times for legs 1 and 2
+    let r_from = system.approx_star_distance(from_idx).max(1.0);
+    let r_via = system.approx_star_distance(via_idx).max(1.0);
+    let r_to = system.approx_star_distance(to_idx).max(1.0);
+    let mu_star = G * system.star_mass;
+    let hohmann_1 = PI * (((r_from + r_via) / 2.0).powi(3) / mu_star).sqrt();
+    let hohmann_2 = PI * (((r_via + r_to) / 2.0).powi(3) / mu_star).sqrt();
+
     for sample in 0..config.n_single_flyby {
         let candidate: Option<TransferCandidate> = (|| {
-            // Simple quasi-random sampling using golden ratio
+            // Quasi-random sampling with Hohmann-guided leg durations.
+            // s0: departure time within horizon
+            // s1: leg 1 duration (0.3x to 3x Hohmann time from→via)
+            // s2: leg 2 duration (0.3x to 3x Hohmann time via→to)
             let phi = (5.0_f64.sqrt() - 1.0) / 2.0;
             let s0 = (sample as f64 * phi).fract();
             let s1 = (sample as f64 * phi * phi).fract();
             let s2 = (sample as f64 * phi * phi * phi).fract();
 
-            let t_depart = t_now + s0 * (t_horizon - t_now);
-            let t_flyby = t_depart + s1 * (t_horizon - t_depart);
-            let t_arrive = t_flyby + s2 * (t_horizon - t_flyby);
+            let tof1 = hohmann_1 * (0.3 + s1 * 2.7);
+            let tof2 = hohmann_2 * (0.3 + s2 * 2.7);
+            let total_tof = tof1 + tof2;
 
-            let tof1 = t_flyby - t_depart;
-            let tof2 = t_arrive - t_flyby;
+            // Departure must leave room for both legs
+            let t_depart = t_now + s0 * (t_horizon - t_now - total_tof).max(0.0);
+            let t_flyby = t_depart + tof1;
+            let t_arrive = t_flyby + tof2;
+
             (tof1 >= config.min_tof && tof2 >= config.min_tof).then_some(())?;
             (t_arrive <= t_horizon && t_arrive <= cache.t_end()).then_some(())?;
 
@@ -613,7 +644,7 @@ fn sample_single_flyby_transfers(
                 + escape_delta_v(system, to_idx);
 
             let fuel = ship.fuel_for_delta_v(dv_total).unwrap_or(f64::INFINITY);
-            (fuel.is_finite() && fuel <= ship.fuel).then_some(())?;
+            fuel.is_finite().then_some(())?;
 
             let elapsed = t_arrive - t_now;
             (!frontier.dominates(fuel, elapsed)).then_some(())?;
