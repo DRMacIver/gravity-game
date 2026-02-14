@@ -517,7 +517,7 @@ fn handle_body_click(game: &mut Game, mx: f32, my: f32, sw: f32, sh: f32) {
     let mut closest_dist = f64::MAX;
 
     for (i, _body) in game.system.bodies.iter().enumerate() {
-        let pos = game.orrery.body_position(i);
+        let pos = game.timeline.body_position(i, game.time);
         let (bx, by) = game.camera.world_to_screen(pos, sw, sh);
         let screen_dist = (mx - bx).hypot(my - by);
         let world_dist = click_world.distance(pos);
@@ -556,11 +556,10 @@ fn draw_system_map(game: &Game) {
         GameState::Docked => (None, None),
     };
 
-    // Draw orbits — use N-body orbit previews when available, fall back to Keplerian ellipses
+    // Draw orbits from timeline (smooth Hermite-interpolated points, no forced loop-closing)
     for (i, body) in game.system.bodies.iter().enumerate() {
-        if let (Some(orbit), Some(parent_idx)) = (&body.orbit, body.parent) {
+        if let Some(orbit) = &body.orbit {
             // Only draw if orbit is visible on screen
-            let parent_pos = game.orrery.body_position(parent_idx);
             let orbit_radius_px = (orbit.semi_major_axis / game.camera.zoom) as f32;
             if orbit_radius_px > 3.0 && orbit_radius_px < sw * 2.0 {
                 let is_highlighted_dest = game.highlighted_body == Some(i);
@@ -576,28 +575,15 @@ fn draw_system_map(game: &Game) {
                 } else {
                     ORBIT_DIM
                 };
-                let preview = game.orbit_previews.get(i);
-                if preview.is_some_and(|p| p.len() > 1) {
-                    draw_orbit_preview(preview.unwrap(), game, color);
-                } else {
-                    let (px, py) = game.camera.world_to_screen(parent_pos, sw, sh);
-                    draw_orbit_ellipse(
-                        px,
-                        py,
-                        orbit.semi_major_axis,
-                        orbit.eccentricity,
-                        orbit.argument_of_periapsis,
-                        game.camera.zoom,
-                        color,
-                    );
-                }
+                let points = game.timeline.orbit_points(i, game.time, orbit.period, 256);
+                draw_orbit_from_timeline(&points, game, color);
             }
         }
     }
 
     // Draw bodies
     for (i, body) in game.system.bodies.iter().enumerate() {
-        let pos = game.orrery.body_position(i);
+        let pos = game.timeline.body_position(i, game.time);
         let (bx, by) = game.camera.world_to_screen(pos, sw, sh);
 
         // Cull off-screen
@@ -705,79 +691,26 @@ fn draw_system_map(game: &Game) {
             draw_trajectory(hop.transfer.trajectory.waypoints(), game, route_color);
             draw_burn_markers(&hop.transfer.burns, game);
             // Draw marker at intermediate stop
-            let stop_pos = game.orrery.body_position(hop.body_idx);
+            let stop_pos = game.timeline.body_position(hop.body_idx, game.time);
             let (sx, sy) = game.camera.world_to_screen(stop_pos, sw, sh);
             draw_circle_lines(sx, sy, 8.0, 1.5, WARNING);
         }
     }
 }
 
-fn draw_orbit_preview(points: &[glam::DVec2], game: &Game, color: Color) {
+fn draw_orbit_from_timeline(points: &[glam::DVec2], game: &Game, color: Color) {
     let sw = screen_width();
     let sh = screen_height();
     for (idx, pair) in points.windows(2).enumerate() {
         let (x0, y0) = game.camera.world_to_screen(pair[0], sw, sh);
         let (x1, y1) = game.camera.world_to_screen(pair[1], sw, sh);
         draw_line(x0, y0, x1, y1, 2.0, color);
-        // Direction arrows every 16 segments
-        if idx % 16 == 8 {
+        // Direction arrows every 64 segments (4 arrows per 256-point orbit)
+        if idx % 64 == 32 {
             let dx = x1 - x0;
             let dy = y1 - y0;
             let mid_x = (x0 + x1) / 2.0;
             let mid_y = (y0 + y1) / 2.0;
-            draw_arrowhead(mid_x, mid_y, dx, dy, 8.0, color);
-        }
-    }
-}
-
-fn draw_orbit_ellipse(
-    cx: f32,
-    cy: f32,
-    semi_major: f64,
-    eccentricity: f64,
-    arg_peri: f64,
-    zoom: f64,
-    color: Color,
-) {
-    let segments = 64;
-    let a_px = (semi_major / zoom) as f32;
-    let b = semi_major * eccentricity.mul_add(-eccentricity, 1.0).sqrt();
-    let b_px = (b / zoom) as f32;
-    let c = semi_major * eccentricity;
-    let c_px = (c / zoom) as f32;
-
-    let cos_w = arg_peri.cos() as f32;
-    let sin_w = arg_peri.sin() as f32;
-
-    // Center of ellipse is offset from focus by c
-    let focus_offset_x = -c_px * cos_w;
-    let focus_offset_y = c_px * sin_w;
-
-    let ecx = cx + focus_offset_x;
-    let ecy = cy + focus_offset_y;
-
-    for i in 0..segments {
-        let t0 = (i as f32 / segments as f32) * 2.0 * std::f32::consts::PI;
-        let t1 = ((i + 1) as f32 / segments as f32) * 2.0 * std::f32::consts::PI;
-
-        let x0 = a_px * t0.cos();
-        let y0 = b_px * t0.sin();
-        let rx0 = x0 * cos_w - y0 * sin_w;
-        let ry0 = -(x0 * sin_w + y0 * cos_w);
-
-        let x1 = a_px * t1.cos();
-        let y1 = b_px * t1.sin();
-        let rx1 = x1 * cos_w - y1 * sin_w;
-        let ry1 = -(x1 * sin_w + y1 * cos_w);
-
-        draw_line(ecx + rx0, ecy + ry0, ecx + rx1, ecy + ry1, 2.0, color);
-
-        // Draw direction arrow every 16 segments (4 arrows per orbit)
-        if i % 16 == 8 {
-            let dx = rx1 - rx0;
-            let dy = ry1 - ry0;
-            let mid_x = (rx0 + rx1).mul_add(0.5, ecx);
-            let mid_y = (ry0 + ry1).mul_add(0.5, ecy);
             draw_arrowhead(mid_x, mid_y, dx, dy, 8.0, color);
         }
     }
@@ -875,7 +808,6 @@ fn draw_gravity_field(game: &Game) {
     let y_top = (f64::from(sh / 2.0)).mul_add(game.camera.zoom, game.camera.center.y);
     let y_bot = (f64::from(-sh / 2.0)).mul_add(game.camera.zoom, game.camera.center.y);
 
-    let orrery = &game.orrery;
     let dx = (x_max - x_min) / GRAVITY_GRID_W as f64;
     // Negative dy: grid row 0 = screen top = world y_top, row N = screen bottom = world y_bot
     let dy = (y_bot - y_top) / GRAVITY_GRID_H as f64;
@@ -895,7 +827,7 @@ fn draw_gravity_field(game: &Game) {
         for gx in 0..GRAVITY_GRID_W {
             let world_x = (gx as f64 + 0.5).mul_add(dx, x_min);
             let pos = glam::DVec2::new(world_x, world_y);
-            let a = orrery.gravity_at(pos).length();
+            let a = game.timeline.gravity_at(pos, game.time).length();
             let (r, g, b) = gravity_color(a, log_min, log_range);
             let base = (gy * GRAVITY_GRID_W + gx) * 4;
             pixels[base] = r;
@@ -1694,8 +1626,8 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
     let dest_name = game.system.bodies[to].name.clone();
     let settlement = game.system.bodies[to].settlement;
     let distance_au = game.docked_at.map(|d| {
-        let from = game.orrery.body_position(d);
-        let to_pos = game.orrery.body_position(to);
+        let from = game.timeline.body_position(d, game.time);
+        let to_pos = game.timeline.body_position(to, game.time);
         from.distance(to_pos) / AU
     });
 

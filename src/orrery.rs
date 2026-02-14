@@ -468,4 +468,21 @@ mod tests {
         let debug = format!("{orrery:?}");
         assert!(debug.contains("Orrery"));
     }
+
+    #[test]
+    fn test_passive_body_position() {
+        let system = SolarSystem::generate_with_config(42, &crate::world::WorldConfig::default());
+        let passive_idx = system
+            .bodies
+            .iter()
+            .position(|b| !is_significant(b.body_type, b.parent) && b.orbit.is_some());
+        if let Some(idx) = passive_idx {
+            let orrery = Orrery::new(&system, 0.0);
+            let pos = orrery.body_position(idx);
+            assert!(pos.length() > 0.0);
+            // Should be near the Keplerian position
+            let kep_pos = system.body_position(idx, 0.0);
+            assert!(pos.distance(kep_pos) < AU * 0.01);
+        }
+    }
 }

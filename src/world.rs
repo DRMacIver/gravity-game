@@ -98,6 +98,7 @@ pub fn scale_count(count: usize, scale: f64) -> usize {
     ((count as f64) * scale).round().max(0.0) as usize
 }
 
+#[derive(Clone)]
 pub struct SolarSystem {
     pub bodies: Vec<Body>,
     pub star_mass: f64,

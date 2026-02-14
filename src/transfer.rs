@@ -4,7 +4,6 @@ use glam::DVec2;
 
 use crate::orbit::{orbital_speed, propagate_kepler, stumpff_c, stumpff_s, G};
 use crate::orrery::Orrery;
-use crate::ship_position::ShipPosition;
 use crate::world::SolarSystem;
 
 /// A burn marker on a trajectory: position and delta-v vector.
@@ -162,7 +161,7 @@ pub struct TransferOption {
 /// Number of waypoint samples for trajectory rendering.
 /// IAS15 internally uses adaptive stepping for accuracy; this only controls
 /// how many points are recorded for display.
-pub const NUM_SAMPLES: i32 = 200;
+pub const NUM_SAMPLES: i32 = 500;
 /// Maximum time between waypoint samples for slingshot trajectories (~6 days).
 /// Ensures enough rendering resolution near the flyby.
 pub const MAX_SAMPLE_DT: f64 = 5e5;
@@ -593,11 +592,8 @@ pub fn simulate_transfer(
 /// Simulate under N-body gravity and return only the endpoint plus the
 /// target body's position at arrival.
 ///
-/// Uses [`ShipPosition::step`] so the ship uses `orrery.gravity_at()` with
-/// its `MIN_BODY_DISTANCE` clamp, avoiding the singularity when the ship
-/// starts at a body's exact position. The orrery bodies are advanced by
-/// REBOUND internally. Step count matches trajectory rendering resolution
-/// for consistency.
+/// Uses orrery gravity with Velocity Verlet integration for speed.
+/// Called many times by Newton-Raphson correction, so must be fast.
 pub fn simulate_endpoint_nbody(
     orrery: &Orrery,
     pos: DVec2,
@@ -608,11 +604,18 @@ pub fn simulate_endpoint_nbody(
 ) -> (DVec2, DVec2) {
     let dt = travel_time / f64::from(samples);
     let mut orrery = orrery.clone();
-    let mut ship = ShipPosition::new(pos, vel);
+    let mut cur_pos = pos;
+    let mut cur_vel = vel;
     for _ in 0..samples {
-        ship.step(&mut orrery, DVec2::ZERO, dt);
+        // Split Velocity Verlet
+        let accel = orrery.gravity_at(cur_pos);
+        cur_vel += accel * (dt * 0.5);
+        cur_pos += cur_vel * dt;
+        orrery.step(dt);
+        let accel_new = orrery.gravity_at(cur_pos);
+        cur_vel += accel_new * (dt * 0.5);
     }
-    (ship.position(), orrery.body_position(target_body))
+    (cur_pos, orrery.body_position(target_body))
 }
 
 /// Correct a departure velocity for N-body effects using Newton-Raphson.
@@ -684,16 +687,25 @@ pub fn correct_departure_for_nbody(
     vel
 }
 
+/// Offset a position from any body to avoid REBOUND close-encounter slowdown.
+///
+/// The ship often departs from a body's exact position. A zero-distance
+/// encounter would cause IAS15 to use microsecond timesteps. We offset by
+/// 10 Mm (~1.6 Earth radii) in the velocity direction. At AU scales this
+/// is ~7e-5 relative error — completely negligible for interplanetary
+/// trajectories.
+fn offset_from_bodies(pos: DVec2, vel: DVec2) -> DVec2 {
+    let dir = if vel.length_squared() > 1e-12 { vel.normalize() } else { DVec2::X };
+    pos + dir * 1e7
+}
+
 /// Simulate a trajectory under full N-body gravity via an Orrery.
 ///
-/// Returns (waypoints, `final_velocity`). Uses [`ShipPosition::step`] so
-/// that all ship physics goes through `orrery.gravity_at()` (with
-/// `MIN_BODY_DISTANCE` singularity protection). The orrery bodies are
-/// advanced by REBOUND internally.
+/// The ship is a massless REBOUND test particle integrated alongside all
+/// significant bodies via IAS15 adaptive stepping. Returns
+/// `(waypoints, final_velocity)`.
 ///
-/// The orrery is cloned so the caller's orrery is not advanced.
-///
-/// The orrery provides REBOUND-backed N-body gravity for all bodies.
+/// The orrery is cloned internally so the caller's orrery is not advanced.
 pub fn simulate_with_orrery(
     orrery: &Orrery,
     pos: DVec2,
@@ -701,17 +713,19 @@ pub fn simulate_with_orrery(
     travel_time: f64,
     samples: i32,
 ) -> (Vec<DVec2>, DVec2) {
+    let start_pos = offset_from_bodies(pos, vel);
+    let (mut sim, ship_idx) = orrery.sim_with_test_particle(start_pos, vel);
+    let t0 = sim.time();
     let dt = travel_time / f64::from(samples);
-    let mut orrery = orrery.clone();
-    let mut ship = ShipPosition::new(pos, vel);
     let mut waypoints = Vec::with_capacity(samples as usize + 1);
     waypoints.push(pos);
 
-    for _ in 0..samples {
-        ship.step(&mut orrery, DVec2::ZERO, dt);
-        waypoints.push(ship.position());
+    for i in 1..=samples {
+        sim.integrate(f64::from(i).mul_add(dt, t0));
+        sim.move_to_heliocentric();
+        waypoints.push(sim.particle_position(ship_idx));
     }
-    (waypoints, ship.velocity())
+    (waypoints, sim.particle_velocity(ship_idx))
 }
 
 #[cfg(test)]
@@ -772,7 +786,7 @@ mod tests {
         let (pos, vel) = hohmann_departure(AU, 2.0 * AU);
         let travel_time = 1e7;
         let waypoints = simulate_transfer(1.989e30, pos, vel, travel_time);
-        assert_eq!(waypoints.len(), 201);
+        assert_eq!(waypoints.len(), NUM_SAMPLES as usize + 1);
     }
 
     #[test]
@@ -1168,7 +1182,7 @@ mod tests {
         let e_start = v.powi(2) / 2.0 - G * star_mass / r;
         let final_pos = *waypoints.last().unwrap();
         let r_end = final_pos.length();
-        let dt = period / 200.0;
+        let dt = period / f64::from(NUM_SAMPLES);
         let prev_pos = waypoints[waypoints.len() - 2];
         let v_end = (final_pos - prev_pos).length() / dt;
         let e_end = v_end.powi(2) / 2.0 - G * star_mass / r_end;
@@ -1202,10 +1216,11 @@ mod tests {
         let a = -G * star_mass / (2.0 * energy);
         let period = 2.0 * std::f64::consts::PI * (a.powi(3) / (G * star_mass)).sqrt();
         let waypoints = simulate_transfer(star_mass, pos, vel, period);
-        let mid = waypoints[100];
+        let mid_idx = NUM_SAMPLES as usize / 2;
+        let mid = waypoints[mid_idx];
         let r_mid = mid.length();
-        let dt = period / 200.0;
-        let v_mid = (waypoints[101] - waypoints[99]).length() / (2.0 * dt);
+        let dt = period / f64::from(NUM_SAMPLES);
+        let v_mid = (waypoints[mid_idx + 1] - waypoints[mid_idx - 1]).length() / (2.0 * dt);
         let e_mid = v_mid.powi(2) / 2.0 - G * star_mass / r_mid;
         let rel_drift = (e_mid - energy).abs() / energy.abs();
         assert!(rel_drift < 0.02);

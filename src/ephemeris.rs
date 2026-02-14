@@ -256,7 +256,7 @@ impl EphemerisCache {
 
     /// Forward-propagate a state with impulsive burns under ephemeris gravity.
     ///
-    /// Uses split Velocity Verlet integration matching `ShipPosition::step()`.
+    /// Uses split Velocity Verlet integration with ephemeris-cached gravity.
     /// Burns are applied as instantaneous velocity changes at their scheduled times.
     /// Returns `(final_position, final_velocity, waypoints)`.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::while_float)]

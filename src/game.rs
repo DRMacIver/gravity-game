@@ -10,6 +10,7 @@ use crate::planner::{self, PlannerConfig};
 use crate::rng::Rng;
 use crate::route::{find_route_with_cache, Route, RouteConfig, RouteMetric};
 use crate::ship::{Ship, ShipConfig};
+use crate::timeline::WorldTimeline;
 use crate::transfer::TransferOption;
 use crate::world::{SolarSystem, WorldConfig};
 
@@ -272,11 +273,9 @@ pub struct Game {
     pub player_age: PlayerAge,
     /// The configuration used to create this game.
     pub config: GameConfig,
-    /// N-body orbit previews: predicted positions for each body (~64 samples).
-    /// Updated periodically; passive bodies use analytical orbits.
-    pub orbit_previews: Vec<Vec<DVec2>>,
-    /// Time at which orbit previews were last computed.
-    pub orbit_preview_time: f64,
+    /// Pre-computed body positions as Hermite splines.
+    /// Replaces per-frame orrery stepping and orbit preview system.
+    pub timeline: WorldTimeline,
 }
 
 #[allow(missing_docs)]
@@ -302,8 +301,10 @@ impl Game {
         let start = system.first_inhabited().unwrap_or(1);
         let rng = Rng::new(seed.wrapping_add(1000));
         let orrery = Orrery::new(&system, 0.0);
+        // 2-year horizon, dt=3600 (1-hour samples). Only massive bodies are
+        // REBOUND-integrated; passive bodies use analytical Keplerian orbits.
+        let timeline = WorldTimeline::new(&system, 0.0, 86_400.0 * 365.0 * 2.0, 3600.0);
 
-        let n_bodies = system.bodies.len();
         let mut game = Self {
             seed,
             system,
@@ -333,8 +334,7 @@ impl Game {
             is_tutorial: false,
             player_age: PlayerAge::default(),
             config,
-            orbit_previews: vec![vec![]; n_bodies],
-            orbit_preview_time: f64::NEG_INFINITY,
+            timeline,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -347,6 +347,7 @@ impl Game {
         let start = system.first_inhabited().unwrap_or(1);
         let rng = Rng::new(100);
         let orrery = Orrery::new(&system, 0.0);
+        let timeline = WorldTimeline::new(&system, 0.0, 86_400.0 * 365.0 * 2.0, 3600.0);
 
         let mut ship = Ship::new_starter();
         ship.fuel = ship.fuel_capacity; // Start with full fuel
@@ -356,7 +357,6 @@ impl Game {
         camera.zoom = AU * 4.0 / 600.0;
         camera.target_zoom = AU * 4.0 / 600.0;
 
-        let n_bodies = system.bodies.len();
         let mut game = Self {
             seed: 0,
             system,
@@ -386,8 +386,7 @@ impl Game {
             is_tutorial: true,
             player_age: PlayerAge::new(25.0),
             config: GameConfig::default(),
-            orbit_previews: vec![vec![]; n_bodies],
-            orbit_preview_time: f64::NEG_INFINITY,
+            timeline,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -404,61 +403,6 @@ impl Game {
         self.docked_at
             .and_then(|idx| self.system.bodies[idx].orbit.as_ref())
             .map_or(1.0, |orbit| orbit.period / 60.0)
-    }
-
-    /// Recompute N-body orbit previews for all significant bodies.
-    /// For passive bodies (moons), use analytical Keplerian orbits.
-    pub fn update_orbit_previews(&mut self) {
-        let n_samples = 64;
-        // Find the longest orbital period among significant bodies
-        let max_period = self
-            .system
-            .bodies
-            .iter()
-            .filter_map(|b| b.orbit.as_ref().map(|o| o.period))
-            .fold(0.0_f64, f64::max);
-        if max_period <= 0.0 {
-            return;
-        }
-
-        // Clone orrery and step forward to collect positions
-        let mut preview_orrery = self.orrery.clone();
-        let dt = max_period / f64::from(n_samples);
-
-        // Initialize: collect current positions
-        let n_bodies = self.system.bodies.len();
-        let mut previews: Vec<Vec<DVec2>> =
-            (0..n_bodies).map(|i| vec![preview_orrery.body_position(i)]).collect();
-
-        // Step forward and record positions
-        for _ in 1..n_samples {
-            preview_orrery.step(dt);
-            for (i, preview) in previews.iter_mut().enumerate() {
-                // For passive bodies, use analytical position relative to parent
-                let body = &self.system.bodies[i];
-                if let Some(orbit) = &body.orbit {
-                    if !crate::orrery::is_significant(body.body_type, body.parent) {
-                        let parent_idx = body.parent.unwrap_or(0);
-                        let parent_pos = preview_orrery.body_position(parent_idx);
-                        let t = preview_orrery.time();
-                        let rel_pos = orbit.position_at_time(t);
-                        preview.push(parent_pos + rel_pos);
-                        continue;
-                    }
-                }
-                preview.push(preview_orrery.body_position(i));
-            }
-        }
-
-        // Close the loop by appending the first point
-        for preview in &mut previews {
-            if let Some(&first) = preview.first() {
-                preview.push(first);
-            }
-        }
-
-        self.orbit_previews = previews;
-        self.orbit_preview_time = self.time;
     }
 
     /// # Panics
@@ -485,26 +429,14 @@ impl Game {
         self.time += game_dt;
         self.stats.play_time += dt;
 
-        // Step orrery with sub-stepping (1-hour max) to handle high time warp
-        let max_orrery_step = 3600.0;
-        let orrery_steps = (game_dt / max_orrery_step).ceil().max(1.0) as u32;
-        let orrery_dt = game_dt / f64::from(orrery_steps);
-        for _ in 0..orrery_steps {
-            self.orrery.step(orrery_dt);
-        }
-
         // Age the player
         self.player_age.advance(game_dt, 1.0);
 
-        // Refresh orbit previews periodically (when time drifts >1% of shortest period)
-        let shortest_period = self
-            .system
-            .bodies
-            .iter()
-            .filter_map(|b| b.orbit.as_ref().map(|o| o.period))
-            .fold(f64::MAX, f64::min);
-        if (self.time - self.orbit_preview_time).abs() > shortest_period * 0.01 {
-            self.update_orbit_previews();
+        // Extend timeline when within 50% of remaining buffer
+        let remaining = self.timeline.end_time() - self.time;
+        let year = 86_400.0 * 365.0;
+        if remaining < year {
+            self.timeline.extend(year);
         }
 
         // Recompute transfers if time has drifted too far from when they were computed
@@ -560,14 +492,12 @@ impl Game {
             }
 
             if *elapsed >= transfer.travel_time {
-                // The trajectory endpoint must be near where the orrery
-                // says the destination body actually is. The orrery has been
-                // advanced to arrival time by the sub-stepping loop above, so
-                // body_position(to) is the N-body-computed position. If this
-                // assertion fails, the ship didn't reach the destination and
-                // must not dock — allowing it would be teleportation.
+                // The trajectory endpoint must be near where the timeline
+                // says the destination body actually is at arrival time.
+                // If this assertion fails, the ship didn't reach the
+                // destination and must not dock — that would be teleportation.
                 let trajectory_end = transfer.trajectory.endpoint();
-                let body_pos = self.orrery.body_position(to);
+                let body_pos = self.timeline.body_position(to, self.time);
                 let arrival_error = trajectory_end.distance(body_pos);
                 let body_r = body_pos.length().max(1.0);
                 let error_ratio = arrival_error / body_r;
@@ -600,7 +530,7 @@ impl Game {
                 self.advance_route(dest);
 
                 // Focus camera on destination
-                self.camera.center = self.orrery.body_position(dest);
+                self.camera.center = self.timeline.body_position(dest, self.time);
             }
         }
     }
@@ -856,7 +786,9 @@ impl Game {
                 let frac = (*elapsed / transfer.travel_time).clamp(0.0, 1.0);
                 transfer.trajectory.position_at(frac)
             }
-            _ => self.docked_at.map_or(DVec2::ZERO, |idx| self.orrery.body_position(idx)),
+            _ => self
+                .docked_at
+                .map_or(DVec2::ZERO, |idx| self.timeline.body_position(idx, self.time)),
         }
     }
 
@@ -988,8 +920,9 @@ mod tests {
 
     /// Put a game directly into `TransferSelect` state without running physics.
     fn setup_game_in_transfer_select(game: &mut Game, to: usize) {
-        let from_pos = game.docked_at.map_or(DVec2::ZERO, |i| game.orrery.body_position(i));
-        let to_pos = game.orrery.body_position(to);
+        let from_pos =
+            game.docked_at.map_or(DVec2::ZERO, |i| game.timeline.body_position(i, game.time));
+        let to_pos = game.timeline.body_position(to, game.time);
         game.state = GameState::TransferSelect {
             to,
             options: vec![mock_transfer_option(from_pos, to_pos)],
@@ -1790,15 +1723,13 @@ mod tests {
     }
 
     #[test]
-    fn orbit_previews_no_orbits_does_nothing() {
-        let mut g = Game::new(42);
-        // Remove all orbits — only the star remains relevant
-        for body in &mut g.system.bodies {
-            body.orbit = None;
-        }
-        g.time = 999.0;
-        g.update_orbit_previews();
-        // Early return: orbit_preview_time should NOT be updated from NEG_INFINITY
-        assert!(g.orbit_preview_time.is_infinite());
+    fn timeline_extends_on_update() {
+        let mut g = setup_transit_game();
+        g.paused = false;
+        let old_end = g.timeline.end_time();
+        // Advance time close to end of timeline to trigger extension
+        g.time = 86_400.0f64.mul_add(-100.0, old_end);
+        g.update(0.01);
+        assert!(g.timeline.end_time() > old_end);
     }
 }

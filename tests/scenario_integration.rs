@@ -154,14 +154,14 @@ fn test_slingshot_scenario_full_playthrough() {
     game.time_warp = travel_time;
     game.update(1.001);
 
-    let orrery_body_pos = game.orrery.body_position(3);
-    let body_r = orrery_body_pos.length().max(1.0);
+    let timeline_body_pos = game.timeline.body_position(3, game.time);
+    let body_r = timeline_body_pos.length().max(1.0);
 
-    let orrery_error = trajectory_endpoint.distance(orrery_body_pos) / body_r;
+    let timeline_error = trajectory_endpoint.distance(timeline_body_pos) / body_r;
     assert!(
-        orrery_error < 0.15,
-        "trajectory endpoint is {:.1}% of orbital radius from orrery body position",
-        orrery_error * 100.0
+        timeline_error < 0.15,
+        "trajectory endpoint is {:.1}% of orbital radius from timeline body position",
+        timeline_error * 100.0
     );
 
     assert!(matches!(game.state, GameState::Docked));

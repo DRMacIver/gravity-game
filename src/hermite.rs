@@ -83,6 +83,36 @@ impl HermiteSamples {
         self.samples.last().map_or(0.0, |s| s.0)
     }
 
+    /// Append new samples and recompute the uniform-spacing flag.
+    ///
+    /// `new_samples` must be sorted and start after the current last sample.
+    pub fn append_samples(&mut self, new_samples: &[(f64, DVec2, DVec2)]) {
+        if new_samples.is_empty() {
+            return;
+        }
+        debug_assert!(
+            self.samples.is_empty() || new_samples[0].0 >= self.samples.last().unwrap().0,
+            "append_samples: new data must follow existing"
+        );
+        self.samples.extend_from_slice(new_samples);
+        // Re-detect uniform spacing
+        self.inv_dt = if self.samples.len() >= 3 {
+            let dt0 = self.samples[1].0 - self.samples[0].0;
+            let uniform = dt0 > 1e-15
+                && self.samples.windows(2).all(|w| {
+                    let dt = w[1].0 - w[0].0;
+                    (dt - dt0).abs() < dt0 * 1e-6
+                });
+            if uniform {
+                Some(1.0 / dt0)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+    }
+
     /// Evaluate position and velocity at time `t` via cubic Hermite interpolation.
     ///
     /// Clamps to the boundary samples if `t` is outside the sample range.
@@ -318,5 +348,58 @@ mod tests {
         let (p, v) = h.at(t);
         assert_eq!(p, DVec2::new(2.0, 0.0));
         assert_eq!(v, DVec2::new(0.0, 2.0));
+    }
+
+    #[test]
+    fn test_append_samples_extends_range() {
+        let initial = vec![
+            (0.0, DVec2::new(0.0, 0.0), DVec2::new(1.0, 0.0)),
+            (1.0, DVec2::new(1.0, 0.0), DVec2::new(1.0, 0.0)),
+        ];
+        let mut h = HermiteSamples::new(initial);
+        assert!((h.t_end() - 1.0).abs() < 1e-15);
+
+        let extension = vec![
+            (2.0, DVec2::new(2.0, 0.0), DVec2::new(1.0, 0.0)),
+            (3.0, DVec2::new(3.0, 0.0), DVec2::new(1.0, 0.0)),
+        ];
+        h.append_samples(&extension);
+        assert_eq!(h.len(), 4);
+        assert!((h.t_end() - 3.0).abs() < 1e-15);
+        let (p, _) = h.at(2.5);
+        assert!((p.x - 2.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_append_samples_empty_noop() {
+        let mut h = HermiteSamples::new(vec![(0.0, DVec2::new(0.0, 0.0), DVec2::new(1.0, 0.0))]);
+        h.append_samples(&[]);
+        assert_eq!(h.len(), 1);
+    }
+
+    #[test]
+    fn test_append_samples_nonuniform() {
+        let mut h = HermiteSamples::new(vec![
+            (0.0, DVec2::new(0.0, 0.0), DVec2::new(1.0, 0.0)),
+            (1.0, DVec2::new(1.0, 0.0), DVec2::new(1.0, 0.0)),
+            (2.0, DVec2::new(2.0, 0.0), DVec2::new(1.0, 0.0)),
+        ]);
+        // Append non-uniformly spaced samples
+        h.append_samples(&[
+            (3.0, DVec2::new(3.0, 0.0), DVec2::new(1.0, 0.0)),
+            (5.0, DVec2::new(5.0, 0.0), DVec2::new(1.0, 0.0)),
+        ]);
+        assert_eq!(h.len(), 5);
+        // Non-uniform → falls back to binary search (inv_dt = None)
+        let (p, _) = h.at(4.0);
+        assert!(p.x > 3.0);
+    }
+
+    #[test]
+    fn test_append_samples_to_two() {
+        // Only 1 sample initially, append 1 more → 2 total (< 3 threshold)
+        let mut h = HermiteSamples::new(vec![(0.0, DVec2::ZERO, DVec2::X)]);
+        h.append_samples(&[(1.0, DVec2::X, DVec2::X)]);
+        assert_eq!(h.len(), 2);
     }
 }

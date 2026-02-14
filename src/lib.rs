@@ -30,7 +30,7 @@ mod scenario;
 /// Externalized scenario parameters and optimizer.
 pub mod scenario_data;
 mod ship;
-mod ship_position;
+mod timeline;
 mod transfer;
 mod world;
 
@@ -205,9 +205,6 @@ pub mod test_support {
     // --- rebound_ffi ---
     pub use crate::rebound_ffi::RebSimulation;
 
-    // --- ship_position ---
-    pub use crate::ship_position::ShipPosition;
-
     // --- scenario ---
     pub use crate::scenario::{
         build_binary_chaos_scenario, build_grand_tour_scenario, build_jovian_moons_scenario,
@@ -220,6 +217,9 @@ pub mod test_support {
         optimize_scenario_with_progress, registered_scenarios, BodySummary, ConstraintStatus,
         HopCost, ScenarioParams, ScenarioReport, ScoreResult,
     };
+
+    // --- timeline ---
+    pub use crate::timeline::WorldTimeline;
 }
 
 /// Re-exports for the screenshot integration test binary.
@@ -248,7 +248,7 @@ pub mod test_harness {
         build_slingshot_scenario, scenarios, Scenario,
     };
     pub use crate::ship::ShipConfig;
-    pub use crate::ship_position::ShipPosition;
+    pub use crate::timeline::WorldTimeline;
     pub use crate::transfer::{BurnMarker, Trajectory, TransferOption};
     pub use crate::world::{BodyType, SolarSystem, WorldConfig};
     pub use crate::{step_app, window_conf, AppScreen};
