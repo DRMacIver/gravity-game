@@ -781,7 +781,7 @@ pub fn plan_route(
             let travel_time = route.total_time;
             let has_flyby = !route.via_bodies.is_empty() && route.burn_sequence.len() >= 2;
 
-            let (final_vel, waypoints, dv_flyby_actual) = if has_flyby {
+            let (final_vel, waypoints, dv_flyby_actual, mid_course_burns) = if has_flyby {
                 // Two-leg slingshot propagation:
                 // Leg 1: use Lambert departure velocity directly. N-body
                 //   gravity (including flyby body) is already in ephemeris,
@@ -836,6 +836,7 @@ pub fn plan_route(
                 let mut cur_vel = leg2_vel;
                 let mut t_seg_start = t_flyby;
                 let mut leg2_correction_dv = 0.0_f64;
+                let mut correction_burns = Vec::new();
 
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let n_segments = ((tof2 / correction_interval).ceil() as usize).max(1);
@@ -857,7 +858,10 @@ pub fn plan_route(
                                 ref_vel,
                             );
                             if let Some(&(cv, _)) = corr.first() {
-                                leg2_correction_dv += (cv - cur_vel).length();
+                                let dv = cv - cur_vel;
+                                leg2_correction_dv += dv.length();
+                                correction_burns
+                                    .push(PlannedBurn { time: t_seg_start, delta_v: dv });
                                 cur_vel = cv;
                             }
                         }
@@ -878,7 +882,7 @@ pub fn plan_route(
                     }
                 }
 
-                (cur_vel, wp_all, dv_flyby + leg2_correction_dv)
+                (cur_vel, wp_all, dv_flyby + leg2_correction_dv, correction_burns)
             } else {
                 // Direct transfer: propagate with periodic mid-course corrections
                 // to counteract N-body drift from the Lambert 2-body assumption.
@@ -889,6 +893,7 @@ pub fn plan_route(
                 let mut t_seg_start = route.departure_time;
                 let mut direct_correction_dv = 0.0_f64;
                 let mut wp_all = vec![cur_pos];
+                let mut correction_burns = Vec::new();
 
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let n_segments = ((travel_time / correction_interval).ceil() as usize).max(1);
@@ -909,7 +914,10 @@ pub fn plan_route(
                                 ref_vel,
                             );
                             if let Some(&(cv, _)) = corr.first() {
-                                direct_correction_dv += (cv - cur_vel).length();
+                                let dv = cv - cur_vel;
+                                direct_correction_dv += dv.length();
+                                correction_burns
+                                    .push(PlannedBurn { time: t_seg_start, delta_v: dv });
                                 cur_vel = cv;
                             }
                         }
@@ -930,7 +938,7 @@ pub fn plan_route(
                     }
                 }
 
-                (cur_vel, wp_all, direct_correction_dv)
+                (cur_vel, wp_all, direct_correction_dv, correction_burns)
             };
 
             let dv_depart = route.burn_sequence.first().map_or(0.0, |b| b.delta_v.length());
@@ -953,8 +961,11 @@ pub fn plan_route(
             let error_ratio = endpoint_error / body_r;
             assert!(error_ratio < 0.15);
 
-            let mut burn_markers: Vec<crate::transfer::BurnMarker> = route
-                .burn_sequence
+            // Combine departure/flyby burns, mid-course corrections, and arrival burn
+            let all_burns: Vec<&PlannedBurn> =
+                route.burn_sequence.iter().chain(mid_course_burns.iter()).collect();
+
+            let mut burn_markers: Vec<crate::transfer::BurnMarker> = all_burns
                 .iter()
                 .map(|b| {
                     let frac = ((b.time - route.departure_time) / travel_time).clamp(0.0, 1.0);
@@ -972,17 +983,10 @@ pub fn plan_route(
 
             let burn_dvs: Vec<f64> = burn_markers.iter().map(|b| b.dv_vector.length()).collect();
             let fuel_per_burn = ship.fuel_per_burn_sequence(&burn_dvs);
-            let burn_fractions: Vec<f64> = burn_markers
+            let burn_fractions: Vec<f64> = all_burns
                 .iter()
-                .enumerate()
-                .map(|(i, _)| {
-                    if i < route.burn_sequence.len() {
-                        ((route.burn_sequence[i].time - route.departure_time) / travel_time)
-                            .clamp(0.0, 1.0)
-                    } else {
-                        1.0 // arrival burn
-                    }
-                })
+                .map(|b| ((b.time - route.departure_time) / travel_time).clamp(0.0, 1.0))
+                .chain(std::iter::once(1.0)) // arrival burn
                 .collect();
 
             TransferOption {
