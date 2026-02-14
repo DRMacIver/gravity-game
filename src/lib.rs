@@ -209,13 +209,15 @@ pub mod test_support {
     pub use crate::ship_position::ShipPosition;
 
     // --- scenario ---
-    pub use crate::scenario::{build_slingshot_scenario, scenarios, Scenario};
+    pub use crate::scenario::{
+        build_grand_tour_scenario, build_slingshot_scenario, scenarios, Scenario,
+    };
 
     // --- scenario_data ---
     pub use crate::scenario_data::{
         build_system_from_params, inspect_scenario, load_slingshot_params, optimize_scenario,
-        registered_scenarios, BodySummary, ConstraintStatus, HopCost, ScenarioParams,
-        ScenarioReport, ScoreResult,
+        optimize_scenario_with_progress, registered_scenarios, BodySummary, ConstraintStatus,
+        HopCost, ScenarioParams, ScenarioReport, ScoreResult,
     };
 }
 
@@ -240,7 +242,9 @@ pub mod test_harness {
         wrap_text, FrameResult, MenuChoice, NewGameConfigResult, ScenarioListResult,
     };
     pub use crate::route::{Route, RouteHop};
-    pub use crate::scenario::{build_slingshot_scenario, scenarios, Scenario};
+    pub use crate::scenario::{
+        build_grand_tour_scenario, build_slingshot_scenario, scenarios, Scenario,
+    };
     pub use crate::ship::ShipConfig;
     pub use crate::ship_position::ShipPosition;
     pub use crate::transfer::{BurnMarker, Trajectory, TransferOption};

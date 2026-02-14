@@ -1,5 +1,7 @@
 //! Optimize scenario parameters and write to data file.
-use gravity_game::scenario_data::{optimize_scenario, registered_scenarios};
+//!
+//! Saves progress after each outer iteration so partial results are preserved if killed.
+use gravity_game::scenario_data::{optimize_scenario_with_progress, registered_scenarios};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -14,7 +16,19 @@ fn main() {
     let max_iters: usize =
         std::env::var("OPTIMIZE_MAX_ITERS").ok().and_then(|s| s.parse().ok()).unwrap_or(200);
 
-    let (json, result) = optimize_scenario(name, max_iters);
+    let path = format!("data/scenarios/{name}.json");
+    let mut iter = 0_usize;
+    let (json, result) = optimize_scenario_with_progress(name, max_iters, &mut |json, result| {
+        iter += 1;
+        eprintln!(
+            "iter {iter}: obj={:.4} feasible={} violation={:.4}",
+            result.objective,
+            result.is_feasible(),
+            result.max_violation()
+        );
+        std::fs::write(&path, json).expect("failed to write progress");
+    });
+
     eprintln!("Objective: {:.4}", result.objective);
     for (i, &g) in result.constraints.iter().enumerate() {
         let status = if g >= 0.0 { "OK" } else { "VIOLATED" };
@@ -22,7 +36,6 @@ fn main() {
     }
     eprintln!("Feasible: {}", result.is_feasible());
 
-    let path = format!("data/scenarios/{name}.json");
     std::fs::write(&path, &json).expect("failed to write data file");
     eprintln!("Wrote {path}");
     print!("{json}");
