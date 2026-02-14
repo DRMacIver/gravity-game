@@ -28,6 +28,10 @@ required-features = ["gui"]
 name = "optimize-scenario"
 path = "src/bin/optimize_scenario.rs"
 
+[[bin]]
+name = "inspect-scenario"
+path = "src/bin/inspect_scenario.rs"
+
 [features]
 default = []
 gui = ["dep:macroquad", "dep:env_logger", "dep:png"]

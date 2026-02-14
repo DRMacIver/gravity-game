@@ -213,7 +213,9 @@ pub mod test_support {
 
     // --- scenario_data ---
     pub use crate::scenario_data::{
-        build_system_from_params, load_slingshot_params, ScenarioParams,
+        build_system_from_params, inspect_scenario, load_slingshot_params, optimize_scenario,
+        registered_scenarios, BodySummary, ConstraintStatus, HopCost, ScenarioParams,
+        ScenarioReport, ScoreResult,
     };
 }
 

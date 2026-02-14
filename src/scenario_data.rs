@@ -5,7 +5,7 @@
 use crate::economy::SettlementType;
 use crate::ephemeris::EphemerisCache;
 use crate::orbit::{OrbitalElements, AU};
-use crate::planner::{plan_route, PlannerConfig};
+use crate::planner::{plan_route, quick_transfer_cost, PlannerConfig};
 use crate::ship::{Ship, ShipConfig};
 use crate::world::{Body, BodyType, SolarSystem};
 
@@ -231,6 +231,372 @@ fn compute_score(sling_fuel: f64, direct_fuel: f64, ship_fuel: f64) -> f64 {
     let d = direct_fuel.min(cap);
     let s = sling_fuel.min(cap);
     (d - ship_fuel) / ship_fuel + (ship_fuel - s) / ship_fuel
+}
+
+// ---------------------------------------------------------------------------
+// Constrained optimization (augmented Lagrangian)
+// ---------------------------------------------------------------------------
+
+/// Result of evaluating a scenario: an objective value plus constraint values.
+///
+/// Constraints use the convention `g_i(x) >= 0` (satisfied when non-negative).
+#[derive(Clone, Debug)]
+pub struct ScoreResult {
+    /// Objective to maximize.
+    pub objective: f64,
+    /// Constraint values; `g_i >= 0` means satisfied.
+    pub constraints: Vec<f64>,
+}
+
+impl ScoreResult {
+    /// Are all constraints satisfied (non-negative)?
+    pub fn is_feasible(&self) -> bool {
+        self.constraints.iter().all(|&g| g >= 0.0)
+    }
+
+    /// Maximum constraint violation (positive = worst violation, 0 = feasible).
+    pub fn max_violation(&self) -> f64 {
+        self.constraints.iter().map(|&g| (-g).max(0.0)).fold(0.0, f64::max)
+    }
+}
+
+/// Named constraint for reporting.
+pub struct Constraint {
+    /// Human-readable constraint name.
+    pub name: &'static str,
+}
+
+/// Problem definition for constrained optimization.
+pub struct ConstrainedProblem<'a> {
+    /// Parameter bounds `(lo, hi)` per dimension.
+    pub bounds: &'a [(f64, f64)],
+    /// Constraint metadata (same order as `ScoreResult::constraints`).
+    pub constraints: &'a [Constraint],
+    /// Evaluator: maps parameter vector to objective + constraints.
+    pub scorer: &'a dyn Fn(&[f64]) -> ScoreResult,
+}
+
+/// Configuration for the augmented-Lagrangian optimizer.
+pub struct ConstrainedConfig {
+    /// Number of outer (multiplier-update) iterations.
+    pub outer_iters: usize,
+    /// Penalty growth factor when constraints are violated.
+    pub penalty_growth: f64,
+    /// Initial penalty weight.
+    pub initial_penalty: f64,
+    /// Optional parameter index for a 1D sweep after the final iteration.
+    pub sweep_param: Option<usize>,
+}
+
+impl Default for ConstrainedConfig {
+    fn default() -> Self {
+        Self { outer_iters: 5, penalty_growth: 2.0, initial_penalty: 1.0, sweep_param: None }
+    }
+}
+
+/// Augmented Lagrangian value for maximization with `g_i(x) >= 0` constraints.
+///
+/// `L_A = f(x) - (mu/2) * sum_i max(0, lambda_i/mu - g_i(x))^2`
+fn augmented_objective(result: &ScoreResult, lambda: &[f64], mu: f64) -> f64 {
+    let penalty: f64 = result
+        .constraints
+        .iter()
+        .zip(lambda.iter())
+        .map(|(&g, &lam)| {
+            let term = (lam / mu - g).max(0.0);
+            term * term
+        })
+        .sum();
+    (mu / 2.0).mul_add(-penalty, result.objective)
+}
+
+/// Constrained optimization via augmented Lagrangian.
+///
+/// Splits `max_evals` across `outer_iters` inner solves. Each inner solve
+/// uses `random_search` to maximize the augmented objective, then multipliers
+/// and penalty are updated.
+pub fn constrained_optimize(
+    initial: &[f64],
+    problem: &ConstrainedProblem<'_>,
+    max_evals: usize,
+    config: &ConstrainedConfig,
+) -> (Vec<f64>, ScoreResult) {
+    let n_constraints = problem.constraints.len();
+    let mut lambda = vec![0.0_f64; n_constraints];
+    let mut mu = config.initial_penalty;
+
+    let mut best = initial.to_vec();
+    let mut best_result = (problem.scorer)(&best);
+    let evals_per_iter = max_evals / config.outer_iters.max(1);
+
+    for _ in 0..config.outer_iters {
+        // Capture current lambda/mu for the closure
+        let lam_snapshot = lambda.clone();
+        let mu_snapshot = mu;
+        let aug_fn = |v: &[f64]| -> f64 {
+            let r = (problem.scorer)(v);
+            augmented_objective(&r, &lam_snapshot, mu_snapshot)
+        };
+
+        let mut aug_score = aug_fn(&best);
+        random_search(&mut best, &mut aug_score, problem.bounds, evals_per_iter, &aug_fn);
+
+        best_result = (problem.scorer)(&best);
+
+        // Update multipliers: lambda_i = max(0, lambda_i - mu * g_i(x*))
+        for (lam, &g) in lambda.iter_mut().zip(best_result.constraints.iter()) {
+            *lam = mu.mul_add(-g, *lam).max(0.0);
+        }
+
+        // Grow penalty if any constraint is violated
+        if !best_result.is_feasible() {
+            mu *= config.penalty_growth;
+        }
+    }
+
+    // Optional sweep on a single parameter
+    if let Some(idx) = config.sweep_param {
+        let (lo, hi) = problem.bounds[idx];
+        let lam_snapshot = lambda;
+        let mu_snapshot = mu;
+        let aug_fn = |v: &[f64]| -> f64 {
+            let r = (problem.scorer)(v);
+            augmented_objective(&r, &lam_snapshot, mu_snapshot)
+        };
+        let mut aug_score = aug_fn(&best);
+        sweep_parameter(&mut best, &mut aug_score, idx, lo, hi, 20, &aug_fn);
+        best_result = (problem.scorer)(&best);
+    }
+
+    (best, best_result)
+}
+
+/// Evaluate the slingshot scenario returning separate objective and constraints.
+///
+/// Objective: margin gap `(direct_fuel - ship_fuel)/ship_fuel + (ship_fuel - sling_fuel)/ship_fuel`
+/// Constraints (g >= 0):
+///   0. `sling_affordable`: `ship_fuel - sling_fuel`  (slingshot must be affordable)
+///   1. `direct_unaffordable`: `direct_fuel - ship_fuel` (direct must NOT be affordable)
+pub fn slingshot_eval(v: &[f64]) -> ScoreResult {
+    let params = ScenarioParams::from_vec(v);
+    let (system, ship) = build_system_from_params(&params);
+
+    let config = PlannerConfig::default().for_transfer(&system, 1, 3);
+    let cache = EphemerisCache::precompute(&system, 0.0, config.horizon, config.ephemeris_dt);
+    let all = plan_route(&system, &ship, 1, 3, 0.0, &cache, &config);
+
+    let sling_fuel = all
+        .iter()
+        .filter(|o| o.via_body.is_some())
+        .map(|o| o.fuel_required)
+        .fold(f64::INFINITY, f64::min);
+    let direct_fuel = all
+        .iter()
+        .filter(|o| o.via_body.is_none())
+        .map(|o| o.fuel_required)
+        .fold(f64::INFINITY, f64::min);
+
+    let cap = ship.fuel * 5.0;
+    let d = direct_fuel.min(cap);
+    let s = sling_fuel.min(cap);
+
+    ScoreResult {
+        objective: (d - ship.fuel) / ship.fuel + (ship.fuel - s) / ship.fuel,
+        constraints: vec![
+            ship.fuel - s, // sling_affordable: slingshot is cheaper than ship fuel
+            d - ship.fuel, // direct_unaffordable: direct costs more than ship fuel
+        ],
+    }
+}
+
+/// Slingshot constraint metadata.
+pub const SLINGSHOT_CONSTRAINTS: [Constraint; 2] =
+    [Constraint { name: "sling_affordable" }, Constraint { name: "direct_unaffordable" }];
+
+/// Run constrained optimization for the slingshot scenario.
+pub fn optimize_slingshot_constrained(
+    initial: &ScenarioParams,
+    max_evals: usize,
+) -> (ScenarioParams, ScoreResult) {
+    let problem = ConstrainedProblem {
+        bounds: &SLINGSHOT_BOUNDS,
+        constraints: &SLINGSHOT_CONSTRAINTS,
+        scorer: &slingshot_eval,
+    };
+    let config = ConstrainedConfig {
+        sweep_param: Some(5), // fuel_fraction
+        ..ConstrainedConfig::default()
+    };
+    let (best_vec, result) = constrained_optimize(&initial.to_vec(), &problem, max_evals, &config);
+    (ScenarioParams::from_vec(&best_vec), result)
+}
+
+// ---------------------------------------------------------------------------
+// Scenario inspection
+// ---------------------------------------------------------------------------
+
+/// Summary of a body in a scenario system.
+#[derive(Clone, Debug)]
+pub struct BodySummary {
+    /// Body index.
+    pub index: usize,
+    /// Body name.
+    pub name: String,
+    /// Body type description.
+    pub body_type: String,
+    /// Orbital radius in AU (0 for the star).
+    pub orbit_radius_au: f64,
+    /// Body mass in kg.
+    pub mass: f64,
+    /// Whether the body has a settlement.
+    pub inhabited: bool,
+}
+
+/// Cost summary for a single transfer hop.
+#[derive(Clone, Debug)]
+pub struct HopCost {
+    /// Source body index.
+    pub from: usize,
+    /// Destination body index.
+    pub to: usize,
+    /// Total time (wait + travel) in seconds.
+    pub total_time_s: f64,
+    /// Fuel required in kg.
+    pub fuel_kg: f64,
+    /// Whether the hop is affordable.
+    pub affordable: bool,
+}
+
+/// Per-constraint status.
+#[derive(Clone, Debug)]
+pub struct ConstraintStatus {
+    /// Constraint name.
+    pub name: String,
+    /// Constraint value (>= 0 means satisfied).
+    pub value: f64,
+    /// Whether satisfied.
+    pub satisfied: bool,
+}
+
+/// Full inspection report for a scenario.
+#[derive(Clone, Debug)]
+pub struct ScenarioReport {
+    /// Scenario name.
+    pub scenario_name: String,
+    /// Body summaries.
+    pub bodies: Vec<BodySummary>,
+    /// Route costs for inhabited pairs.
+    pub routes: Vec<HopCost>,
+    /// Constraint status.
+    pub constraint_status: Vec<ConstraintStatus>,
+    /// Objective value.
+    pub objective: f64,
+    /// Whether all constraints are satisfied.
+    pub feasible: bool,
+}
+
+/// Build an inspection report for the slingshot scenario.
+pub fn inspect_slingshot() -> ScenarioReport {
+    let params = load_slingshot_params();
+    let (system, ship) = build_system_from_params(&params);
+
+    let bodies: Vec<BodySummary> = system
+        .bodies
+        .iter()
+        .enumerate()
+        .map(|(i, b)| BodySummary {
+            index: i,
+            name: b.name.clone(),
+            body_type: format!("{:?}", b.body_type),
+            orbit_radius_au: b.orbit.as_ref().map_or(0.0, |o| o.semi_major_axis / AU),
+            mass: b.mass,
+            inhabited: b.inhabited,
+        })
+        .collect();
+
+    let inhabited = system.inhabited_indices();
+
+    // Compute horizon large enough for the most distant transfer pair
+    let mut horizon: f64 = 86_400.0 * 365.0 * 3.0;
+    for &from in &inhabited {
+        for &to in &inhabited {
+            if from != to {
+                let cfg = PlannerConfig::default().for_transfer(&system, from, to);
+                horizon = horizon.max(cfg.horizon);
+            }
+        }
+    }
+    let config = PlannerConfig::default();
+    let cache = EphemerisCache::precompute(&system, 0.0, horizon, config.ephemeris_dt);
+
+    let mut routes = Vec::new();
+    for &from in &inhabited {
+        for &to in &inhabited {
+            if from == to {
+                continue;
+            }
+            if let Some((time, fuel, affordable)) =
+                quick_transfer_cost(&cache, &system, &ship, from, to, 0.0)
+            {
+                routes.push(HopCost { from, to, total_time_s: time, fuel_kg: fuel, affordable });
+            }
+        }
+    }
+
+    let result = slingshot_eval(&params.to_vec());
+    let constraint_status: Vec<ConstraintStatus> = SLINGSHOT_CONSTRAINTS
+        .iter()
+        .zip(result.constraints.iter())
+        .map(|(c, &v)| ConstraintStatus { name: c.name.to_string(), value: v, satisfied: v >= 0.0 })
+        .collect();
+
+    ScenarioReport {
+        scenario_name: "slingshot".to_string(),
+        bodies,
+        routes,
+        constraint_status,
+        objective: result.objective,
+        feasible: result.is_feasible(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario registry
+// ---------------------------------------------------------------------------
+
+/// Dispatch constrained optimization to the named scenario.
+///
+/// Returns the optimized parameter JSON string and the final `ScoreResult`.
+///
+/// # Panics
+///
+/// Panics if the scenario name is not registered.
+pub fn optimize_scenario(name: &str, max_evals: usize) -> (String, ScoreResult) {
+    match name {
+        "slingshot" => {
+            let initial = load_slingshot_params();
+            let (optimized, result) = optimize_slingshot_constrained(&initial, max_evals);
+            (optimized.to_json(), result)
+        }
+        _ => panic!("unknown scenario: {name}"),
+    }
+}
+
+/// Dispatch inspection to the named scenario.
+///
+/// # Panics
+///
+/// Panics if the scenario name is not registered.
+pub fn inspect_scenario(name: &str) -> ScenarioReport {
+    match name {
+        "slingshot" => inspect_slingshot(),
+        _ => panic!("unknown scenario: {name}"),
+    }
+}
+
+/// List all registered scenario names.
+pub fn registered_scenarios() -> Vec<&'static str> {
+    vec!["slingshot"]
 }
 
 /// Generic gradient ascent using forward finite-difference gradients.
@@ -491,5 +857,163 @@ mod tests {
         // Infinite costs get capped to 5× ship fuel
         let score = compute_score(f64::INFINITY, f64::INFINITY, 1000.0);
         assert!(score.is_finite());
+    }
+
+    // --- Constrained optimizer tests ---
+
+    #[test]
+    fn test_score_result_feasible() {
+        let r = ScoreResult { objective: 1.0, constraints: vec![0.5, 0.1] };
+        assert!(r.is_feasible());
+        assert!((r.max_violation()).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_score_result_infeasible() {
+        let r = ScoreResult { objective: 1.0, constraints: vec![0.5, -0.3] };
+        assert!(!r.is_feasible());
+        assert!((r.max_violation() - 0.3).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_score_result_empty_constraints() {
+        let r = ScoreResult { objective: 5.0, constraints: vec![] };
+        assert!(r.is_feasible());
+        assert!((r.max_violation()).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_augmented_objective_satisfied() {
+        // g=1.0 >= 0, lambda=0, mu=1: term = max(0, 0/1 - 1.0) = 0
+        let r = ScoreResult { objective: 10.0, constraints: vec![1.0] };
+        let val = augmented_objective(&r, &[0.0], 1.0);
+        assert!((val - 10.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_augmented_objective_violated() {
+        // g=-1.0 < 0, lambda=0, mu=2: term = max(0, 0/2 - (-1.0)) = 1.0
+        // penalty = (2/2)*1^2 = 1.0, so L_A = 10 - 1 = 9
+        let r = ScoreResult { objective: 10.0, constraints: vec![-1.0] };
+        let val = augmented_objective(&r, &[0.0], 2.0);
+        assert!((val - 9.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_augmented_objective_with_multiplier() {
+        // g=-0.5, lambda=1.0, mu=2: term = max(0, 1/2 - (-0.5)) = 1.0
+        // penalty = (2/2)*1^2 = 1.0, so L_A = 5 - 1 = 4
+        let r = ScoreResult { objective: 5.0, constraints: vec![-0.5] };
+        let val = augmented_objective(&r, &[1.0], 2.0);
+        assert!((val - 4.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_constrained_no_constraints() {
+        // Unconstrained: maximize -(x-3)^2 on [0,6]
+        let scorer =
+            |v: &[f64]| ScoreResult { objective: -(v[0] - 3.0).powi(2), constraints: vec![] };
+        let problem =
+            ConstrainedProblem { bounds: &[(0.0, 6.0)], constraints: &[], scorer: &scorer };
+        let config = ConstrainedConfig::default();
+        let (best, result) = constrained_optimize(&[0.0], &problem, 200, &config);
+        assert!((best[0] - 3.0).abs() < 1.0);
+        assert!(result.objective > -2.0);
+    }
+
+    #[test]
+    fn test_constrained_single_constraint() {
+        // Maximize -(x-3)^2 subject to x <= 2 (i.e. g(x) = 2-x >= 0)
+        // Constrained optimum is x=2
+        let scorer = |v: &[f64]| ScoreResult {
+            objective: -(v[0] - 3.0).powi(2),
+            constraints: vec![2.0 - v[0]],
+        };
+        let problem = ConstrainedProblem {
+            bounds: &[(0.0, 6.0)],
+            constraints: &[Constraint { name: "x_le_2" }],
+            scorer: &scorer,
+        };
+        let config = ConstrainedConfig { outer_iters: 10, ..ConstrainedConfig::default() };
+        let (best, result) = constrained_optimize(&[0.0], &problem, 500, &config);
+        // Should be near 2.0 (feasible boundary)
+        assert!(best[0] <= 2.5);
+        assert!(result.is_feasible() || result.max_violation() < 0.5);
+    }
+
+    #[test]
+    fn test_constrained_two_constraints_2d() {
+        // Maximize x+y subject to x<=3, y<=2 on [0,5]x[0,5]
+        let scorer = |v: &[f64]| ScoreResult {
+            objective: v[0] + v[1],
+            constraints: vec![3.0 - v[0], 2.0 - v[1]],
+        };
+        let problem = ConstrainedProblem {
+            bounds: &[(0.0, 5.0), (0.0, 5.0)],
+            constraints: &[Constraint { name: "x_le_3" }, Constraint { name: "y_le_2" }],
+            scorer: &scorer,
+        };
+        let config = ConstrainedConfig { outer_iters: 10, ..ConstrainedConfig::default() };
+        let (best, result) = constrained_optimize(&[0.0, 0.0], &problem, 500, &config);
+        // Should converge near (3, 2) with objective ~5
+        assert!(result.objective > 3.0);
+        assert!(best[0] <= 3.5);
+        assert!(best[1] <= 2.5);
+    }
+
+    #[test]
+    fn test_constrained_infeasible_start() {
+        // Start at x=5, constraint x<=2. Should converge toward feasible.
+        let scorer = |v: &[f64]| ScoreResult { objective: v[0], constraints: vec![2.0 - v[0]] };
+        let problem = ConstrainedProblem {
+            bounds: &[(0.0, 6.0)],
+            constraints: &[Constraint { name: "x_le_2" }],
+            scorer: &scorer,
+        };
+        let config = ConstrainedConfig { outer_iters: 10, ..ConstrainedConfig::default() };
+        let (_best, result) = constrained_optimize(&[5.0], &problem, 500, &config);
+        // Penalty should push toward feasible region
+        assert!(result.max_violation() < 1.0);
+    }
+
+    #[test]
+    fn test_constrained_with_sweep() {
+        // Maximize -((x-3)^2 + (y-2)^2), sweep on dimension 1 (y)
+        let scorer = |v: &[f64]| ScoreResult {
+            objective: (v[1] - 2.0).mul_add(-(v[1] - 2.0), -(v[0] - 3.0).powi(2)),
+            constraints: vec![],
+        };
+        let problem = ConstrainedProblem {
+            bounds: &[(0.0, 6.0), (0.0, 4.0)],
+            constraints: &[],
+            scorer: &scorer,
+        };
+        let config = ConstrainedConfig { sweep_param: Some(1), ..ConstrainedConfig::default() };
+        let (best, _result) = constrained_optimize(&[0.0, 0.0], &problem, 200, &config);
+        // Sweep should improve y toward 2.0
+        assert!((best[1] - 2.0).abs() < 1.5);
+    }
+
+    #[test]
+    fn test_slingshot_eval_returns_correct_structure() {
+        let params = load_slingshot_params();
+        let result = slingshot_eval(&params.to_vec());
+        assert_eq!(result.constraints.len(), 2);
+        assert!(result.objective.is_finite());
+    }
+
+    #[test]
+    fn test_registered_scenarios() {
+        let names = registered_scenarios();
+        assert!(names.contains(&"slingshot"));
+    }
+
+    #[test]
+    fn test_inspect_slingshot_report() {
+        let report = inspect_slingshot();
+        assert_eq!(report.scenario_name, "slingshot");
+        assert_eq!(report.bodies.len(), 4);
+        assert!(!report.routes.is_empty());
+        assert_eq!(report.constraint_status.len(), 2);
     }
 }

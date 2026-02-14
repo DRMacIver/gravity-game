@@ -279,8 +279,12 @@ screenshot-update:
 	echo "Golden snapshots updated"
 
 # Run scenario optimizer to update parameter files
-optimize:
-	cargo run --release --bin optimize-scenario
+optimize SCENARIO="slingshot":
+	cargo run --release --bin optimize-scenario -- {{SCENARIO}}
+
+# Inspect a scenario: dump system summary, routes, constraints
+inspect SCENARIO="slingshot":
+	cargo run --release --bin inspect-scenario -- {{SCENARIO}}
 
 # Run the game (requires gui feature and display)
 run *ARGS:
