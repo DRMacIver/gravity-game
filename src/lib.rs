@@ -210,7 +210,8 @@ pub mod test_support {
 
     // --- scenario ---
     pub use crate::scenario::{
-        build_grand_tour_scenario, build_slingshot_scenario, scenarios, Scenario,
+        build_grand_tour_scenario, build_jovian_moons_scenario, build_slingshot_scenario,
+        scenarios, Scenario,
     };
 
     // --- scenario_data ---
@@ -243,7 +244,8 @@ pub mod test_harness {
     };
     pub use crate::route::{Route, RouteHop};
     pub use crate::scenario::{
-        build_grand_tour_scenario, build_slingshot_scenario, scenarios, Scenario,
+        build_grand_tour_scenario, build_jovian_moons_scenario, build_slingshot_scenario,
+        scenarios, Scenario,
     };
     pub use crate::ship::ShipConfig;
     pub use crate::ship_position::ShipPosition;

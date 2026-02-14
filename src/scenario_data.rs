@@ -934,6 +934,293 @@ fn inspect_grand_tour() -> ScenarioReport {
 }
 
 // ---------------------------------------------------------------------------
+// Jovian Moons scenario — 2 gas giants with inhabited moons
+// ---------------------------------------------------------------------------
+
+/// Number of parameters for the Jovian Moons scenario.
+/// Layout: `[g1_r, g2_r, g1_a, g2_a, g1_m, g2_m, m1_r, m2_r, m1_a, m2_a, fuel_frac]`
+const JOVIAN_N_PARAMS: usize = 11;
+
+/// Parameter bounds for Jovian Moons.
+fn jovian_bounds() -> Vec<(f64, f64)> {
+    vec![
+        (2.0, 15.0),                  // g1 orbital radius (AU)
+        (5.0, 25.0),                  // g2 orbital radius (AU)
+        (0.0, std::f64::consts::TAU), // g1 anomaly
+        (0.0, std::f64::consts::TAU), // g2 anomaly
+        (0.5, 10.0),                  // g1 mass (Jupiter masses)
+        (0.5, 10.0),                  // g2 mass (Jupiter masses)
+        (0.001, 0.05),                // m1 orbital radius (AU from parent)
+        (0.001, 0.05),                // m2 orbital radius (AU from parent)
+        (0.0, std::f64::consts::TAU), // m1 anomaly
+        (0.0, std::f64::consts::TAU), // m2 anomaly
+        (0.3, 0.95),                  // fuel fraction
+    ]
+}
+
+/// Build a Jovian Moons system from parameters.
+fn build_jovian_system(v: &[f64]) -> (SolarSystem, Ship) {
+    let g1_r = v[0];
+    let g2_r = v[1];
+    let g1_a = v[2];
+    let g2_a = v[3];
+    let g1_m = v[4];
+    let g2_m = v[5];
+    let m1_r = v[6];
+    let m2_r = v[7];
+    let m1_a = v[8];
+    let m2_a = v[9];
+    let fuel_frac = v[10].clamp(0.3, 0.95);
+
+    let g1_mass = JUPITER_MASS * g1_m.max(0.1);
+    let g2_mass = JUPITER_MASS * g2_m.max(0.1);
+
+    let bodies = vec![
+        Body {
+            name: "Sol".to_string(),
+            mass: STAR_MASS,
+            radius: 7e8,
+            body_type: BodyType::Star,
+            parent: None,
+            orbit: None,
+            inhabited: false,
+            settlement: None,
+        },
+        Body {
+            name: "Titan Prime".to_string(),
+            mass: g1_mass,
+            radius: 7e7,
+            body_type: BodyType::GasGiant,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(g1_r * AU, g1_a, STAR_MASS)),
+            inhabited: false,
+            settlement: None,
+        },
+        Body {
+            name: "Haven".to_string(),
+            mass: 6e24,
+            radius: 3e6,
+            body_type: BodyType::Rocky,
+            parent: Some(1),
+            orbit: Some(OrbitalElements::circular(m1_r * AU, m1_a, g1_mass)),
+            inhabited: true,
+            settlement: Some(SettlementType::Colony),
+        },
+        Body {
+            name: "Colossus".to_string(),
+            mass: g2_mass,
+            radius: 8e7,
+            body_type: BodyType::GasGiant,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(g2_r * AU, g2_a, STAR_MASS)),
+            inhabited: false,
+            settlement: None,
+        },
+        Body {
+            name: "Refuge".to_string(),
+            mass: 6e24,
+            radius: 3e6,
+            body_type: BodyType::Rocky,
+            parent: Some(3),
+            orbit: Some(OrbitalElements::circular(m2_r * AU, m2_a, g2_mass)),
+            inhabited: true,
+            settlement: Some(SettlementType::TechHub),
+        },
+    ];
+
+    let system = SolarSystem { bodies, star_mass: STAR_MASS };
+    let ship = Ship::new_from_config(&ShipConfig {
+        fuel_fraction: fuel_frac,
+        engine_level: 3,
+        fuel_tank_level: 3,
+    });
+
+    (system, ship)
+}
+
+/// Jovian Moons constraint names.
+const JOVIAN_CONSTRAINT_NAMES: [&str; 3] = ["affordable_options", "giant_spacing", "fuel_finite"];
+
+/// Evaluate the Jovian Moons scenario.
+///
+/// Score: number of affordable transfer options (both direct and slingshot).
+/// Rewards configurations where multiple meaningfully different routes exist.
+fn jovian_eval(v: &[f64]) -> ScoreResult {
+    let (system, ship) = build_jovian_system(v);
+
+    // Compute horizon based on outermost giant
+    let max_r = v[0].max(v[1]);
+    let hohmann_time =
+        std::f64::consts::PI * ((max_r * AU).powi(3) / (crate::orbit::G * STAR_MASS)).sqrt();
+    let horizon = hohmann_time * 4.0;
+    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
+
+    // Inhabited bodies are indices 2 (Haven) and 4 (Refuge)
+    let config = PlannerConfig::default().for_transfer(&system, 2, 4);
+    let all = plan_route(&system, &ship, 2, 4, 0.0, &cache, &config);
+
+    let affordable_count = all.iter().filter(|o| o.affordable).count();
+
+    // Objective: number of affordable routes (more = more diverse gameplay)
+    let objective = affordable_count as f64;
+
+    // Constraints
+    let giant_spacing = (v[1] - v[0]).abs() - 3.0; // At least 3 AU apart
+    let min_fuel = all.iter().map(|o| o.fuel_required).fold(f64::INFINITY, f64::min);
+    let fuel_finite = if min_fuel.is_finite() { 1.0 } else { -1.0 };
+
+    ScoreResult {
+        objective,
+        constraints: vec![
+            affordable_count as f64 - 2.0, // At least 2 affordable options
+            giant_spacing,                 // Giants at least 3 AU apart
+            fuel_finite,                   // At least one route has finite fuel cost
+        ],
+    }
+}
+
+/// Key names for Jovian Moons JSON serialization.
+const JOVIAN_KEYS: [&str; 11] =
+    ["g1_r", "g2_r", "g1_a", "g2_a", "g1_m", "g2_m", "m1_r", "m2_r", "m1_a", "m2_a", "fuel_frac"];
+
+/// Parse Jovian Moons parameters from JSON.
+fn parse_jovian_params(json: &str) -> Vec<f64> {
+    let mut v = vec![0.0; JOVIAN_N_PARAMS];
+    for line in json.lines() {
+        let line = line.trim().trim_end_matches(',');
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim().trim_matches('"');
+        let Ok(value) = val.trim().parse::<f64>() else {
+            continue;
+        };
+        if let Some(i) = JOVIAN_KEYS.iter().position(|&k| k == key) {
+            v[i] = value;
+        }
+    }
+    v
+}
+
+/// Serialize Jovian Moons parameters to JSON.
+fn jovian_to_json(v: &[f64]) -> String {
+    use std::fmt::Write;
+    let mut s = String::from("{\n");
+    for (i, &key) in JOVIAN_KEYS.iter().enumerate() {
+        let comma = if i + 1 < JOVIAN_KEYS.len() { "," } else { "" };
+        let _ = writeln!(s, "  \"{key}\": {:.6}{comma}", v[i]);
+    }
+    s += "}\n";
+    s
+}
+
+/// Load Jovian Moons parameters from the embedded data file.
+fn load_jovian_params() -> Vec<f64> {
+    parse_jovian_params(include_str!("../data/scenarios/jovian_moons.json"))
+}
+
+/// Build the Jovian Moons system and ship from the embedded data file.
+pub fn build_jovian_from_data() -> (SolarSystem, Ship) {
+    let params = load_jovian_params();
+    build_jovian_system(&params)
+}
+
+/// Run constrained optimization for the Jovian Moons scenario.
+fn optimize_jovian(initial: &[f64], max_evals: usize) -> (Vec<f64>, ScoreResult) {
+    optimize_jovian_progress(initial, max_evals, &mut |_, _| {})
+}
+
+fn optimize_jovian_progress(
+    initial: &[f64],
+    max_evals: usize,
+    on_progress: &mut dyn FnMut(&str, &ScoreResult),
+) -> (Vec<f64>, ScoreResult) {
+    let bounds = jovian_bounds();
+    let constraints = [
+        Constraint { name: JOVIAN_CONSTRAINT_NAMES[0] },
+        Constraint { name: JOVIAN_CONSTRAINT_NAMES[1] },
+        Constraint { name: JOVIAN_CONSTRAINT_NAMES[2] },
+    ];
+    let problem =
+        ConstrainedProblem { bounds: &bounds, constraints: &constraints, scorer: &jovian_eval };
+    let config = ConstrainedConfig {
+        sweep_param: Some(10), // fuel_frac
+        ..ConstrainedConfig::default()
+    };
+    let mut progress_cb = |v: &[f64], r: &ScoreResult| {
+        let json = jovian_to_json(v);
+        on_progress(&json, r);
+    };
+    constrained_optimize_with_progress(initial, &problem, max_evals, &config, &mut progress_cb)
+}
+
+/// Build an inspection report for the Jovian Moons scenario.
+fn inspect_jovian() -> ScenarioReport {
+    let params = load_jovian_params();
+    let (system, ship) = build_jovian_system(&params);
+
+    let bodies: Vec<BodySummary> = system
+        .bodies
+        .iter()
+        .enumerate()
+        .map(|(i, b)| BodySummary {
+            index: i,
+            name: b.name.clone(),
+            body_type: format!("{:?}", b.body_type),
+            orbit_radius_au: b.orbit.as_ref().map_or(0.0, |o| o.semi_major_axis / AU),
+            mass: b.mass,
+            inhabited: b.inhabited,
+        })
+        .collect();
+
+    let inhabited = system.inhabited_indices();
+    let mut horizon: f64 = 86_400.0 * 365.0 * 3.0;
+    for &from in &inhabited {
+        for &to in &inhabited {
+            if from != to {
+                let cfg = PlannerConfig::default().for_transfer(&system, from, to);
+                horizon = horizon.max(cfg.horizon);
+            }
+        }
+    }
+    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 3600.0);
+
+    let mut routes = Vec::new();
+    for &from in &inhabited {
+        for &to in &inhabited {
+            if from == to {
+                continue;
+            }
+            if let Some((time, fuel, affordable)) =
+                quick_transfer_cost(&cache, &system, &ship, from, to, 0.0)
+            {
+                routes.push(HopCost { from, to, total_time_s: time, fuel_kg: fuel, affordable });
+            }
+        }
+    }
+
+    let result = jovian_eval(&params);
+    let constraint_status: Vec<ConstraintStatus> = JOVIAN_CONSTRAINT_NAMES
+        .iter()
+        .zip(result.constraints.iter())
+        .map(|(&name, &v)| ConstraintStatus {
+            name: name.to_string(),
+            value: v,
+            satisfied: v >= 0.0,
+        })
+        .collect();
+
+    ScenarioReport {
+        scenario_name: "jovian_moons".to_string(),
+        bodies,
+        routes,
+        constraint_status,
+        objective: result.objective,
+        feasible: result.is_feasible(),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Scenario registry
 // ---------------------------------------------------------------------------
 
@@ -971,6 +1258,11 @@ pub fn optimize_scenario_with_progress(
                 optimize_grand_tour_progress(&initial, max_evals, on_progress);
             (grand_tour_to_json(&optimized), result)
         }
+        "jovian_moons" => {
+            let initial = load_jovian_params();
+            let (optimized, result) = optimize_jovian_progress(&initial, max_evals, on_progress);
+            (jovian_to_json(&optimized), result)
+        }
         _ => panic!("unknown scenario: {name}"),
     }
 }
@@ -984,13 +1276,14 @@ pub fn inspect_scenario(name: &str) -> ScenarioReport {
     match name {
         "slingshot" => inspect_slingshot(),
         "grand_tour" => inspect_grand_tour(),
+        "jovian_moons" => inspect_jovian(),
         _ => panic!("unknown scenario: {name}"),
     }
 }
 
 /// List all registered scenario names.
 pub fn registered_scenarios() -> Vec<&'static str> {
-    vec!["slingshot", "grand_tour"]
+    vec!["slingshot", "grand_tour", "jovian_moons"]
 }
 
 /// Generic gradient ascent using forward finite-difference gradients.
@@ -1470,5 +1763,59 @@ mod tests {
         assert_eq!(report.scenario_name, "grand_tour");
         assert_eq!(report.bodies.len(), 10);
         assert_eq!(report.constraint_status.len(), 16);
+    }
+
+    // --- Jovian Moons tests ---
+
+    #[test]
+    fn test_jovian_bounds() {
+        let bounds = jovian_bounds();
+        assert_eq!(bounds.len(), JOVIAN_N_PARAMS);
+        for (lo, hi) in &bounds {
+            assert!(lo < hi);
+        }
+    }
+
+    #[test]
+    fn test_jovian_build_system() {
+        let params = load_jovian_params();
+        let (system, ship) = build_jovian_system(&params);
+        // 1 star + 2 gas giants + 2 moons = 5 bodies
+        assert_eq!(system.bodies.len(), 5);
+        assert_eq!(system.bodies[0].body_type, BodyType::Star);
+        assert_eq!(system.bodies[1].body_type, BodyType::GasGiant);
+        assert_eq!(system.bodies[3].body_type, BodyType::GasGiant);
+        assert!(ship.fuel > 0.0);
+        // 2 inhabited moons
+        assert_eq!(system.inhabited_indices().len(), 2);
+    }
+
+    #[test]
+    fn test_jovian_eval_returns_correct_structure() {
+        let params = load_jovian_params();
+        let result = jovian_eval(&params);
+        assert_eq!(result.constraints.len(), 3);
+        assert!(result.objective.is_finite());
+    }
+
+    #[test]
+    fn test_jovian_json_roundtrip() {
+        let mut v = vec![0.0; JOVIAN_N_PARAMS];
+        for (i, val) in v.iter_mut().enumerate() {
+            *val = (i as f64).mul_add(0.5, 1.0);
+        }
+        let json = jovian_to_json(&v);
+        let parsed = parse_jovian_params(&json);
+        for (a, b) in v.iter().zip(parsed.iter()) {
+            assert!((a - b).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn test_jovian_inspect() {
+        let report = inspect_jovian();
+        assert_eq!(report.scenario_name, "jovian_moons");
+        assert_eq!(report.bodies.len(), 5);
+        assert_eq!(report.constraint_status.len(), 3);
     }
 }
