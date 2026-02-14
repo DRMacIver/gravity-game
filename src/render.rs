@@ -2028,8 +2028,8 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     }
 
     clear_background(BG);
-    draw_system_map(game);
     draw_gravity_field(game);
+    draw_system_map(game);
     draw_suggestions_trajectories(game);
     draw_ship(game);
     draw_ui(game, input);
