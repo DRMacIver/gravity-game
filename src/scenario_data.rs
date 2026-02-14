@@ -392,13 +392,15 @@ pub fn constrained_optimize_with_progress(
 /// Constraints (g >= 0):
 ///   0. `sling_affordable`: `ship_fuel - sling_fuel`  (slingshot must be affordable)
 ///   1. `direct_unaffordable`: `direct_fuel - ship_fuel` (direct must NOT be affordable)
-pub fn slingshot_eval(v: &[f64]) -> ScoreResult {
-    let params = ScenarioParams::from_vec(v);
-    let (system, ship) = build_system_from_params(&params);
-
-    let config = PlannerConfig::default().for_transfer(&system, 1, 3);
-    let cache = EphemerisCache::precompute(&system, 0.0, config.horizon, config.ephemeris_dt);
-    let all = plan_route(&system, &ship, 1, 3, 0.0, &cache, &config);
+///
+/// This inner version takes a pre-computed cache to avoid redundant ephemeris computation.
+fn slingshot_eval_with_cache(
+    system: &SolarSystem,
+    ship: &Ship,
+    cache: &EphemerisCache,
+) -> ScoreResult {
+    let config = PlannerConfig::default().for_transfer(system, 1, 3);
+    let all = plan_route(system, ship, 1, 3, 0.0, cache, &config);
 
     let sling_fuel = all
         .iter()
@@ -422,6 +424,16 @@ pub fn slingshot_eval(v: &[f64]) -> ScoreResult {
             d - ship.fuel, // direct_unaffordable: direct costs more than ship fuel
         ],
     }
+}
+
+pub fn slingshot_eval(v: &[f64]) -> ScoreResult {
+    let params = ScenarioParams::from_vec(v);
+    let (system, ship) = build_system_from_params(&params);
+
+    let config = PlannerConfig::default().for_transfer(&system, 1, 3);
+    let cache = EphemerisCache::precompute(&system, 0.0, config.horizon, config.ephemeris_dt);
+
+    slingshot_eval_with_cache(&system, &ship, &cache)
 }
 
 /// Slingshot constraint metadata.
@@ -559,8 +571,8 @@ pub fn inspect_slingshot() -> ScenarioReport {
             }
         }
     }
-    let config = PlannerConfig::default();
-    let cache = EphemerisCache::precompute(&system, 0.0, horizon, config.ephemeris_dt);
+    // Daily resolution is sufficient for quick_transfer_cost (single Lambert solve per pair)
+    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
 
     let mut routes = Vec::new();
     for &from in &inhabited {
@@ -576,7 +588,7 @@ pub fn inspect_slingshot() -> ScenarioReport {
         }
     }
 
-    let result = slingshot_eval(&params.to_vec());
+    let result = slingshot_eval_with_cache(&system, &ship, &cache);
     let constraint_status: Vec<ConstraintStatus> = SLINGSHOT_CONSTRAINTS
         .iter()
         .zip(result.constraints.iter())
@@ -735,28 +747,28 @@ fn build_grand_tour_system(v: &[f64]) -> (SolarSystem, Ship) {
 /// Constraints (g >= 0):
 ///   - Spacing: consecutive orbital radii differ by at least 0.5 AU
 ///   - Affordability: each good-route hop is affordable
-fn grand_tour_eval(v: &[f64]) -> ScoreResult {
-    let (system, ship) = build_grand_tour_system(v);
-
-    // Sort radii for constraint evaluation
+///
+/// This inner version takes a pre-computed cache to avoid redundant ephemeris computation.
+fn grand_tour_eval_with_cache(
+    v: &[f64],
+    system: &SolarSystem,
+    ship: &Ship,
+    cache: &EphemerisCache,
+) -> ScoreResult {
     let mut radii_au: Vec<f64> = v[..GRAND_TOUR_PLANETS].to_vec();
     radii_au.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
 
-    // Compute horizon from the outermost planet
     let max_r = radii_au[GRAND_TOUR_PLANETS - 1];
     let hohmann_time =
         std::f64::consts::PI * ((max_r * AU).powi(3) / (crate::orbit::G * STAR_MASS)).sqrt();
-    let horizon = hohmann_time * 4.0;
-    // Use coarse ephemeris dt for fast scoring (daily resolution is fine for cost estimates)
-    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
 
     // Body indices: star=0, planets=1..=9
     let route_cost = |route: &[usize]| -> f64 {
         let mut total = 0.0;
         for pair in route.windows(2) {
-            let from = pair[0] + 1; // +1 because star is index 0
+            let from = pair[0] + 1;
             let to = pair[1] + 1;
-            let cost = quick_transfer_cost(&cache, &system, &ship, from, to, 0.0);
+            let cost = quick_transfer_cost(cache, system, ship, from, to, 0.0);
             total += cost.map_or(hohmann_time * 10.0, |(t, _, _)| t);
         }
         total
@@ -767,7 +779,6 @@ fn grand_tour_eval(v: &[f64]) -> ScoreResult {
 
     let objective = if good_time > 0.0 { bad_time / good_time } else { 0.0 };
 
-    // Constraints
     let mut constraints = Vec::new();
 
     // Spacing constraints
@@ -779,12 +790,26 @@ fn grand_tour_eval(v: &[f64]) -> ScoreResult {
     for pair in GRAND_TOUR_GOOD_ROUTE.windows(2) {
         let from = pair[0] + 1;
         let to = pair[1] + 1;
-        let fuel_margin = quick_transfer_cost(&cache, &system, &ship, from, to, 0.0)
+        let fuel_margin = quick_transfer_cost(cache, system, ship, from, to, 0.0)
             .map_or(-1.0, |(_, fuel, _)| ship.fuel - fuel);
         constraints.push(fuel_margin);
     }
 
     ScoreResult { objective, constraints }
+}
+
+fn grand_tour_eval(v: &[f64]) -> ScoreResult {
+    let (system, ship) = build_grand_tour_system(v);
+
+    let mut radii_au: Vec<f64> = v[..GRAND_TOUR_PLANETS].to_vec();
+    radii_au.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
+    let max_r = radii_au[GRAND_TOUR_PLANETS - 1];
+    let hohmann_time =
+        std::f64::consts::PI * ((max_r * AU).powi(3) / (crate::orbit::G * STAR_MASS)).sqrt();
+    let horizon = hohmann_time * 4.0;
+    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
+
+    grand_tour_eval_with_cache(v, &system, &ship, &cache)
 }
 
 /// Parse Grand Tour parameters from JSON.
@@ -899,7 +924,8 @@ fn inspect_grand_tour() -> ScenarioReport {
             }
         }
     }
-    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 3600.0);
+    // Daily resolution is sufficient for quick_transfer_cost (single Lambert solve per pair)
+    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
 
     let mut routes = Vec::new();
     for &from in &inhabited {
@@ -915,7 +941,7 @@ fn inspect_grand_tour() -> ScenarioReport {
         }
     }
 
-    let result = grand_tour_eval(&params);
+    let result = grand_tour_eval_with_cache(&params, &system, &ship, &cache);
     let cs = grand_tour_constraints();
     let constraint_status: Vec<ConstraintStatus> = cs
         .iter()
@@ -1045,38 +1071,39 @@ const JOVIAN_CONSTRAINT_NAMES: [&str; 3] = ["affordable_options", "giant_spacing
 ///
 /// Score: number of affordable transfer options (both direct and slingshot).
 /// Rewards configurations where multiple meaningfully different routes exist.
+/// Inner Jovian Moons evaluation using a pre-computed cache.
+fn jovian_eval_with_cache(
+    v: &[f64],
+    system: &SolarSystem,
+    ship: &Ship,
+    cache: &EphemerisCache,
+) -> ScoreResult {
+    let config = PlannerConfig::default().for_transfer(system, 2, 4);
+    let all = plan_route(system, ship, 2, 4, 0.0, cache, &config);
+
+    let affordable_count = all.iter().filter(|o| o.affordable).count();
+    let objective = affordable_count as f64;
+
+    let giant_spacing = (v[1] - v[0]).abs() - 3.0;
+    let min_fuel = all.iter().map(|o| o.fuel_required).fold(f64::INFINITY, f64::min);
+    let fuel_finite = if min_fuel.is_finite() { 1.0 } else { -1.0 };
+
+    ScoreResult {
+        objective,
+        constraints: vec![affordable_count as f64 - 2.0, giant_spacing, fuel_finite],
+    }
+}
+
 fn jovian_eval(v: &[f64]) -> ScoreResult {
     let (system, ship) = build_jovian_system(v);
 
-    // Compute horizon based on outermost giant
     let max_r = v[0].max(v[1]);
     let hohmann_time =
         std::f64::consts::PI * ((max_r * AU).powi(3) / (crate::orbit::G * STAR_MASS)).sqrt();
     let horizon = hohmann_time * 4.0;
     let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
 
-    // Inhabited bodies are indices 2 (Haven) and 4 (Refuge)
-    let config = PlannerConfig::default().for_transfer(&system, 2, 4);
-    let all = plan_route(&system, &ship, 2, 4, 0.0, &cache, &config);
-
-    let affordable_count = all.iter().filter(|o| o.affordable).count();
-
-    // Objective: number of affordable routes (more = more diverse gameplay)
-    let objective = affordable_count as f64;
-
-    // Constraints
-    let giant_spacing = (v[1] - v[0]).abs() - 3.0; // At least 3 AU apart
-    let min_fuel = all.iter().map(|o| o.fuel_required).fold(f64::INFINITY, f64::min);
-    let fuel_finite = if min_fuel.is_finite() { 1.0 } else { -1.0 };
-
-    ScoreResult {
-        objective,
-        constraints: vec![
-            affordable_count as f64 - 2.0, // At least 2 affordable options
-            giant_spacing,                 // Giants at least 3 AU apart
-            fuel_finite,                   // At least one route has finite fuel cost
-        ],
-    }
+    jovian_eval_with_cache(v, &system, &ship, &cache)
 }
 
 /// Key names for Jovian Moons JSON serialization.
@@ -1183,7 +1210,8 @@ fn inspect_jovian() -> ScenarioReport {
             }
         }
     }
-    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 3600.0);
+    // Daily resolution is sufficient for quick_transfer_cost (single Lambert solve per pair)
+    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
 
     let mut routes = Vec::new();
     for &from in &inhabited {
@@ -1199,7 +1227,7 @@ fn inspect_jovian() -> ScenarioReport {
         }
     }
 
-    let result = jovian_eval(&params);
+    let result = jovian_eval_with_cache(&params, &system, &ship, &cache);
     let constraint_status: Vec<ConstraintStatus> = JOVIAN_CONSTRAINT_NAMES
         .iter()
         .zip(result.constraints.iter())
@@ -1327,15 +1355,12 @@ fn build_binary_system(v: &[f64]) -> (SolarSystem, Ship) {
 /// Score: total number of affordable routes across all 6 directional pairs.
 ///
 /// Constraints: each of the 6 directional routes has at least 1 affordable option.
-fn binary_eval(v: &[f64]) -> ScoreResult {
-    let (system, ship) = build_binary_system(v);
-
-    let max_r = v[9..12].iter().copied().fold(0.0_f64, f64::max);
-    let hohmann_time =
-        std::f64::consts::PI * ((max_r * AU).powi(3) / (crate::orbit::G * STAR_MASS)).sqrt();
-    let horizon = hohmann_time * 4.0;
-    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
-
+/// Inner Binary Chaos evaluation using a pre-computed cache.
+fn binary_eval_with_cache(
+    system: &SolarSystem,
+    ship: &Ship,
+    cache: &EphemerisCache,
+) -> ScoreResult {
     // Inhabited planets are indices 4, 5, 6 (after star + 3 gas giants)
     let planets = [4_usize, 5, 6];
     let mut total_affordable = 0_usize;
@@ -1346,16 +1371,27 @@ fn binary_eval(v: &[f64]) -> ScoreResult {
             if from == to {
                 continue;
             }
-            let config = PlannerConfig::default().for_transfer(&system, from, to);
-            let all = plan_route(&system, &ship, from, to, 0.0, &cache, &config);
+            let config = PlannerConfig::default().for_transfer(system, from, to);
+            let all = plan_route(system, ship, from, to, 0.0, cache, &config);
             let affordable = all.iter().filter(|o| o.affordable).count();
             total_affordable += affordable;
-            // Constraint: at least 1 affordable route for this pair
             constraints.push(affordable as f64 - 1.0);
         }
     }
 
     ScoreResult { objective: total_affordable as f64, constraints }
+}
+
+fn binary_eval(v: &[f64]) -> ScoreResult {
+    let (system, ship) = build_binary_system(v);
+
+    let max_r = v[9..12].iter().copied().fold(0.0_f64, f64::max);
+    let hohmann_time =
+        std::f64::consts::PI * ((max_r * AU).powi(3) / (crate::orbit::G * STAR_MASS)).sqrt();
+    let horizon = hohmann_time * 4.0;
+    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
+
+    binary_eval_with_cache(&system, &ship, &cache)
 }
 
 /// Key names for Binary Chaos JSON serialization.
@@ -1469,7 +1505,8 @@ fn inspect_binary() -> ScenarioReport {
             }
         }
     }
-    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 3600.0);
+    // Daily resolution is sufficient for quick_transfer_cost (single Lambert solve per pair)
+    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
 
     let mut routes = Vec::new();
     for &from in &inhabited {
@@ -1485,7 +1522,7 @@ fn inspect_binary() -> ScenarioReport {
         }
     }
 
-    let result = binary_eval(&params);
+    let result = binary_eval_with_cache(&system, &ship, &cache);
     let constraint_status: Vec<ConstraintStatus> = BINARY_CONSTRAINT_NAMES
         .iter()
         .zip(result.constraints.iter())
