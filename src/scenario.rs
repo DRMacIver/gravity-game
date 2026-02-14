@@ -1,8 +1,8 @@
 use crate::game::{Camera, Game, GameConfig};
 use crate::orbit::AU;
 use crate::scenario_data::{
-    build_grand_tour_from_data, build_jovian_from_data, build_system_from_params,
-    load_slingshot_params,
+    build_binary_from_data, build_grand_tour_from_data, build_jovian_from_data,
+    build_system_from_params, load_slingshot_params,
 };
 use crate::ship::ShipConfig;
 use crate::world::WorldConfig;
@@ -39,6 +39,13 @@ pub fn scenarios() -> Vec<Scenario> {
             description: "Two gas giants with inhabited moons. Multiple transfer routes \
                            exist — explore direct flights and slingshots via the giants.",
             build: build_jovian_moons_scenario,
+        },
+        Scenario {
+            id: "binary_chaos",
+            name: "Binary Chaos",
+            description: "Three massive gas giants perturb the orbits of three inhabited planets. \
+                           Gravitational chaos creates varied transfer windows — timing matters.",
+            build: build_binary_chaos_scenario,
         },
     ]
 }
@@ -106,6 +113,28 @@ pub fn build_jovian_moons_scenario() -> Game {
     game
 }
 
+/// Build the Binary Chaos scenario.
+pub fn build_binary_chaos_scenario() -> Game {
+    let (system, ship) = build_binary_from_data();
+
+    let ship_config = ShipConfig {
+        fuel_fraction: ship.fuel / ship.fuel_capacity,
+        engine_level: 3,
+        fuel_tank_level: 3,
+    };
+
+    let config = GameConfig { seed: 996, world: WorldConfig::default(), ship: ship_config };
+
+    let mut game = Game::new_scenario(config, system);
+
+    // Wide zoom for outer planets (25+ AU extent)
+    game.camera = Camera::new();
+    game.camera.zoom = AU * 35.0 / 600.0;
+    game.camera.target_zoom = game.camera.zoom;
+
+    game
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,7 +152,7 @@ mod tests {
     #[test]
     fn test_scenario_count() {
         let all = scenarios();
-        assert!(all.len() >= 3);
+        assert!(all.len() >= 4);
         for s in &all {
             assert!(!s.id.is_empty());
             assert!(!s.name.is_empty());

@@ -1221,6 +1221,292 @@ fn inspect_jovian() -> ScenarioReport {
 }
 
 // ---------------------------------------------------------------------------
+// Binary Chaos scenario — 3 gas giants + 3 inhabited planets with perturbations
+// ---------------------------------------------------------------------------
+
+/// Number of parameters for Binary Chaos.
+/// Layout: `[g1_r, g2_r, g3_r, g1_a, g2_a, g3_a, g1_m, g2_m, g3_m,
+///           p1_r, p2_r, p3_r, p1_a, p2_a, p3_a, fuel_frac]`
+const BINARY_N_PARAMS: usize = 16;
+
+/// Parameter bounds for Binary Chaos.
+fn binary_bounds() -> Vec<(f64, f64)> {
+    vec![
+        (1.0, 6.0),                   // g1 orbital radius (AU)
+        (1.5, 8.0),                   // g2 orbital radius (AU)
+        (2.0, 10.0),                  // g3 orbital radius (AU)
+        (0.0, std::f64::consts::TAU), // g1 anomaly
+        (0.0, std::f64::consts::TAU), // g2 anomaly
+        (0.0, std::f64::consts::TAU), // g3 anomaly
+        (1.0, 10.0),                  // g1 mass (Jupiter masses)
+        (1.0, 10.0),                  // g2 mass (Jupiter masses)
+        (1.0, 10.0),                  // g3 mass (Jupiter masses)
+        (8.0, 20.0),                  // p1 orbital radius (AU)
+        (12.0, 25.0),                 // p2 orbital radius (AU)
+        (18.0, 30.0),                 // p3 orbital radius (AU)
+        (0.0, std::f64::consts::TAU), // p1 anomaly
+        (0.0, std::f64::consts::TAU), // p2 anomaly
+        (0.0, std::f64::consts::TAU), // p3 anomaly
+        (0.3, 0.95),                  // fuel fraction
+    ]
+}
+
+/// Binary Chaos constraint names.
+const BINARY_CONSTRAINT_NAMES: [&str; 6] =
+    ["route_a_b", "route_b_a", "route_a_c", "route_c_a", "route_b_c", "route_c_b"];
+
+/// Build a Binary Chaos system from parameters.
+fn build_binary_system(v: &[f64]) -> (SolarSystem, Ship) {
+    let gas_radii = &v[0..3];
+    let gas_anomalies = &v[3..6];
+    let gas_masses = &v[6..9];
+    let planet_radii = &v[9..12];
+    let planet_anomalies = &v[12..15];
+    let fuel_frac = v[15].clamp(0.3, 0.95);
+
+    let gas_names = ["Kronos", "Typhon", "Erebus"];
+    let planet_names = ["Outpost Alpha", "Outpost Beta", "Outpost Gamma"];
+    let settlements =
+        [SettlementType::Colony, SettlementType::TechHub, SettlementType::ResearchStation];
+
+    let mut bodies = vec![Body {
+        name: "Sol".to_string(),
+        mass: STAR_MASS,
+        radius: 7e8,
+        body_type: BodyType::Star,
+        parent: None,
+        orbit: None,
+        inhabited: false,
+        settlement: None,
+    }];
+
+    // 3 gas giants in inner system
+    for i in 0..3 {
+        bodies.push(Body {
+            name: gas_names[i].to_string(),
+            mass: JUPITER_MASS * gas_masses[i].max(0.1),
+            radius: 7e7,
+            body_type: BodyType::GasGiant,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(gas_radii[i] * AU, gas_anomalies[i], STAR_MASS)),
+            inhabited: false,
+            settlement: None,
+        });
+    }
+
+    // 3 inhabited rocky planets in outer system
+    for i in 0..3 {
+        bodies.push(Body {
+            name: planet_names[i].to_string(),
+            mass: 6e24,
+            radius: 6e6,
+            body_type: BodyType::Rocky,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(
+                planet_radii[i] * AU,
+                planet_anomalies[i],
+                STAR_MASS,
+            )),
+            inhabited: true,
+            settlement: Some(settlements[i]),
+        });
+    }
+
+    let system = SolarSystem { bodies, star_mass: STAR_MASS };
+    let ship = Ship::new_from_config(&ShipConfig {
+        fuel_fraction: fuel_frac,
+        engine_level: 3,
+        fuel_tank_level: 3,
+    });
+
+    (system, ship)
+}
+
+/// Evaluate the Binary Chaos scenario.
+///
+/// Score: total number of affordable routes across all 6 directional pairs.
+///
+/// Constraints: each of the 6 directional routes has at least 1 affordable option.
+fn binary_eval(v: &[f64]) -> ScoreResult {
+    let (system, ship) = build_binary_system(v);
+
+    let max_r = v[9..12].iter().copied().fold(0.0_f64, f64::max);
+    let hohmann_time =
+        std::f64::consts::PI * ((max_r * AU).powi(3) / (crate::orbit::G * STAR_MASS)).sqrt();
+    let horizon = hohmann_time * 4.0;
+    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
+
+    // Inhabited planets are indices 4, 5, 6 (after star + 3 gas giants)
+    let planets = [4_usize, 5, 6];
+    let mut total_affordable = 0_usize;
+    let mut constraints = Vec::new();
+
+    for &from in &planets {
+        for &to in &planets {
+            if from == to {
+                continue;
+            }
+            let config = PlannerConfig::default().for_transfer(&system, from, to);
+            let all = plan_route(&system, &ship, from, to, 0.0, &cache, &config);
+            let affordable = all.iter().filter(|o| o.affordable).count();
+            total_affordable += affordable;
+            // Constraint: at least 1 affordable route for this pair
+            constraints.push(affordable as f64 - 1.0);
+        }
+    }
+
+    ScoreResult { objective: total_affordable as f64, constraints }
+}
+
+/// Key names for Binary Chaos JSON serialization.
+const BINARY_KEYS: [&str; 16] = [
+    "g1_r",
+    "g2_r",
+    "g3_r",
+    "g1_a",
+    "g2_a",
+    "g3_a",
+    "g1_m",
+    "g2_m",
+    "g3_m",
+    "p1_r",
+    "p2_r",
+    "p3_r",
+    "p1_a",
+    "p2_a",
+    "p3_a",
+    "fuel_frac",
+];
+
+/// Parse Binary Chaos parameters from JSON.
+fn parse_binary_params(json: &str) -> Vec<f64> {
+    let mut v = vec![0.0; BINARY_N_PARAMS];
+    for line in json.lines() {
+        let line = line.trim().trim_end_matches(',');
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim().trim_matches('"');
+        let Ok(value) = val.trim().parse::<f64>() else {
+            continue;
+        };
+        if let Some(i) = BINARY_KEYS.iter().position(|&k| k == key) {
+            v[i] = value;
+        }
+    }
+    v
+}
+
+/// Serialize Binary Chaos parameters to JSON.
+fn binary_to_json(v: &[f64]) -> String {
+    use std::fmt::Write;
+    let mut s = String::from("{\n");
+    for (i, &key) in BINARY_KEYS.iter().enumerate() {
+        let comma = if i + 1 < BINARY_KEYS.len() { "," } else { "" };
+        let _ = writeln!(s, "  \"{key}\": {:.6}{comma}", v[i]);
+    }
+    s += "}\n";
+    s
+}
+
+/// Load Binary Chaos parameters from the embedded data file.
+fn load_binary_params() -> Vec<f64> {
+    parse_binary_params(include_str!("../data/scenarios/binary_chaos.json"))
+}
+
+/// Build the Binary Chaos system and ship from the embedded data file.
+pub fn build_binary_from_data() -> (SolarSystem, Ship) {
+    let params = load_binary_params();
+    build_binary_system(&params)
+}
+
+fn optimize_binary_progress(
+    initial: &[f64],
+    max_evals: usize,
+    on_progress: &mut dyn FnMut(&str, &ScoreResult),
+) -> (Vec<f64>, ScoreResult) {
+    let bounds = binary_bounds();
+    let constraints = BINARY_CONSTRAINT_NAMES.map(|name| Constraint { name });
+    let problem =
+        ConstrainedProblem { bounds: &bounds, constraints: &constraints, scorer: &binary_eval };
+    let config = ConstrainedConfig {
+        sweep_param: Some(BINARY_N_PARAMS - 1),
+        ..ConstrainedConfig::default()
+    };
+    let mut progress_cb = |v: &[f64], r: &ScoreResult| {
+        let json = binary_to_json(v);
+        on_progress(&json, r);
+    };
+    constrained_optimize_with_progress(initial, &problem, max_evals, &config, &mut progress_cb)
+}
+
+/// Build an inspection report for the Binary Chaos scenario.
+fn inspect_binary() -> ScenarioReport {
+    let params = load_binary_params();
+    let (system, ship) = build_binary_system(&params);
+
+    let bodies: Vec<BodySummary> = system
+        .bodies
+        .iter()
+        .enumerate()
+        .map(|(i, b)| BodySummary {
+            index: i,
+            name: b.name.clone(),
+            body_type: format!("{:?}", b.body_type),
+            orbit_radius_au: b.orbit.as_ref().map_or(0.0, |o| o.semi_major_axis / AU),
+            mass: b.mass,
+            inhabited: b.inhabited,
+        })
+        .collect();
+
+    let inhabited = system.inhabited_indices();
+    let mut horizon: f64 = 86_400.0 * 365.0 * 3.0;
+    for &from in &inhabited {
+        for &to in &inhabited {
+            if from != to {
+                let cfg = PlannerConfig::default().for_transfer(&system, from, to);
+                horizon = horizon.max(cfg.horizon);
+            }
+        }
+    }
+    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 3600.0);
+
+    let mut routes = Vec::new();
+    for &from in &inhabited {
+        for &to in &inhabited {
+            if from == to {
+                continue;
+            }
+            if let Some((time, fuel, affordable)) =
+                quick_transfer_cost(&cache, &system, &ship, from, to, 0.0)
+            {
+                routes.push(HopCost { from, to, total_time_s: time, fuel_kg: fuel, affordable });
+            }
+        }
+    }
+
+    let result = binary_eval(&params);
+    let constraint_status: Vec<ConstraintStatus> = BINARY_CONSTRAINT_NAMES
+        .iter()
+        .zip(result.constraints.iter())
+        .map(|(&name, &v)| ConstraintStatus {
+            name: name.to_string(),
+            value: v,
+            satisfied: v >= 0.0,
+        })
+        .collect();
+
+    ScenarioReport {
+        scenario_name: "binary_chaos".to_string(),
+        bodies,
+        routes,
+        constraint_status,
+        objective: result.objective,
+        feasible: result.is_feasible(),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Scenario registry
 // ---------------------------------------------------------------------------
 
@@ -1263,6 +1549,11 @@ pub fn optimize_scenario_with_progress(
             let (optimized, result) = optimize_jovian_progress(&initial, max_evals, on_progress);
             (jovian_to_json(&optimized), result)
         }
+        "binary_chaos" => {
+            let initial = load_binary_params();
+            let (optimized, result) = optimize_binary_progress(&initial, max_evals, on_progress);
+            (binary_to_json(&optimized), result)
+        }
         _ => panic!("unknown scenario: {name}"),
     }
 }
@@ -1277,13 +1568,14 @@ pub fn inspect_scenario(name: &str) -> ScenarioReport {
         "slingshot" => inspect_slingshot(),
         "grand_tour" => inspect_grand_tour(),
         "jovian_moons" => inspect_jovian(),
+        "binary_chaos" => inspect_binary(),
         _ => panic!("unknown scenario: {name}"),
     }
 }
 
 /// List all registered scenario names.
 pub fn registered_scenarios() -> Vec<&'static str> {
-    vec!["slingshot", "grand_tour", "jovian_moons"]
+    vec!["slingshot", "grand_tour", "jovian_moons", "binary_chaos"]
 }
 
 /// Generic gradient ascent using forward finite-difference gradients.
@@ -1817,5 +2109,68 @@ mod tests {
         assert_eq!(report.scenario_name, "jovian_moons");
         assert_eq!(report.bodies.len(), 5);
         assert_eq!(report.constraint_status.len(), 3);
+    }
+
+    // --- Binary Chaos tests ---
+
+    #[test]
+    fn test_binary_bounds() {
+        let bounds = binary_bounds();
+        assert_eq!(bounds.len(), BINARY_N_PARAMS);
+        for (lo, hi) in &bounds {
+            assert!(lo < hi);
+        }
+    }
+
+    #[test]
+    fn test_binary_build_system() {
+        let params = load_binary_params();
+        let (system, ship) = build_binary_system(&params);
+        // 1 star + 3 gas giants + 3 planets = 7 bodies
+        assert_eq!(system.bodies.len(), 7);
+        assert_eq!(system.bodies[0].body_type, BodyType::Star);
+        assert_eq!(system.bodies[1].body_type, BodyType::GasGiant);
+        assert_eq!(system.bodies[2].body_type, BodyType::GasGiant);
+        assert_eq!(system.bodies[3].body_type, BodyType::GasGiant);
+        assert!(ship.fuel > 0.0);
+        // 3 inhabited planets
+        assert_eq!(system.inhabited_indices().len(), 3);
+    }
+
+    #[test]
+    fn test_binary_eval_returns_correct_structure() {
+        let params = load_binary_params();
+        let result = binary_eval(&params);
+        // 6 constraints (one per directional pair)
+        assert_eq!(result.constraints.len(), 6);
+        assert!(result.objective.is_finite());
+    }
+
+    #[test]
+    fn test_binary_json_roundtrip() {
+        let mut v = vec![0.0; BINARY_N_PARAMS];
+        for (i, val) in v.iter_mut().enumerate() {
+            *val = (i as f64).mul_add(0.5, 1.0);
+        }
+        let json = binary_to_json(&v);
+        let parsed = parse_binary_params(&json);
+        for (a, b) in v.iter().zip(parsed.iter()) {
+            assert!((a - b).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn test_binary_inspect() {
+        let report = inspect_binary();
+        assert_eq!(report.scenario_name, "binary_chaos");
+        assert_eq!(report.bodies.len(), 7);
+        assert_eq!(report.constraint_status.len(), 6);
+    }
+
+    #[test]
+    fn test_registered_scenarios_includes_binary() {
+        let all = registered_scenarios();
+        assert!(all.contains(&"binary_chaos"));
+        assert_eq!(all.len(), 4);
     }
 }
