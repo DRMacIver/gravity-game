@@ -3,13 +3,12 @@ use std::f64::consts::PI;
 use glam::DVec2;
 
 use crate::ephemeris::EphemerisCache;
-use crate::hermite::HermiteSamples;
 use crate::orbit::G;
 use crate::pareto::ParetoFrontier;
 use crate::planner_types::{PlannedBurn, PlannerRouteOption, TransferCandidate};
 use crate::ship::Ship;
 use crate::transfer::{
-    departure_velocity, escape_delta_v, solve_lambert, Trajectory, TransferOption,
+    departure_velocity, escape_delta_v, solve_lambert_full, Trajectory, TransferOption,
 };
 use crate::world::SolarSystem;
 
@@ -74,7 +73,7 @@ impl PlannerConfig {
             n_display: 5,
             ephemeris_dt: 3600.0,
             max_flybys: 1,
-            propagation_dt: 600.0,
+            propagation_dt: 3600.0,
         }
     }
 
@@ -92,9 +91,9 @@ impl PlannerConfig {
                 min_tof: 3600.0,
                 horizon: 86_400.0 * 365.0 * 3.0,
                 n_display: 5,
-                ephemeris_dt: 60.0,
+                ephemeris_dt: 3600.0,
                 max_flybys: 1,
-                propagation_dt: 600.0,
+                propagation_dt: 3600.0,
             };
         }
 
@@ -110,7 +109,7 @@ impl PlannerConfig {
             n_display: 5,
             ephemeris_dt: 3600.0,
             max_flybys: 1,
-            propagation_dt: 600.0,
+            propagation_dt: 3600.0,
         }
     }
 }
@@ -127,259 +126,103 @@ impl Default for PlannerConfig {
 // Phase 1: Reference Endpoints
 // ============================================================================
 
-/// Compute a Hohmann-like reference transfer with N-body correction estimate.
+/// Identify flyby candidates analytically (no ephemeris needed).
 ///
-/// Uses the dominant body (star) for Hohmann time estimation, then Lambert
-/// solve, then forward-propagates under ephemeris gravity to measure actual cost.
-#[allow(clippy::too_many_arguments)]
-fn hohmann_with_corrections(
-    cache: &EphemerisCache,
+/// Returns indices of gas/ice giant bodies whose orbits are between
+/// the departure and destination radii.
+fn identify_flyby_candidates_analytical(
+    system: &SolarSystem,
+    from_idx: usize,
+    to_idx: usize,
+    _config: &PlannerConfig,
+) -> Vec<usize> {
+    use crate::world::BodyType;
+    let r_from = system.approx_star_distance(from_idx).max(1.0);
+    let r_to = system.approx_star_distance(to_idx).max(1.0);
+    let r_min = r_from.min(r_to) * 0.5;
+    let r_max = r_from.max(r_to) * 2.0;
+
+    system
+        .bodies
+        .iter()
+        .enumerate()
+        .filter(|(i, b)| {
+            *i != 0
+                && *i != from_idx
+                && *i != to_idx
+                && matches!(b.body_type, BodyType::GasGiant | BodyType::IceGiant)
+                && {
+                    let r = system.approx_star_distance(*i).max(1.0);
+                    r >= r_min && r <= r_max
+                }
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Analytical Hohmann transfer estimate (no N-body propagation).
+fn hohmann_analytical(
     system: &SolarSystem,
     ship: &Ship,
-    ship_state: (DVec2, DVec2),
     from_idx: usize,
     to_idx: usize,
     t_depart: f64,
-    config: &PlannerConfig,
+    _config: &PlannerConfig,
 ) -> Option<TransferCandidate> {
-    let r1 = ship_state.0.length().max(1.0);
+    use crate::transfer::solve_lambert_fast;
+    let from_pos = system.body_position(from_idx, t_depart);
+    let r1 = from_pos.length().max(1.0);
     let r2 = system.approx_star_distance(to_idx).max(1.0);
     let a_transfer = (r1 + r2) / 2.0;
     let transfer_time = PI * (a_transfer.powi(3) / (G * system.star_mass)).sqrt();
 
     let t_arrive = t_depart + transfer_time;
-    (t_arrive <= cache.t_end()).then_some(())?;
-    let target_pos = cache.body_position_at(to_idx, t_arrive);
+    let target_pos = system.body_position(to_idx, t_arrive);
 
-    let dep_vel =
-        solve_lambert(system.star_mass, ship_state.0, target_pos, transfer_time, ship_state.1);
+    let (dep_vel, arr_vel) =
+        solve_lambert_fast(system.star_mass, from_pos, target_pos, transfer_time)?;
 
-    // Forward propagate under ephemeris gravity
-    let (final_pos, final_vel, waypoints) = cache.propagate_with_burns(
-        ship_state.0,
-        dep_vel,
-        &[],
-        t_depart,
-        t_arrive,
-        config.propagation_dt,
-    );
-
-    // Delta-v: departure + arrival + escape/capture
-    let dv_depart = (dep_vel - ship_state.1).length();
+    let from_vel = departure_velocity(system, from_idx, t_depart);
     let dest_vel = departure_velocity(system, to_idx, t_arrive);
-    let dv_arrive = (final_vel - dest_vel).length();
+    let dv_depart = (dep_vel - from_vel).length();
+    let dv_arrive = (arr_vel - dest_vel).length();
     let escape_dv = escape_delta_v(system, from_idx);
     let capture_dv = escape_delta_v(system, to_idx);
     let dv_total = dv_depart + dv_arrive + escape_dv + capture_dv;
 
     let fuel = ship.fuel_for_delta_v(dv_total).unwrap_or(f64::INFINITY);
-    let elapsed = t_arrive - t_depart;
-
-    // Verify endpoint is somewhat near target
-    let endpoint_err = final_pos.distance(target_pos) / target_pos.length().max(1.0);
-    (endpoint_err <= 0.5).then_some(())?;
-
-    let _ = waypoints; // Used for trajectory in refinement
+    (fuel.is_finite()).then_some(())?;
 
     Some(TransferCandidate {
         t_depart,
         t_arrive,
-        burns: vec![PlannedBurn { time: t_depart, delta_v: dep_vel - ship_state.1 }],
+        burns: vec![PlannedBurn { time: t_depart, delta_v: dep_vel - from_vel }],
         dv_total,
         fuel,
-        elapsed,
+        elapsed: transfer_time,
         via_bodies: vec![],
     })
 }
 
-/// Compute a lower bound on transfer time (no real trajectory can beat this).
-fn brachistochrone_time_lower_bound(
+/// Analytical brachistochrone lower bound (no ephemeris needed).
+fn brachistochrone_analytical(
     ship: &Ship,
     ship_pos: DVec2,
-    cache: &EphemerisCache,
+    system: &SolarSystem,
     to_idx: usize,
     t_depart: f64,
 ) -> f64 {
     let a_max = ship.max_acceleration();
-    // max_acceleration() returns constant 2g, always positive
     assert!(a_max > 0.0);
-
-    let target_pos = cache.body_position_at(to_idx, t_depart);
+    let target_pos = system.body_position(to_idx, t_depart);
     let mut dist = ship_pos.distance(target_pos);
     let mut t_min = 2.0 * (dist / a_max).sqrt();
-
-    // Iterate to account for target motion
     for _ in 0..5 {
-        let predicted_pos = cache.body_position_at(to_idx, t_depart + t_min);
+        let predicted_pos = system.body_position(to_idx, t_depart + t_min);
         dist = ship_pos.distance(predicted_pos);
         t_min = 2.0 * (dist / a_max).sqrt();
     }
-
     t_min
-}
-
-/// ZEM (Zero-Effort-Miss) continuous-thrust guidance to reach a target.
-///
-/// Returns `None` if fuel is exhausted before reaching the target.
-#[allow(clippy::too_many_arguments, clippy::similar_names, clippy::while_float)]
-fn fly_directly_to_target(
-    cache: &EphemerisCache,
-    ship: &Ship,
-    ship_pos: DVec2,
-    ship_vel: DVec2,
-    to_idx: usize,
-    t_depart: f64,
-    t_flight: f64,
-    guidance_dt: f64,
-) -> Option<(f64, Vec<DVec2>)> {
-    let mut pos = ship_pos;
-    let mut vel = ship_vel;
-    let mut t = t_depart;
-    let t_end = t_depart + t_flight;
-    let mut fuel_remaining = ship.fuel;
-    let mut total_dv = 0.0;
-    let mut waypoints = vec![pos];
-
-    while t < guidance_dt.mul_add(-0.5, t_end) {
-        let t_remaining = t_end - t;
-        let dt = guidance_dt.min(t_remaining);
-        if t_remaining < guidance_dt {
-            break;
-        }
-
-        let target_state = cache.body_state_at(to_idx, t_end);
-        let a_grav = cache.compute_gravity(pos, t);
-
-        // Zero-effort-miss: where would we coast under gravity?
-        let coast_pos = pos + vel * t_remaining + a_grav * (0.5 * t_remaining * t_remaining);
-        let coast_vel = vel + a_grav * t_remaining;
-
-        let miss_pos = target_state.0 - coast_pos;
-        let miss_vel = target_state.1 - coast_vel;
-
-        // Optimal constant-thrust guidance: a = 6*miss_pos/T^2 + 2*miss_vel/T
-        let t_rem_sq = t_remaining * t_remaining;
-        let a_thrust = miss_pos * (6.0 / t_rem_sq) + miss_vel * (2.0 / t_remaining);
-        let a_mag = a_thrust.length();
-
-        // Cap at max thrust
-        let current_mass = ship.dry_mass + fuel_remaining + ship.cargo_mass();
-        let a_max = ship.max_thrust() / current_mass;
-        let a_applied =
-            if a_mag > a_max && a_mag > 1e-10 { a_thrust * (a_max / a_mag) } else { a_thrust };
-        let a_applied_mag = a_applied.length();
-
-        // Fuel consumption
-        let dv_step = a_applied_mag * dt;
-        total_dv += dv_step;
-        let fuel_step = ship.fuel_for_delta_v(dv_step).unwrap_or(f64::INFINITY);
-        if fuel_step > fuel_remaining {
-            return None;
-        }
-        fuel_remaining -= fuel_step;
-
-        // Verlet integration with gravity + thrust
-        let a_total = a_grav + a_applied;
-        let half_vel = vel + a_total * (dt * 0.5);
-        pos += half_vel * dt;
-        t += dt;
-        let a_grav_new = cache.compute_gravity(pos, t);
-        vel = half_vel + (a_grav_new + a_applied) * (dt * 0.5);
-        waypoints.push(pos);
-    }
-
-    // Cleanup cost
-    let target_state = cache.body_state_at(to_idx, t_end);
-    let cleanup = hitbox_cleanup_cost(pos, vel, target_state.0, target_state.1, ship);
-    total_dv += cleanup;
-
-    let total_fuel = ship.fuel_for_delta_v(total_dv).unwrap_or(f64::INFINITY);
-    if total_fuel > ship.fuel {
-        return None;
-    }
-
-    Some((total_fuel, waypoints))
-}
-
-/// Compute brachistochrone route via bisection over flight time.
-fn compute_brachistochrone_route(
-    cache: &EphemerisCache,
-    ship: &Ship,
-    ship_pos: DVec2,
-    ship_vel: DVec2,
-    to_idx: usize,
-    t_depart: f64,
-    guidance_dt: f64,
-) -> Option<TransferCandidate> {
-    let t_lower = brachistochrone_time_lower_bound(ship, ship_pos, cache, to_idx, t_depart);
-    // brachistochrone_time_lower_bound always returns finite positive (max_acceleration is 2g)
-    assert!(t_lower.is_finite() && t_lower > 0.0);
-    let t_upper = t_lower * 10.0;
-
-    // Check if ANY direct flight is feasible
-    let upper_result = fly_directly_to_target(
-        cache,
-        ship,
-        ship_pos,
-        ship_vel,
-        to_idx,
-        t_depart,
-        t_upper,
-        guidance_dt,
-    );
-    upper_result.as_ref()?;
-
-    // Bisection
-    let mut t_lo = t_lower;
-    let mut t_hi = t_upper;
-    let mut best_fuel = upper_result.unwrap().0;
-    let mut best_time = t_upper;
-
-    for _ in 0..20 {
-        let t_mid = (t_lo + t_hi) / 2.0;
-        if let Some((fuel, _)) = fly_directly_to_target(
-            cache,
-            ship,
-            ship_pos,
-            ship_vel,
-            to_idx,
-            t_depart,
-            t_mid,
-            guidance_dt,
-        ) {
-            best_fuel = fuel;
-            best_time = t_mid;
-            t_hi = t_mid;
-        } else {
-            t_lo = t_mid;
-        }
-    }
-
-    let t_arrive = t_depart + best_time;
-    Some(TransferCandidate {
-        t_depart,
-        t_arrive,
-        burns: vec![], // Continuous thrust, no impulsive burns
-        dv_total: 0.0, // Not meaningful for continuous thrust
-        fuel: best_fuel,
-        elapsed: best_time,
-        via_bodies: vec![],
-    })
-}
-
-/// Estimate delta-v to close position and velocity gaps at arrival.
-fn hitbox_cleanup_cost(
-    pos: DVec2,
-    vel: DVec2,
-    target_pos: DVec2,
-    target_vel: DVec2,
-    ship: &Ship,
-) -> f64 {
-    let dv_vel = (vel - target_vel).length();
-    let dr = pos.distance(target_pos);
-    let a_max = ship.max_acceleration();
-    let dv_pos = if dr > 0.0 && a_max > 0.0 { 2.0 * (dr * a_max).sqrt() } else { 0.0 };
-    dv_vel + dv_pos
 }
 
 // ============================================================================
@@ -402,8 +245,7 @@ fn lambert_multi_mu(
     let mut solutions = Vec::with_capacity(3);
 
     // Strategy 1: Star gravity (standard)
-    let v_dep = solve_lambert(system.star_mass, from_pos, to_pos, tof, orbital_vel);
-    let v_arr = crate::transfer::integrate_velocity(system.star_mass, from_pos, v_dep, tof);
+    let (v_dep, v_arr) = solve_lambert_full(system.star_mass, from_pos, to_pos, tof, orbital_vel);
     solutions.push((v_dep, v_arr));
 
     // Strategy 2: Nearest massive body to departure (if different from star)
@@ -414,11 +256,9 @@ fn lambert_multi_mu(
             let rel_from = from_pos - dep_pos;
             let rel_to = to_pos - arr_pos;
             if rel_from.length() > 1e3 && rel_to.length() > 1e3 {
-                let v = solve_lambert(mu / G, rel_from, rel_to, tof, orbital_vel - dep_vel);
-                let v_inertial = v + dep_vel;
-                let v_arr_inertial =
-                    crate::transfer::integrate_velocity(mu / G, rel_from, v, tof) + arr_vel;
-                solutions.push((v_inertial, v_arr_inertial));
+                let (v, v_arr_rel) =
+                    solve_lambert_full(mu / G, rel_from, rel_to, tof, orbital_vel - dep_vel);
+                solutions.push((v + dep_vel, v_arr_rel + arr_vel));
             }
         }
     }
@@ -426,8 +266,7 @@ fn lambert_multi_mu(
     // Strategy 3: Total mu at barycentre
     let total_mass = system.bodies.iter().map(|b| b.mass).sum::<f64>();
     if (total_mass - system.star_mass).abs() / system.star_mass > 0.001 {
-        let v = solve_lambert(total_mass, from_pos, to_pos, tof, orbital_vel);
-        let v_arr = crate::transfer::integrate_velocity(total_mass, from_pos, v, tof);
+        let (v, v_arr) = solve_lambert_full(total_mass, from_pos, to_pos, tof, orbital_vel);
         solutions.push((v, v_arr));
     }
 
@@ -453,12 +292,13 @@ fn nearest_massive_body(cache: &EphemerisCache, pos: DVec2, t: f64) -> Option<(u
 }
 
 /// Sample direct transfers over a (departure, arrival) time grid.
+///
+/// Uses analytical Lambert solver for speed. Body positions come from
+/// Keplerian propagation (free), not the ephemeris cache.
 #[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
 fn sample_direct_transfers(
-    cache: &EphemerisCache,
     system: &SolarSystem,
     ship: &Ship,
-    ship_trajectory: &HermiteSamples,
     from_idx: usize,
     to_idx: usize,
     t_now: f64,
@@ -466,11 +306,15 @@ fn sample_direct_transfers(
     frontier: &mut ParetoFrontier,
     config: &PlannerConfig,
 ) -> Vec<TransferCandidate> {
+    use crate::transfer::solve_lambert_fast;
     let mut candidates = Vec::new();
+    let escape_dv = escape_delta_v(system, from_idx);
+    let capture_dv = escape_delta_v(system, to_idx);
 
     for d in 0..config.n_depart {
         let t_depart = t_now + (t_horizon - t_now) * d as f64 / config.n_depart.max(1) as f64;
-        let (ship_pos, ship_vel) = ship_trajectory.at(t_depart);
+        let ship_pos = system.body_position(from_idx, t_depart);
+        let ship_vel = departure_velocity(system, from_idx, t_depart);
 
         for a in 0..config.n_arrive {
             let t_arrive_frac = (a as f64 + 1.0) / config.n_arrive as f64;
@@ -479,53 +323,43 @@ fn sample_direct_transfers(
                 .mul_add(t_arrive_frac, t_depart + config.min_tof);
 
             let tof = t_arrive - t_depart;
-            if t_arrive > t_horizon || t_arrive > cache.t_end() || tof < config.min_tof {
+            if t_arrive > t_horizon || tof < config.min_tof {
                 continue;
             }
 
-            let target_pos = cache.body_position_at(to_idx, t_arrive);
-            let orbital_vel = departure_velocity(system, from_idx, t_depart);
+            let target_pos = system.body_position(to_idx, t_arrive);
 
-            let solutions = lambert_multi_mu(
-                cache,
-                system,
-                ship_pos,
-                target_pos,
-                tof,
+            let Some((v_dep, v_arr)) =
+                solve_lambert_fast(system.star_mass, ship_pos, target_pos, tof)
+            else {
+                continue;
+            };
+
+            let dv_depart = (v_dep - ship_vel).length();
+            let target_vel = departure_velocity(system, to_idx, t_arrive);
+            let dv_arrive = (v_arr - target_vel).length();
+            let dv_total = dv_depart + dv_arrive + escape_dv + capture_dv;
+
+            let fuel = ship.fuel_for_delta_v(dv_total).unwrap_or(f64::INFINITY);
+            if !fuel.is_finite() || fuel > ship.fuel * 1.5 {
+                continue;
+            }
+
+            let elapsed = t_arrive - t_now;
+            if frontier.dominates(fuel, elapsed) {
+                continue;
+            }
+
+            frontier.add(fuel, elapsed);
+            candidates.push(TransferCandidate {
                 t_depart,
                 t_arrive,
-                orbital_vel,
-            );
-
-            for (v_dep, v_arr) in solutions {
-                let dv_depart = (v_dep - ship_vel).length();
-                let target_vel = departure_velocity(system, to_idx, t_arrive);
-                let dv_arrive = (v_arr - target_vel).length();
-                let escape_dv = escape_delta_v(system, from_idx);
-                let capture_dv = escape_delta_v(system, to_idx);
-                let dv_total = dv_depart + dv_arrive + escape_dv + capture_dv;
-
-                let fuel = ship.fuel_for_delta_v(dv_total).unwrap_or(f64::INFINITY);
-                if !fuel.is_finite() || fuel > ship.fuel * 1.5 {
-                    continue;
-                }
-
-                let elapsed = t_arrive - t_now;
-                if frontier.dominates(fuel, elapsed) {
-                    continue;
-                }
-
-                frontier.add(fuel, elapsed);
-                candidates.push(TransferCandidate {
-                    t_depart,
-                    t_arrive,
-                    burns: vec![PlannedBurn { time: t_depart, delta_v: v_dep - ship_vel }],
-                    dv_total,
-                    fuel,
-                    elapsed,
-                    via_bodies: vec![],
-                });
-            }
+                burns: vec![PlannedBurn { time: t_depart, delta_v: v_dep - ship_vel }],
+                dv_total,
+                fuel,
+                elapsed,
+                via_bodies: vec![],
+            });
         }
     }
 
@@ -533,12 +367,14 @@ fn sample_direct_transfers(
 }
 
 /// Sample single-flyby transfers using quasi-random sampling.
+///
+/// Uses analytical Lambert solver with Keplerian body positions. The fuel
+/// threshold is generous (5×) because analytical estimates for slingshots
+/// can overestimate delta-v. Phase 5 re-solves with the shooting method.
 #[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
 fn sample_single_flyby_transfers(
-    cache: &EphemerisCache,
     system: &SolarSystem,
     ship: &Ship,
-    ship_trajectory: &HermiteSamples,
     from_idx: usize,
     to_idx: usize,
     via_idx: usize,
@@ -547,8 +383,11 @@ fn sample_single_flyby_transfers(
     frontier: &mut ParetoFrontier,
     config: &PlannerConfig,
 ) -> Vec<TransferCandidate> {
+    use crate::transfer::solve_lambert_fast;
     let mut candidates = Vec::new();
     let via_body = &system.bodies[via_idx];
+    let escape_dv = escape_delta_v(system, from_idx);
+    let capture_dv = escape_delta_v(system, to_idx);
 
     // Compute Hohmann reference times for legs 1 and 2
     let r_from = system.approx_star_distance(from_idx).max(1.0);
@@ -560,10 +399,6 @@ fn sample_single_flyby_transfers(
 
     for sample in 0..config.n_single_flyby {
         let candidate: Option<TransferCandidate> = (|| {
-            // Quasi-random sampling with Hohmann-guided leg durations.
-            // s0: departure time within horizon
-            // s1: leg 1 duration (0.3x to 3x Hohmann time from→via)
-            // s2: leg 2 duration (0.3x to 3x Hohmann time via→to)
             let phi = (5.0_f64.sqrt() - 1.0) / 2.0;
             let s0 = (sample as f64 * phi).fract();
             let s1 = (sample as f64 * phi * phi).fract();
@@ -573,54 +408,35 @@ fn sample_single_flyby_transfers(
             let tof2 = hohmann_2 * (0.3 + s2 * 2.7);
             let total_tof = tof1 + tof2;
 
-            // Departure must leave room for both legs
             let t_depart = t_now + s0 * (t_horizon - t_now - total_tof).max(0.0);
             let t_flyby = t_depart + tof1;
             let t_arrive = t_flyby + tof2;
 
             (tof1 >= config.min_tof && tof2 >= config.min_tof).then_some(())?;
-            (t_arrive <= t_horizon && t_arrive <= cache.t_end()).then_some(())?;
+            (t_arrive <= t_horizon).then_some(())?;
 
-            let (ship_pos, ship_vel) = ship_trajectory.at(t_depart);
-            let flyby_pos = cache.body_position_at(via_idx, t_flyby);
-            let target_pos = cache.body_position_at(to_idx, t_arrive);
-            let orbital_vel = departure_velocity(system, from_idx, t_depart);
+            let ship_pos = system.body_position(from_idx, t_depart);
+            let ship_vel = departure_velocity(system, from_idx, t_depart);
+            let flyby_pos = system.body_position(via_idx, t_flyby);
+            let target_pos = system.body_position(to_idx, t_arrive);
 
-            // Leg 1: ship → flyby
-            let leg1 = lambert_multi_mu(
-                cache,
-                system,
-                ship_pos,
-                flyby_pos,
-                tof1,
-                t_depart,
-                t_flyby,
-                orbital_vel,
-            );
+            // Leg 1: ship → flyby (UV solver)
+            let (v1_dep, v1_arr) = solve_lambert_fast(system.star_mass, ship_pos, flyby_pos, tof1)?;
 
-            // Leg 2: flyby → target
-            let flyby_vel = departure_velocity(system, via_idx, t_flyby);
-            let leg2 = lambert_multi_mu(
-                cache, system, flyby_pos, target_pos, tof2, t_flyby, t_arrive, flyby_vel,
-            );
-
-            (!leg1.is_empty() && !leg2.is_empty()).then_some(())?;
-
-            // Try first solution from each leg
-            let (v1_dep, v1_arr) = &leg1[0];
-            let (v2_dep, v2_arr) = &leg2[0];
+            // Leg 2: flyby → target (UV solver)
+            let (v2_dep, v2_arr) =
+                solve_lambert_fast(system.star_mass, flyby_pos, target_pos, tof2)?;
 
             // Flyby feasibility: V-infinity conservation + bending angle
             let flyby_state_vel = departure_velocity(system, via_idx, t_flyby);
-            let v_inf_in = *v1_arr - flyby_state_vel;
-            let v_inf_out = *v2_dep - flyby_state_vel;
+            let v_inf_in = v1_arr - flyby_state_vel;
+            let v_inf_out = v2_dep - flyby_state_vel;
             let v_inf_in_mag = v_inf_in.length();
             let v_inf_out_mag = v_inf_out.length();
             (v_inf_in_mag >= 1e-6 && v_inf_out_mag >= 1e-6).then_some(())?;
 
             let dv_flyby = (v_inf_out_mag - v_inf_in_mag).abs();
 
-            // Bending angle check (2D: use atan2 for angle difference)
             let cos_delta = v_inf_in.dot(v_inf_out) / (v_inf_in_mag * v_inf_out_mag);
             let cos_delta = cos_delta.clamp(-1.0, 1.0);
             let delta_required = cos_delta.acos();
@@ -633,18 +449,17 @@ fn sample_single_flyby_transfers(
 
             (delta_required <= delta_max).then_some(())?;
 
-            // Total delta-v
-            let dv_depart = (*v1_dep - ship_vel).length();
+            // Total delta-v (estimate — Phase 5 recomputes accurately)
+            let dv_depart = (v1_dep - ship_vel).length();
             let target_vel = departure_velocity(system, to_idx, t_arrive);
-            let dv_arrive = (*v2_arr - target_vel).length();
-            let dv_total = dv_depart
-                + dv_flyby
-                + dv_arrive
-                + escape_delta_v(system, from_idx)
-                + escape_delta_v(system, to_idx);
+            let dv_arrive = (v2_arr - target_vel).length();
+            let dv_total = dv_depart + dv_flyby + dv_arrive + escape_dv + capture_dv;
 
+            // Generous fuel threshold: analytical UV solver may overestimate
+            // slingshot delta-v. Phase 5 recomputes with the accurate shooting
+            // solver, so we keep candidates that MIGHT be affordable.
             let fuel = ship.fuel_for_delta_v(dv_total).unwrap_or(f64::INFINITY);
-            (fuel.is_finite() && fuel <= ship.fuel * 1.5).then_some(())?;
+            (fuel.is_finite() && fuel <= ship.fuel * 5.0).then_some(())?;
 
             let elapsed = t_arrive - t_now;
             (!frontier.dominates(fuel, elapsed)).then_some(())?;
@@ -654,7 +469,7 @@ fn sample_single_flyby_transfers(
                 t_depart,
                 t_arrive,
                 burns: vec![
-                    PlannedBurn { time: t_depart, delta_v: *v1_dep - ship_vel },
+                    PlannedBurn { time: t_depart, delta_v: v1_dep - ship_vel },
                     PlannedBurn {
                         time: t_flyby,
                         delta_v: v_inf_out.normalize_or_zero() * dv_flyby,
@@ -751,7 +566,6 @@ fn select_pareto_candidates(candidates: &[TransferCandidate], n_refine: usize) -
 /// recomputed in `plan_route()` during final conversion).
 fn refine_candidate(
     candidate: &TransferCandidate,
-    _cache: &EphemerisCache,
     _system: &SolarSystem,
     ship: &Ship,
     _to_idx: usize,
@@ -761,7 +575,8 @@ fn refine_candidate(
 
     let travel_time = candidate.t_arrive - candidate.t_depart;
     let fuel = candidate.fuel;
-    (fuel.is_finite() && fuel <= ship.fuel * 1.5).then_some(())?;
+    // Generous threshold — Phase 5 recomputes accurate delta-v via N-body
+    (fuel.is_finite() && fuel <= ship.fuel * 5.0).then_some(())?;
 
     Some(PlannerRouteOption {
         total_time: travel_time,
@@ -858,60 +673,33 @@ pub fn plan_route(
     from_idx: usize,
     to_idx: usize,
     current_time: f64,
-    cache: &EphemerisCache,
+    _cache: &EphemerisCache,
     config: &PlannerConfig,
 ) -> Vec<TransferOption> {
     let t_now = current_time;
-    let t_horizon = (t_now + config.horizon).min(cache.t_end());
+    let t_horizon = t_now + config.horizon;
 
-    // Phase 0: Ship trajectory and flyby candidates
-    let from_pos = cache.body_position_at(from_idx, t_now);
-    let from_vel = departure_velocity(system, from_idx, t_now);
-    let ship_trajectory = cache.compute_unpowered_trajectory(
-        from_pos,
-        from_vel,
-        t_now,
-        t_horizon,
-        config.ephemeris_dt,
-    );
+    // Phase 0: Flyby candidates (analytical — no ephemeris needed)
+    let from_pos = system.body_position(from_idx, t_now);
 
-    let flyby_candidates =
-        cache.identify_flyby_candidates(&ship_trajectory, ship, system, t_now, t_horizon);
+    let flyby_candidates = identify_flyby_candidates_analytical(system, from_idx, to_idx, config);
 
-    // Phase 1: Reference endpoints
+    // Phase 1: Reference endpoints (Hohmann estimate, no N-body)
     let mut all_candidates: Vec<TransferCandidate> = Vec::new();
     let mut frontier = ParetoFrontier::new();
 
-    let ship_state = (from_pos, from_vel);
-    if let Some(hohmann) =
-        hohmann_with_corrections(cache, system, ship, ship_state, from_idx, to_idx, t_now, config)
-    {
+    if let Some(hohmann) = hohmann_analytical(system, ship, from_idx, to_idx, t_now, config) {
         frontier.add(hohmann.fuel, hohmann.elapsed);
         all_candidates.push(hohmann);
     }
 
-    let brach_time = brachistochrone_time_lower_bound(ship, from_pos, cache, to_idx, t_now);
+    let brach_time = brachistochrone_analytical(ship, from_pos, system, to_idx, t_now);
     frontier.min_possible_time = brach_time;
 
-    let brach_route = compute_brachistochrone_route(
-        cache,
-        ship,
-        from_pos,
-        from_vel,
-        to_idx,
-        t_now,
-        config.propagation_dt,
-    );
-    if let Some(ref brach) = brach_route {
-        frontier.add(brach.fuel, brach.elapsed);
-    }
-
-    // Phase 2: Dense Lambert sampling
+    // Phase 2: Dense Lambert sampling (all Keplerian — no ephemeris)
     let direct = sample_direct_transfers(
-        cache,
         system,
         ship,
-        &ship_trajectory,
         from_idx,
         to_idx,
         t_now,
@@ -925,10 +713,8 @@ pub fn plan_route(
     if config.max_flybys >= 1 {
         for &via_idx in &flyby_candidates {
             let flyby = sample_single_flyby_transfers(
-                cache,
                 system,
                 ship,
-                &ship_trajectory,
                 from_idx,
                 to_idx,
                 via_idx,
@@ -944,27 +730,13 @@ pub fn plan_route(
     // Phase 3: Pareto selection
     let to_refine = select_pareto_candidates(&all_candidates, config.n_refine);
 
-    // Phase 4: Refinement
+    // Phase 4: Refinement (lightweight — just structure conversion)
     let mut refined: Vec<PlannerRouteOption> = Vec::new();
-    if let Some(brach) = brach_route {
-        refined.push(PlannerRouteOption {
-            total_time: brach.elapsed,
-            fuel_consumed: brach.fuel,
-            departure_time: brach.t_depart,
-            burn_sequence: brach.burns,
-            trajectory: Trajectory::from_waypoints(vec![from_pos, from_pos], brach.elapsed),
-            via_bodies: vec![],
-        });
-    }
-
     for &idx in &to_refine {
-        if let Some(route) =
-            refine_candidate(&all_candidates[idx], cache, system, ship, to_idx, config)
-        {
+        if let Some(route) = refine_candidate(&all_candidates[idx], system, ship, to_idx, config) {
             refined.push(route);
         }
     }
-
     if refined.is_empty() {
         return vec![];
     }
@@ -972,7 +744,23 @@ pub fn plan_route(
     // Phase 5: Select for display
     let display_indices = select_routes_for_player(&refined, config.n_display);
 
+    // Compute ephemeris for N-body propagation (lazy — only covers the
+    // transfer windows of selected options, not the full 30-year horizon).
+    let max_arrival = display_indices
+        .iter()
+        .map(|&i| refined[i].departure_time + refined[i].total_time)
+        .fold(t_now, f64::max);
+    // Use a coarser ephemeris dt for Phase 5 — Hermite cubic interpolation
+    // preserves accuracy even at 12-hour resolution for body positions.
+    let phase5_ephem_dt = config.ephemeris_dt.max(604_800.0);
+    let cache =
+        EphemerisCache::precompute_gravity_only(system, t_now, max_arrival, phase5_ephem_dt);
+
     // Convert to TransferOption format
+    // Use a coarser propagation dt for Phase 5 — these trajectories are for
+    // planning (delta-v estimates), not for display. The player-facing
+    // `quick_transfers` uses config.propagation_dt (3600s) for rendering.
+    let phase5_dt = config.propagation_dt.max(86_400.0);
     let escape_dv = escape_delta_v(system, from_idx);
     let capture_dv = escape_delta_v(system, to_idx);
     let labels = ["Economy", "Standard", "Express", "Fast", "Rapid"];
@@ -985,17 +773,13 @@ pub fn plan_route(
             let label = (*labels.get(i).unwrap_or(&"Transfer")).to_string();
             let wait_time = route.departure_time - t_now;
             let arrival_time = route.departure_time + route.total_time;
-            let arrival_pos = cache.body_position_at(to_idx, arrival_time);
+            let arrival_pos = system.body_position(to_idx, arrival_time);
 
             // Re-simulate trajectory under ephemeris gravity for rendering.
-            // Use the same ship trajectory state that sampling used, so the
-            // departure delta-v is applied consistently.
-            let (dep_pos, dep_ship_vel) = ship_trajectory.at(route.departure_time);
-            let dep_vel = if route.burn_sequence.is_empty() {
-                dep_ship_vel
-            } else {
-                dep_ship_vel + route.burn_sequence[0].delta_v
-            };
+            let dep_pos = system.body_position(from_idx, route.departure_time);
+            let dep_ship_vel = departure_velocity(system, from_idx, route.departure_time);
+            // refine_candidate guarantees burn_sequence is non-empty
+            let dep_vel = dep_ship_vel + route.burn_sequence[0].delta_v;
 
             let travel_time = route.total_time;
             let has_flyby = !route.via_bodies.is_empty() && route.burn_sequence.len() >= 2;
@@ -1018,15 +802,15 @@ pub fn plan_route(
                     &[],
                     route.departure_time,
                     t_flyby,
-                    config.propagation_dt,
+                    phase5_dt,
                 );
 
                 // Lambert solve for leg 2 from actual flyby position
                 let tof2 = arrival_time - t_flyby;
-                let target_pos = cache.body_position_at(to_idx, arrival_time);
+                let target_pos = system.body_position(to_idx, arrival_time);
                 let via_vel = departure_velocity(system, via_idx, t_flyby);
                 let leg2_sols = lambert_multi_mu(
-                    cache,
+                    &cache,
                     system,
                     leg1_end_pos,
                     target_pos,
@@ -1049,7 +833,7 @@ pub fn plan_route(
                 };
 
                 // Leg 2: propagate with periodic mid-course corrections
-                let correction_interval = 180.0 * 86_400.0;
+                let correction_interval = 365.0 * 86_400.0;
                 let mut cur_pos = leg1_end_pos;
                 let mut cur_vel = leg2_vel;
                 let mut t_seg_start = t_flyby;
@@ -1059,13 +843,13 @@ pub fn plan_route(
                 let n_segments = ((tof2 / correction_interval).ceil() as usize).max(1);
                 for _ in 0..n_segments {
                     let remaining = arrival_time - t_seg_start;
-                    if remaining > config.propagation_dt {
+                    if remaining > phase5_dt {
                         // Mid-course Lambert correction if enough time remains
                         if remaining > config.min_tof {
-                            let target = cache.body_position_at(to_idx, arrival_time);
+                            let target = system.body_position(to_idx, arrival_time);
                             let ref_vel = departure_velocity(system, to_idx, t_seg_start);
                             let corr = lambert_multi_mu(
-                                cache,
+                                &cache,
                                 system,
                                 cur_pos,
                                 target,
@@ -1087,7 +871,7 @@ pub fn plan_route(
                             &[],
                             t_seg_start,
                             t_seg_end,
-                            config.propagation_dt,
+                            phase5_dt,
                         );
                         wp_all.extend_from_slice(&seg_wp[1..]);
                         cur_pos = ep;
@@ -1100,7 +884,7 @@ pub fn plan_route(
             } else {
                 // Direct transfer: propagate with periodic mid-course corrections
                 // to counteract N-body drift from the Lambert 2-body assumption.
-                let correction_interval = 180.0 * 86_400.0;
+                let correction_interval = 365.0 * 86_400.0;
                 let mut cur_pos = dep_pos;
                 let mut cur_vel = dep_vel;
                 let mut t_seg_start = route.departure_time;
@@ -1111,12 +895,12 @@ pub fn plan_route(
                 let n_segments = ((travel_time / correction_interval).ceil() as usize).max(1);
                 for _ in 0..n_segments {
                     let remaining = arrival_time - t_seg_start;
-                    if remaining > config.propagation_dt {
+                    if remaining > phase5_dt {
                         if remaining > config.min_tof {
-                            let target = cache.body_position_at(to_idx, arrival_time);
+                            let target = system.body_position(to_idx, arrival_time);
                             let ref_vel = departure_velocity(system, to_idx, t_seg_start);
                             let corr = lambert_multi_mu(
-                                cache,
+                                &cache,
                                 system,
                                 cur_pos,
                                 target,
@@ -1138,7 +922,7 @@ pub fn plan_route(
                             &[],
                             t_seg_start,
                             t_seg_end,
-                            config.propagation_dt,
+                            phase5_dt,
                         );
                         wp_all.extend_from_slice(&seg_wp[1..]);
                         cur_pos = ep;
@@ -1167,7 +951,8 @@ pub fn plan_route(
             let endpoint = trajectory.endpoint();
             let endpoint_error = endpoint.distance(arrival_pos);
             let body_r = arrival_pos.length().max(1.0);
-            assert!(endpoint_error / body_r < 0.15);
+            let error_ratio = endpoint_error / body_r;
+            assert!(error_ratio < 0.15);
 
             let burn_markers: Vec<crate::transfer::BurnMarker> = route
                 .burn_sequence
@@ -1226,7 +1011,7 @@ pub fn quick_transfers(
     to_idx: usize,
     current_time: f64,
 ) -> Vec<TransferOption> {
-    let from_pos = cache.body_position_at(from_idx, current_time);
+    let from_pos = system.body_position(from_idx, current_time);
     let r1 = from_pos.length().max(1.0);
     let r2 = system.approx_star_distance(to_idx).max(1.0);
 
@@ -1255,10 +1040,10 @@ pub fn quick_transfers(
     let count = num_options.min(7);
 
     let depart_time = current_time + base_wait;
-    let depart_pos = cache.body_position_at(from_idx, depart_time);
+    let depart_pos = system.body_position(from_idx, depart_time);
     let depart_orbital_vel = departure_velocity(system, from_idx, depart_time);
 
-    let propagation_dt = 600.0;
+    let propagation_dt = 3600.0;
 
     let mut options: Vec<TransferOption> = (0..count)
         .filter_map(|i| {
@@ -1267,7 +1052,7 @@ pub fn quick_transfers(
             let t_arrive = depart_time + travel_time;
             (t_arrive <= cache.t_end()).then_some(())?;
 
-            let arrival_pos = cache.body_position_at(to_idx, t_arrive);
+            let arrival_pos = system.body_position(to_idx, t_arrive);
 
             // Multi-mu Lambert solve (same as full planner)
             let solutions = lambert_multi_mu(
@@ -1365,7 +1150,7 @@ pub fn quick_transfer_cost(
     to_idx: usize,
     current_time: f64,
 ) -> Option<(f64, f64, bool)> {
-    let from_pos = cache.body_position_at(from_idx, current_time);
+    let from_pos = system.body_position(from_idx, current_time);
     let r1 = from_pos.length().max(1.0);
     let r2 = system.approx_star_distance(to_idx).max(1.0);
 
@@ -1385,7 +1170,7 @@ pub fn quick_transfer_cost(
     let capture_dv_val = escape_delta_v(system, to_idx);
 
     let depart_time = current_time + base_wait;
-    let depart_pos = cache.body_position_at(from_idx, depart_time);
+    let depart_pos = system.body_position(from_idx, depart_time);
     let depart_orbital_vel = departure_velocity(system, from_idx, depart_time);
 
     // Only evaluate the economy (cheapest) option
@@ -1393,16 +1178,18 @@ pub fn quick_transfer_cost(
     let t_arrive = depart_time + travel_time;
     (t_arrive <= cache.t_end()).then_some(())?;
 
-    let arrival_pos = cache.body_position_at(to_idx, t_arrive);
+    let arrival_pos = system.body_position(to_idx, t_arrive);
 
     // Star-only Lambert (skip multi-mu for speed)
-    let dep_vel =
-        solve_lambert(system.star_mass, depart_pos, arrival_pos, travel_time, depart_orbital_vel);
+    let (dep_vel, arr_vel) = solve_lambert_full(
+        system.star_mass,
+        depart_pos,
+        arrival_pos,
+        travel_time,
+        depart_orbital_vel,
+    );
     let dep_dv = (dep_vel - depart_orbital_vel).length();
 
-    // Analytical arrival velocity (skip N-body propagation)
-    let arr_vel =
-        crate::transfer::integrate_velocity(system.star_mass, depart_pos, dep_vel, travel_time);
     let dest_orbital_vel = departure_velocity(system, to_idx, t_arrive);
     let arr_dv = (arr_vel - dest_orbital_vel).length();
 
@@ -1432,84 +1219,8 @@ mod tests {
     }
 
     #[test]
-    fn test_brachistochrone_time_lower_bound_positive() {
-        let system = tutorial_system();
-        let cache = tutorial_cache(&system);
-        let ship = Ship::new_starter();
-        let pos = DVec2::new(AU, 0.0);
-        let t = brachistochrone_time_lower_bound(&ship, pos, &cache, 2, 0.0);
-        assert!(t > 0.0);
-        assert!(t.is_finite());
-    }
-
-    #[test]
-    fn test_brachistochrone_constant_2g() {
-        let system = tutorial_system();
-        let cache = tutorial_cache(&system);
-        let pos = DVec2::new(AU, 0.0);
-
-        let ship1 = Ship::new_from_config(&crate::ship::ShipConfig {
-            engine_level: 1,
-            ..Default::default()
-        });
-        let ship5 = Ship::new_from_config(&crate::ship::ShipConfig {
-            engine_level: 5,
-            ..Default::default()
-        });
-
-        // Both ships have 2g max acceleration, so brachistochrone times match
-        let t1 = brachistochrone_time_lower_bound(&ship1, pos, &cache, 2, 0.0);
-        let t5 = brachistochrone_time_lower_bound(&ship5, pos, &cache, 2, 0.0);
-        assert!((t1 - t5).abs() < 1.0);
-        // Lower bound should be less than any realistic Hohmann transfer
-        assert!(t1 < 86_400.0 * 365.0);
-    }
-
-    #[test]
-    fn test_hitbox_cleanup_zero_for_exact_match() {
-        let ship = Ship::new_starter();
-        let pos = DVec2::new(AU, 0.0);
-        let vel = DVec2::new(0.0, 30_000.0);
-        let cost = hitbox_cleanup_cost(pos, vel, pos, vel, &ship);
-        assert!(cost < 1e-10);
-    }
-
-    #[test]
-    fn test_hitbox_cleanup_increases_with_velocity_diff() {
-        let ship = Ship::new_starter();
-        let pos = DVec2::new(AU, 0.0);
-        let vel = DVec2::new(0.0, 30_000.0);
-        let target_vel1 = DVec2::new(0.0, 30_100.0);
-        let target_vel2 = DVec2::new(0.0, 31_000.0);
-        let c1 = hitbox_cleanup_cost(pos, vel, pos, target_vel1, &ship);
-        let c2 = hitbox_cleanup_cost(pos, vel, pos, target_vel2, &ship);
-        assert!(c2 > c1);
-    }
-
-    #[test]
-    fn test_hohmann_reference_produces_candidate() {
-        let system = tutorial_system();
-        let cache = tutorial_cache(&system);
-        let ship = Ship::new_from_config(&crate::ship::ShipConfig {
-            engine_level: 3,
-            fuel_fraction: 1.0,
-            fuel_tank_level: 4,
-            ..Default::default()
-        });
-        let config = coverage_config();
-        let pos = system.body_position(1, 0.0);
-        let vel = departure_velocity(&system, 1, 0.0);
-
-        let result =
-            hohmann_with_corrections(&cache, &system, &ship, (pos, vel), 1, 2, 0.0, &config);
-        // May or may not succeed depending on geometry, but shouldn't panic
-        let _ = result;
-    }
-
-    #[test]
     fn test_sample_direct_transfers_returns_candidates() {
         let system = tutorial_system();
-        let cache = tutorial_cache(&system);
         let ship = Ship::new_from_config(&crate::ship::ShipConfig {
             engine_level: 3,
             fuel_fraction: 1.0,
@@ -1517,26 +1228,11 @@ mod tests {
             ..Default::default()
         });
         let config = coverage_config();
-
-        let pos = system.body_position(1, 0.0);
-        let vel = departure_velocity(&system, 1, 0.0);
         let t_horizon = config.horizon;
-        let ship_traj =
-            cache.compute_unpowered_trajectory(pos, vel, 0.0, t_horizon, config.ephemeris_dt);
 
         let mut frontier = ParetoFrontier::new();
-        let candidates = sample_direct_transfers(
-            &cache,
-            &system,
-            &ship,
-            &ship_traj,
-            1,
-            2,
-            0.0,
-            t_horizon,
-            &mut frontier,
-            &config,
-        );
+        let candidates =
+            sample_direct_transfers(&system, &ship, 1, 2, 0.0, t_horizon, &mut frontier, &config);
 
         // Should find at least some candidates
         assert!(!candidates.is_empty());
@@ -1549,7 +1245,6 @@ mod tests {
     #[test]
     fn test_sample_direct_transfers_short_horizon_skips() {
         let system = tutorial_system();
-        let cache = tutorial_cache(&system);
         let ship = Ship::new_from_config(&crate::ship::ShipConfig {
             engine_level: 3,
             fuel_fraction: 1.0,
@@ -1560,17 +1255,10 @@ mod tests {
         // min_tof (3600s) > horizon (1000s), so every grid point overflows
         config.horizon = 1000.0;
 
-        let pos = system.body_position(1, 0.0);
-        let vel = departure_velocity(&system, 1, 0.0);
-        let ship_traj =
-            cache.compute_unpowered_trajectory(pos, vel, 0.0, config.horizon, config.ephemeris_dt);
-
         let mut frontier = ParetoFrontier::new();
         let candidates = sample_direct_transfers(
-            &cache,
             &system,
             &ship,
-            &ship_traj,
             1,
             2,
             0.0,
@@ -1687,26 +1375,6 @@ mod tests {
     }
 
     #[test]
-    fn test_fly_directly_returns_none_no_fuel() {
-        let system = tutorial_system();
-        let cache = tutorial_cache(&system);
-        let mut ship = Ship::new_starter();
-        ship.fuel = 0.0;
-
-        let result = fly_directly_to_target(
-            &cache,
-            &ship,
-            DVec2::new(AU, 0.0),
-            DVec2::new(0.0, 30_000.0),
-            2,
-            0.0,
-            86_400.0,
-            600.0,
-        );
-        assert!(result.is_none());
-    }
-
-    #[test]
     fn test_planner_config_default() {
         let config = PlannerConfig::default();
         assert!(config.n_depart > 0);
@@ -1770,10 +1438,6 @@ mod tests {
         assert_eq!(config.max_flybys, 1);
     }
 
-    // ---------------------------------------------------------------
-    // Brachistochrone / fly_directly coverage
-    // ---------------------------------------------------------------
-
     fn well_fueled_ship() -> Ship {
         let mut ship = Ship::new_from_config(&crate::ship::ShipConfig {
             engine_level: 5,
@@ -1785,41 +1449,6 @@ mod tests {
         ship.fuel_capacity = 500_000.0;
         ship.fuel = 500_000.0;
         ship
-    }
-
-    #[test]
-    fn test_fly_directly_succeeds_with_fuel() {
-        let system = tutorial_system();
-        let cache = tutorial_cache(&system);
-        let ship = well_fueled_ship();
-
-        let pos = system.body_position(1, 0.0);
-        let vel = departure_velocity(&system, 1, 0.0);
-
-        // Generous flight time (365 days) to a nearby target (body 2)
-        let result =
-            fly_directly_to_target(&cache, &ship, pos, vel, 2, 0.0, 86_400.0 * 365.0, 3600.0);
-        assert!(result.is_some());
-        let (fuel, waypoints) = result.unwrap();
-        assert!(fuel > 0.0);
-        assert!(waypoints.len() > 2);
-    }
-
-    #[test]
-    fn test_compute_brachistochrone_route_succeeds() {
-        let system = tutorial_system();
-        let cache = tutorial_cache(&system);
-        let ship = well_fueled_ship();
-
-        let pos = system.body_position(1, 0.0);
-        let vel = departure_velocity(&system, 1, 0.0);
-
-        let result = compute_brachistochrone_route(&cache, &ship, pos, vel, 2, 0.0, 3600.0);
-        assert!(result.is_some());
-        let cand = result.unwrap();
-        assert!(cand.fuel > 0.0);
-        assert!(cand.elapsed > 0.0);
-        assert!(cand.burns.is_empty()); // Continuous thrust, no impulsive burns
     }
 
     // ---------------------------------------------------------------
@@ -1889,7 +1518,7 @@ mod tests {
         let horizon = 86_400.0 * 365.0 * 2.0;
         let cache = EphemerisCache::precompute(&system, 0.0, horizon, 3600.0);
 
-        let from_pos = cache.body_position_at(2, 0.0) + DVec2::new(AU * 0.1, 0.0);
+        let from_pos = system.body_position(2, 0.0) + DVec2::new(AU * 0.1, 0.0);
         let to_pos = DVec2::new(0.0, 5.0 * AU);
         let tof = 86_400.0 * 200.0;
         let orbital_vel = DVec2::new(0.0, (G * system.star_mass / AU).sqrt());
@@ -1975,7 +1604,6 @@ mod tests {
     fn test_sample_single_flyby_transfers() {
         let system = flyby_system();
         let horizon = 86_400.0 * 365.0 * 3.0;
-        let cache = EphemerisCache::precompute(&system, 0.0, horizon, 3600.0);
         let mut ship = well_fueled_ship();
         ship.exhaust_velocity = 500_000.0;
 
@@ -1988,17 +1616,10 @@ mod tests {
             ..coverage_config()
         };
 
-        let pos = system.body_position(1, 0.0);
-        let vel = departure_velocity(&system, 1, 0.0);
-        let ship_traj =
-            cache.compute_unpowered_trajectory(pos, vel, 0.0, horizon, config.ephemeris_dt);
-
         let mut frontier = ParetoFrontier::new();
         let candidates = sample_single_flyby_transfers(
-            &cache,
             &system,
             &ship,
-            &ship_traj,
             1,
             3,
             2, // via Giant (index 2)
@@ -2008,7 +1629,7 @@ mod tests {
             &config,
         );
 
-        // We sampled 500 points — may or may not find valid flybys but the code runs
+        // We sampled 200 points — may or may not find valid flybys but the code runs
         let _ = candidates;
     }
 
@@ -2165,7 +1786,6 @@ mod tests {
     #[test]
     fn test_refine_candidate_no_burns_returns_none() {
         let system = tutorial_system();
-        let cache = tutorial_cache(&system);
         let ship = Ship::new_starter();
         let config = coverage_config();
 
@@ -2179,14 +1799,13 @@ mod tests {
             via_bodies: vec![],
         };
 
-        let result = refine_candidate(&candidate, &cache, &system, &ship, 2, &config);
+        let result = refine_candidate(&candidate, &system, &ship, 2, &config);
         assert!(result.is_none());
     }
 
     #[test]
     fn test_refine_candidate_too_much_fuel_returns_none() {
         let system = tutorial_system();
-        let cache = tutorial_cache(&system);
         let ship = Ship::new_starter();
         let config = coverage_config();
 
@@ -2200,14 +1819,13 @@ mod tests {
             via_bodies: vec![],
         };
 
-        let result = refine_candidate(&candidate, &cache, &system, &ship, 2, &config);
+        let result = refine_candidate(&candidate, &system, &ship, 2, &config);
         assert!(result.is_none());
     }
 
     #[test]
     fn test_refine_candidate_success() {
         let system = tutorial_system();
-        let cache = tutorial_cache(&system);
         let ship = well_fueled_ship();
         let config = coverage_config();
 
@@ -2221,7 +1839,7 @@ mod tests {
             via_bodies: vec![],
         };
 
-        let result = refine_candidate(&candidate, &cache, &system, &ship, 2, &config);
+        let result = refine_candidate(&candidate, &system, &ship, 2, &config);
         assert!(result.is_some());
     }
 

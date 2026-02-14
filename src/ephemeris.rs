@@ -52,6 +52,20 @@ impl EphemerisCache {
         cache
     }
 
+    /// Precompute ephemerides for massive bodies only (no small body integration).
+    ///
+    /// Useful for the planner where `compute_gravity()` is the only ephemeris
+    /// feature needed. Body positions for small bodies should use
+    /// `SolarSystem::body_position()` instead of `body_position_at()`.
+    pub fn precompute_gravity_only(
+        system: &SolarSystem,
+        t_start: f64,
+        t_end: f64,
+        dt: f64,
+    ) -> Self {
+        Self::precompute_massive(system, t_start, t_end, dt)
+    }
+
     /// Phase 1: Integrate massive bodies via REBOUND and store as Hermite splines.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::while_float)]
     fn precompute_massive(system: &SolarSystem, t_start: f64, t_end: f64, dt: f64) -> Self {

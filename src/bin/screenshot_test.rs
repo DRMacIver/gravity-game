@@ -2388,21 +2388,16 @@ async fn phase_slingshot_flyby(screenshots: &mut Vec<Snapshot>) {
 
     let input = InputState::empty(0.016);
     let mut game = build_slingshot_scenario();
-    game.ship.fuel = game.ship.fuel_capacity;
 
     let from_idx = game.docked_at.unwrap(); // 1 (Kepler Station)
     let to_idx = 3; // Frontier Post
     let via_idx = 2; // Jove (GasGiant)
 
-    // Default planner, horizon capped at 10 years for speed
-    let mut config = PlannerConfig::default().for_transfer(&game.system, from_idx, to_idx);
-    config.horizon = config.horizon.min(86_400.0 * 365.25 * 10.0);
-    let cache = EphemerisCache::precompute(
-        &game.system,
-        game.time,
-        game.time + config.horizon,
-        config.ephemeris_dt,
-    );
+    // Default planner with full horizon (needed for slingshot options)
+    let config = PlannerConfig::default().for_transfer(&game.system, from_idx, to_idx);
+    // Minimal cache — plan_route computes its own lazy ephemeris in Phase 5
+    let cache =
+        EphemerisCache::precompute_gravity_only(&game.system, game.time, game.time + 1.0, 1.0);
     let all_options =
         plan_route(&game.system, &game.ship, from_idx, to_idx, game.time, &cache, &config);
     let options: Vec<_> = all_options.into_iter().filter(|o| o.via_body.is_some()).collect();

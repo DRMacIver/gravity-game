@@ -727,11 +727,14 @@ impl Game {
                 debug!("Selecting destination: {name} (body {body_idx})");
                 let planner_config =
                     PlannerConfig::default().for_transfer(&self.system, docked, body_idx);
-                let cache = EphemerisCache::precompute(
+                // plan_route uses analytical Keplerian positions for sampling
+                // and computes its own lazy ephemeris for Phase 5 propagation.
+                // A minimal cache is passed for API compatibility.
+                let minimal_cache = EphemerisCache::precompute_gravity_only(
                     &self.system,
                     self.time,
-                    self.time + planner_config.horizon,
-                    planner_config.ephemeris_dt,
+                    self.time + 1.0,
+                    1.0,
                 );
                 let options = planner::plan_route(
                     &self.system,
@@ -739,12 +742,19 @@ impl Game {
                     docked,
                     body_idx,
                     self.time,
-                    &cache,
+                    &minimal_cache,
                     &planner_config,
                 );
                 let affordable = options.iter().filter(|o| o.affordable).count();
                 debug!("Transfer options: {} total, {affordable} affordable", options.len());
                 if affordable == 0 {
+                    // Full cache needed for multi-hop route planning
+                    let cache = EphemerisCache::precompute(
+                        &self.system,
+                        self.time,
+                        self.time + planner_config.horizon,
+                        planner_config.ephemeris_dt,
+                    );
                     self.plan_route_with_cache(body_idx, &cache);
                     if self.planned_route.is_some() {
                         let hop_count = self.planned_route.as_ref().map_or(0, |r| r.hops.len());

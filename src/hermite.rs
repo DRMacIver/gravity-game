@@ -10,6 +10,8 @@ use glam::DVec2;
 pub struct HermiteSamples {
     /// Sorted by time ascending. Each entry is `(t, pos, vel)`.
     samples: Vec<(f64, DVec2, DVec2)>,
+    /// If samples are uniformly spaced, store `1.0/dt` for O(1) index lookup.
+    inv_dt: Option<f64>,
 }
 
 /// Evaluate cubic Hermite interpolation for a single component.
@@ -42,7 +44,23 @@ impl HermiteSamples {
             samples.windows(2).all(|w| w[0].0 <= w[1].0),
             "HermiteSamples: input must be sorted by time"
         );
-        Self { samples }
+        // Detect uniform spacing for O(1) lookup
+        let inv_dt = if samples.len() >= 3 {
+            let dt0 = samples[1].0 - samples[0].0;
+            let uniform = dt0 > 1e-15
+                && samples.windows(2).all(|w| {
+                    let dt = w[1].0 - w[0].0;
+                    (dt - dt0).abs() < dt0 * 1e-6
+                });
+            if uniform {
+                Some(1.0 / dt0)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        Self { samples, inv_dt }
     }
 
     /// Number of stored samples.
@@ -81,8 +99,19 @@ impl HermiteSamples {
                     return (self.samples[n - 1].1, self.samples[n - 1].2);
                 }
 
-                // Binary search for the bracket [i, i+1] containing t
-                let i = self.samples.partition_point(|s| s.0 <= t).saturating_sub(1).min(n - 2);
+                // Find bracket [i, i+1] containing t
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let i = self.inv_dt.map_or_else(
+                    || {
+                        // Binary search fallback for non-uniform spacing
+                        self.samples.partition_point(|s| s.0 <= t).saturating_sub(1).min(n - 2)
+                    },
+                    |inv_dt| {
+                        // O(1) direct index for uniformly-spaced samples
+                        let idx = ((t - self.samples[0].0) * inv_dt) as usize;
+                        idx.min(n - 2)
+                    },
+                );
 
                 let (t0, p0, v0) = self.samples[i];
                 let (t1, p1, v1) = self.samples[i + 1];

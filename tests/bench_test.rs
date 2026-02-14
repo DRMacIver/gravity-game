@@ -34,14 +34,26 @@ fn bench_slingshot_select_destination() {
 #[test]
 fn bench_ephemeris_precompute() {
     let game = build_slingshot_scenario();
-    let horizon = 86_400.0 * 365.0 * 2.0;
+    let config = PlannerConfig::default().for_transfer(&game.system, 1, 3);
+    let horizon = config.horizon;
+    eprintln!("horizon: {:.1} years", horizon / (86_400.0 * 365.25));
 
-    // Benchmark different dt values
-    for dt in [3600.0, 7200.0, 14400.0, 43200.0] {
+    // Benchmark full vs gravity-only at actual horizon
+    for dt in [3600.0, 43200.0] {
         let start = Instant::now();
         let _cache = EphemerisCache::precompute(&game.system, game.time, game.time + horizon, dt);
         let elapsed = start.elapsed();
-        eprintln!("ephemeris dt={dt:.0}s: {elapsed:?}");
+        eprintln!("full      dt={dt:.0}s: {elapsed:?}");
+
+        let start = Instant::now();
+        let _cache = EphemerisCache::precompute_gravity_only(
+            &game.system,
+            game.time,
+            game.time + horizon,
+            dt,
+        );
+        let elapsed = start.elapsed();
+        eprintln!("gravity   dt={dt:.0}s: {elapsed:?}");
     }
 }
 

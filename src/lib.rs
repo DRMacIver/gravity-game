@@ -162,7 +162,8 @@ pub mod test_support {
         correct_departure_for_nbody, departure_velocity, escape_delta_v, find_min_energy_time,
         integrate_endpoint, integrate_velocity, newton_lambert, prograde_direction,
         simulate_endpoint_nbody, simulate_transfer, simulate_with_orrery, solve_lambert,
-        star_orbiting_ancestor, BurnMarker, Trajectory, TransferOption, MAX_SAMPLE_DT, NUM_SAMPLES,
+        solve_lambert_fast, solve_lambert_full, star_orbiting_ancestor, BurnMarker, Trajectory,
+        TransferOption, MAX_SAMPLE_DT, NUM_SAMPLES,
     };
 
     // --- orrery ---
