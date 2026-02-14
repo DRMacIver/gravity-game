@@ -175,8 +175,9 @@ impl WorldTimeline {
 
     /// Sample orbit points for rendering a body's orbit over one period.
     ///
-    /// Returns `n_points` positions evenly spaced over `[t_center, t_center + period]`.
-    /// The orbit is not forced closed — N-body perturbations are shown faithfully.
+    /// Returns `n_points + 1` positions evenly spaced over `[t_center, t_center + period]`.
+    /// Uses analytical Keplerian orbits relative to the parent's position at `t_center`,
+    /// so the orbit is always a complete ellipse regardless of timeline buffer size.
     pub fn orbit_points(
         &self,
         sys_idx: usize,
@@ -187,12 +188,15 @@ impl WorldTimeline {
         if n_points == 0 || period <= 0.0 {
             return vec![];
         }
+        let body = &self.system.bodies[sys_idx];
+        let Some(orbit) = &body.orbit else {
+            return vec![];
+        };
+        let parent_idx = body.parent.unwrap_or(0);
+        let parent_pos = self.body_position(parent_idx, t_center);
         let dt = period / n_points as f64;
         (0..=n_points)
-            .map(|i| {
-                let t = (i as f64).mul_add(dt, t_center);
-                self.body_position(sys_idx, t)
-            })
+            .map(|i| parent_pos + orbit.position_at_time((i as f64).mul_add(dt, t_center)))
             .collect()
     }
 
@@ -344,6 +348,8 @@ mod tests {
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0 * 365.0, 3600.0);
         assert!(tl.orbit_points(1, 0.0, 0.0, 256).is_empty());
         assert!(tl.orbit_points(1, 0.0, 1000.0, 0).is_empty());
+        // Star (body 0) has no orbit
+        assert!(tl.orbit_points(0, 0.0, 1000.0, 256).is_empty());
     }
 
     #[test]

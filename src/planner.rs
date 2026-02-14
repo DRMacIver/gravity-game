@@ -757,10 +757,7 @@ pub fn plan_route(
         EphemerisCache::precompute_gravity_only(system, t_now, max_arrival, phase5_ephem_dt);
 
     // Convert to TransferOption format
-    // Use a coarser propagation dt for Phase 5 — these trajectories are for
-    // planning (delta-v estimates), not for display. The player-facing
-    // `quick_transfers` uses config.propagation_dt (3600s) for rendering.
-    let phase5_dt = config.propagation_dt.max(86_400.0);
+    let phase5_dt = config.propagation_dt;
     let escape_dv = escape_delta_v(system, from_idx);
     let capture_dv = escape_delta_v(system, to_idx);
     let labels = ["Economy", "Standard", "Express", "Fast", "Rapid"];
