@@ -44,6 +44,8 @@ fn mock_transfer(from_pos: DVec2, to_pos: DVec2) -> TransferOption {
             BurnMarker { position: from_pos, dv_vector: DVec2::new(5000.0, 0.0) },
             BurnMarker { position: to_pos, dv_vector: DVec2::new(-3000.0, 0.0) },
         ],
+        fuel_per_burn: vec![100.0, 100.0],
+        burn_fractions: vec![0.0, 1.0],
     }
 }
 
@@ -1585,6 +1587,8 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             } else {
                 vec![]
             },
+            fuel_per_burn: vec![],
+            burn_fractions: vec![],
         });
     }
     game.state = GameState::TransferSelect { to: dest, options, selected: 6, computed_at: 0.0 };
@@ -1621,6 +1625,8 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
         arrival_pos: DVec2::new(2e10, 0.0),
         via_body: None,
         burns: vec![],
+        fuel_per_burn: vec![],
+        burn_fractions: vec![],
     }];
     game.state = GameState::TransferSelect {
         to: dest,
@@ -1694,6 +1700,8 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             arrival_pos: DVec2::new(2e10, 0.0),
             via_body: None,
             burns: vec![],
+            fuel_per_burn: vec![],
+            burn_fractions: vec![],
         },
         TransferOption {
             label: "Option B".to_string(),
@@ -1711,6 +1719,8 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             arrival_pos: DVec2::new(3e10, 0.0),
             via_body: None,
             burns: vec![],
+            fuel_per_burn: vec![],
+            burn_fractions: vec![],
         },
     ];
     game.state =

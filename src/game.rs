@@ -223,8 +223,19 @@ impl Default for GameStats {
 #[allow(missing_docs)]
 pub enum GameState {
     Docked,
-    TransferSelect { to: usize, options: Vec<TransferOption>, selected: usize, computed_at: f64 },
-    InTransit { from: usize, to: usize, transfer: TransferOption, elapsed: f64 },
+    TransferSelect {
+        to: usize,
+        options: Vec<TransferOption>,
+        selected: usize,
+        computed_at: f64,
+    },
+    InTransit {
+        from: usize,
+        to: usize,
+        transfer: Box<TransferOption>,
+        elapsed: f64,
+        burns_completed: usize,
+    },
 }
 
 #[allow(missing_docs)]
@@ -261,6 +272,11 @@ pub struct Game {
     pub player_age: PlayerAge,
     /// The configuration used to create this game.
     pub config: GameConfig,
+    /// N-body orbit previews: predicted positions for each body (~64 samples).
+    /// Updated periodically; passive bodies use analytical orbits.
+    pub orbit_previews: Vec<Vec<DVec2>>,
+    /// Time at which orbit previews were last computed.
+    pub orbit_preview_time: f64,
 }
 
 #[allow(missing_docs)]
@@ -287,6 +303,7 @@ impl Game {
         let rng = Rng::new(seed.wrapping_add(1000));
         let orrery = Orrery::new(&system, 0.0);
 
+        let n_bodies = system.bodies.len();
         let mut game = Self {
             seed,
             system,
@@ -316,6 +333,8 @@ impl Game {
             is_tutorial: false,
             player_age: PlayerAge::default(),
             config,
+            orbit_previews: vec![vec![]; n_bodies],
+            orbit_preview_time: f64::NEG_INFINITY,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -337,6 +356,7 @@ impl Game {
         camera.zoom = AU * 4.0 / 600.0;
         camera.target_zoom = AU * 4.0 / 600.0;
 
+        let n_bodies = system.bodies.len();
         let mut game = Self {
             seed: 0,
             system,
@@ -366,6 +386,8 @@ impl Game {
             is_tutorial: true,
             player_age: PlayerAge::new(25.0),
             config: GameConfig::default(),
+            orbit_previews: vec![vec![]; n_bodies],
+            orbit_preview_time: f64::NEG_INFINITY,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -382,6 +404,61 @@ impl Game {
         self.docked_at
             .and_then(|idx| self.system.bodies[idx].orbit.as_ref())
             .map_or(1.0, |orbit| orbit.period / 60.0)
+    }
+
+    /// Recompute N-body orbit previews for all significant bodies.
+    /// For passive bodies (moons), use analytical Keplerian orbits.
+    pub fn update_orbit_previews(&mut self) {
+        let n_samples = 64;
+        // Find the longest orbital period among significant bodies
+        let max_period = self
+            .system
+            .bodies
+            .iter()
+            .filter_map(|b| b.orbit.as_ref().map(|o| o.period))
+            .fold(0.0_f64, f64::max);
+        if max_period <= 0.0 {
+            return;
+        }
+
+        // Clone orrery and step forward to collect positions
+        let mut preview_orrery = self.orrery.clone();
+        let dt = max_period / f64::from(n_samples);
+
+        // Initialize: collect current positions
+        let n_bodies = self.system.bodies.len();
+        let mut previews: Vec<Vec<DVec2>> =
+            (0..n_bodies).map(|i| vec![preview_orrery.body_position(i)]).collect();
+
+        // Step forward and record positions
+        for _ in 1..n_samples {
+            preview_orrery.step(dt);
+            for (i, preview) in previews.iter_mut().enumerate() {
+                // For passive bodies, use analytical position relative to parent
+                let body = &self.system.bodies[i];
+                if let Some(orbit) = &body.orbit {
+                    if !crate::orrery::is_significant(body.body_type, body.parent) {
+                        let parent_idx = body.parent.unwrap_or(0);
+                        let parent_pos = preview_orrery.body_position(parent_idx);
+                        let t = preview_orrery.time();
+                        let rel_pos = orbit.position_at_time(t);
+                        preview.push(parent_pos + rel_pos);
+                        continue;
+                    }
+                }
+                preview.push(preview_orrery.body_position(i));
+            }
+        }
+
+        // Close the loop by appending the first point
+        for preview in &mut previews {
+            if let Some(&first) = preview.first() {
+                preview.push(first);
+            }
+        }
+
+        self.orbit_previews = previews;
+        self.orbit_preview_time = self.time;
     }
 
     /// # Panics
@@ -419,6 +496,17 @@ impl Game {
         // Age the player
         self.player_age.advance(game_dt, 1.0);
 
+        // Refresh orbit previews periodically (when time drifts >1% of shortest period)
+        let shortest_period = self
+            .system
+            .bodies
+            .iter()
+            .filter_map(|b| b.orbit.as_ref().map(|o| o.period))
+            .fold(f64::MAX, f64::min);
+        if (self.time - self.orbit_preview_time).abs() > shortest_period * 0.01 {
+            self.update_orbit_previews();
+        }
+
         // Recompute transfers if time has drifted too far from when they were computed
         if let GameState::TransferSelect { to, ref mut options, selected: _, ref mut computed_at } =
             self.state
@@ -447,8 +535,29 @@ impl Game {
             }
         }
 
-        if let GameState::InTransit { to, ref transfer, ref mut elapsed, .. } = self.state {
+        if let GameState::InTransit {
+            to,
+            ref transfer,
+            ref mut elapsed,
+            ref mut burns_completed,
+            ..
+        } = self.state
+        {
             *elapsed += game_dt;
+
+            // Fire scheduled burns as their time fraction is reached
+            let progress = (*elapsed / transfer.travel_time).clamp(0.0, 1.0);
+            while *burns_completed < transfer.burn_fractions.len() {
+                let next_frac = transfer.burn_fractions[*burns_completed];
+                if progress < next_frac {
+                    break;
+                }
+                let fuel = transfer.fuel_per_burn.get(*burns_completed).copied().unwrap_or(0.0);
+                let actual = fuel.min(self.ship.fuel);
+                self.ship.fuel -= actual;
+                self.stats.fuel_consumed += actual;
+                *burns_completed += 1;
+            }
 
             if *elapsed >= transfer.travel_time {
                 // The trajectory endpoint must be near where the orrery
@@ -604,7 +713,7 @@ impl Game {
         if let Some(docked) = self.docked_at {
             if body_idx != docked
                 && self.system.bodies[body_idx].inhabited
-                && matches!(self.state, GameState::Docked)
+                && matches!(self.state, GameState::Docked | GameState::TransferSelect { .. })
             {
                 self.clear_highlight();
                 let name = self.system.bodies[body_idx].name.clone();
@@ -675,26 +784,39 @@ impl Game {
     pub fn launch_transfer(&mut self) {
         if let GameState::TransferSelect { to, ref options, selected, .. } = self.state {
             let option = &options[selected];
-            if option.affordable && self.ship.burn_fuel(option.delta_v) {
-                let from = self.docked_at.unwrap_or(0);
-                let dest_name = self.system.bodies[to].name.clone();
-                self.stats.fuel_consumed += option.fuel_required;
-                let travel_time = option.travel_time;
-                // Advance time by wait period (instant skip).
-                // Always rebuild orrery from Keplerian to avoid accumulated
-                // N-body drift and ensure a clean departure state.
-                self.time += option.wait_time;
-                self.orrery = Orrery::new(&self.system, self.time);
-                debug!("Launching transfer to {dest_name}");
+            if option.affordable {
+                // Burn only the departure fuel (first burn), not all fuel at once
+                let departure_fuel = option.fuel_per_burn.first().copied().unwrap_or(0.0);
+                let has_fuel = departure_fuel <= self.ship.fuel;
+                if has_fuel {
+                    self.ship.fuel -= departure_fuel;
+                    let from = self.docked_at.unwrap_or(0);
+                    let dest_name = self.system.bodies[to].name.clone();
+                    self.stats.fuel_consumed += departure_fuel;
+                    let travel_time = option.travel_time;
+                    // Advance time by wait period (instant skip).
+                    // Always rebuild orrery from Keplerian to avoid accumulated
+                    // N-body drift and ensure a clean departure state.
+                    self.time += option.wait_time;
+                    self.orrery = Orrery::new(&self.system, self.time);
+                    debug!("Launching transfer to {dest_name}");
 
-                self.state =
-                    GameState::InTransit { from, to, transfer: option.clone(), elapsed: 0.0 };
-                self.docked_at = None;
-                self.paused = false;
-                let min_warp = travel_time / 60.0;
-                self.time_warp = self.time_warp.max(min_warp);
-                self.clear_highlight();
-                self.notify(format!("Departing for {dest_name}"), NotificationLevel::Info, 3.0);
+                    // First burn already completed at launch
+                    let burns_done = usize::from(!option.burn_fractions.is_empty());
+                    self.state = GameState::InTransit {
+                        from,
+                        to,
+                        transfer: Box::new(option.clone()),
+                        elapsed: 0.0,
+                        burns_completed: burns_done,
+                    };
+                    self.docked_at = None;
+                    self.paused = false;
+                    let min_warp = travel_time / 60.0;
+                    self.time_warp = self.time_warp.max(min_warp);
+                    self.clear_highlight();
+                    self.notify(format!("Departing for {dest_name}"), NotificationLevel::Info, 3.0);
+                }
             }
         }
     }
@@ -859,6 +981,8 @@ mod tests {
             arrival_pos: to_pos,
             via_body: None,
             burns: vec![],
+            fuel_per_burn: vec![],
+            burn_fractions: vec![],
         }
     }
 
@@ -1297,18 +1421,17 @@ mod tests {
     }
 
     #[test]
-    fn select_destination_not_docked_state() {
+    fn select_destination_changes_in_transfer_select() {
         let mut g = setup_transit_game();
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
         setup_game_in_transfer_select(&mut g, dest);
-        // Already in TransferSelect, try selecting again
+        // Already in TransferSelect, selecting a different body should switch destination
         let other = *inhabited.iter().find(|&&i| i != from && i != dest).unwrap();
         g.select_destination(other);
-        // Should not change since not in Docked state
         if let GameState::TransferSelect { to, .. } = g.state {
-            assert_eq!(to, dest);
+            assert_eq!(to, other);
         }
     }
 
@@ -1600,6 +1723,8 @@ mod tests {
                 arrival_pos: DVec2::ZERO,
                 via_body: None,
                 burns: vec![],
+                fuel_per_burn: vec![],
+                burn_fractions: vec![],
             },
             fuel_cost: 50.0,
             refuel_cost: 25.0,
@@ -1662,5 +1787,18 @@ mod tests {
         g.time_warp = 1000.0;
         g.update(10.0);
         assert!(g.time > 0.0);
+    }
+
+    #[test]
+    fn orbit_previews_no_orbits_does_nothing() {
+        let mut g = Game::new(42);
+        // Remove all orbits — only the star remains relevant
+        for body in &mut g.system.bodies {
+            body.orbit = None;
+        }
+        g.time = 999.0;
+        g.update_orbit_previews();
+        // Early return: orbit_preview_time should NOT be updated from NEG_INFINITY
+        assert!(g.orbit_preview_time.is_infinite());
     }
 }

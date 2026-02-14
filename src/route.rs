@@ -663,6 +663,8 @@ mod tests {
                 arrival_pos: glam::DVec2::ZERO,
                 via_body: None,
                 burns: vec![],
+                fuel_per_burn: vec![],
+                burn_fractions: vec![],
             },
             fuel_cost: 50.0,
             refuel_cost: 1000.0,

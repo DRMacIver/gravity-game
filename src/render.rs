@@ -531,7 +531,9 @@ fn handle_body_click(game: &mut Game, mx: f32, my: f32, sw: f32, sh: f32) {
     if let Some(idx) = closest_idx {
         game.selected_body = Some(idx);
         let body = &game.system.bodies[idx];
-        if matches!(game.state, GameState::Docked) && body.inhabited {
+        let can_select = matches!(game.state, GameState::Docked)
+            || matches!(game.state, GameState::TransferSelect { .. });
+        if can_select && body.inhabited {
             game.select_destination(idx);
         } else if !body.inhabited && body.body_type != BodyType::Star {
             let name = body.name.clone();
@@ -554,13 +556,11 @@ fn draw_system_map(game: &Game) {
         GameState::Docked => (None, None),
     };
 
-    // Draw orbits
+    // Draw orbits — use N-body orbit previews when available, fall back to Keplerian ellipses
     for (i, body) in game.system.bodies.iter().enumerate() {
         if let (Some(orbit), Some(parent_idx)) = (&body.orbit, body.parent) {
-            let parent_pos = game.orrery.body_position(parent_idx);
-            let (px, py) = game.camera.world_to_screen(parent_pos, sw, sh);
-
             // Only draw if orbit is visible on screen
+            let parent_pos = game.orrery.body_position(parent_idx);
             let orbit_radius_px = (orbit.semi_major_axis / game.camera.zoom) as f32;
             if orbit_radius_px > 3.0 && orbit_radius_px < sw * 2.0 {
                 let is_highlighted_dest = game.highlighted_body == Some(i);
@@ -576,15 +576,21 @@ fn draw_system_map(game: &Game) {
                 } else {
                     ORBIT_DIM
                 };
-                draw_orbit_ellipse(
-                    px,
-                    py,
-                    orbit.semi_major_axis,
-                    orbit.eccentricity,
-                    orbit.argument_of_periapsis,
-                    game.camera.zoom,
-                    color,
-                );
+                let preview = game.orbit_previews.get(i);
+                if preview.is_some_and(|p| p.len() > 1) {
+                    draw_orbit_preview(preview.unwrap(), game, color);
+                } else {
+                    let (px, py) = game.camera.world_to_screen(parent_pos, sw, sh);
+                    draw_orbit_ellipse(
+                        px,
+                        py,
+                        orbit.semi_major_axis,
+                        orbit.eccentricity,
+                        orbit.argument_of_periapsis,
+                        game.camera.zoom,
+                        color,
+                    );
+                }
             }
         }
     }
@@ -702,6 +708,24 @@ fn draw_system_map(game: &Game) {
             let stop_pos = game.orrery.body_position(hop.body_idx);
             let (sx, sy) = game.camera.world_to_screen(stop_pos, sw, sh);
             draw_circle_lines(sx, sy, 8.0, 1.5, WARNING);
+        }
+    }
+}
+
+fn draw_orbit_preview(points: &[glam::DVec2], game: &Game, color: Color) {
+    let sw = screen_width();
+    let sh = screen_height();
+    for (idx, pair) in points.windows(2).enumerate() {
+        let (x0, y0) = game.camera.world_to_screen(pair[0], sw, sh);
+        let (x1, y1) = game.camera.world_to_screen(pair[1], sw, sh);
+        draw_line(x0, y0, x1, y1, 2.0, color);
+        // Direction arrows every 16 segments
+        if idx % 16 == 8 {
+            let dx = x1 - x0;
+            let dy = y1 - y0;
+            let mid_x = (x0 + x1) / 2.0;
+            let mid_y = (y0 + y1) / 2.0;
+            draw_arrowhead(mid_x, mid_y, dx, dy, 8.0, color);
         }
     }
 }
@@ -856,39 +880,29 @@ fn draw_gravity_field(game: &Game) {
     // Negative dy: grid row 0 = screen top = world y_top, row N = screen bottom = world y_bot
     let dy = (y_bot - y_top) / GRAVITY_GRID_H as f64;
 
-    // First pass: compute accelerations and find min/max
-    let mut accels = vec![0.0_f64; GRAVITY_GRID_W * GRAVITY_GRID_H];
-    let mut a_min = f64::MAX;
-    let mut a_max = 0.0_f64;
+    // Fixed color scale derived from star mass — prevents flickering when
+    // panning/zooming by keeping log_min/log_range constant across frames.
+    let a_max_fixed = crate::orbit::G * game.system.star_mass
+        / (crate::orrery::MIN_BODY_DISTANCE * crate::orrery::MIN_BODY_DISTANCE);
+    let a_min_fixed = crate::orbit::G * game.system.star_mass / (50.0 * AU * 50.0 * AU);
+    let log_min = a_min_fixed.log10();
+    let log_range = a_max_fixed.log10() - log_min;
+
+    // Compute accelerations and build RGBA pixel buffer
+    let mut pixels = vec![0_u8; GRAVITY_GRID_W * GRAVITY_GRID_H * 4];
     for gy in 0..GRAVITY_GRID_H {
         let world_y = (gy as f64 + 0.5).mul_add(dy, y_top);
         for gx in 0..GRAVITY_GRID_W {
             let world_x = (gx as f64 + 0.5).mul_add(dx, x_min);
             let pos = glam::DVec2::new(world_x, world_y);
             let a = orrery.gravity_at(pos).length();
-            let idx = gy * GRAVITY_GRID_W + gx;
-            accels[idx] = a;
-            if a > 0.0 && a.is_finite() {
-                a_min = a_min.min(a);
-                a_max = a_max.max(a);
-            }
+            let (r, g, b) = gravity_color(a, log_min, log_range);
+            let base = (gy * GRAVITY_GRID_W + gx) * 4;
+            pixels[base] = r;
+            pixels[base + 1] = g;
+            pixels[base + 2] = b;
+            pixels[base + 3] = 255;
         }
-    }
-
-    // Star gravity ensures all grid cells have positive acceleration
-    assert!(a_min > 0.0 && a_max > a_min);
-    let log_min = a_min.log10();
-    let log_range = a_max.log10() - log_min;
-
-    // Second pass: build RGBA pixel buffer
-    let mut pixels = vec![0_u8; GRAVITY_GRID_W * GRAVITY_GRID_H * 4];
-    for (i, &a) in accels.iter().enumerate() {
-        let (r, g, b) = gravity_color(a, log_min, log_range);
-        let base = i * 4;
-        pixels[base] = r;
-        pixels[base + 1] = g;
-        pixels[base + 2] = b;
-        pixels[base + 3] = 255;
     }
 
     let texture = Texture2D::from_rgba8(GRAVITY_GRID_W as u16, GRAVITY_GRID_H as u16, &pixels);

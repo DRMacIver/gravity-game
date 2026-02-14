@@ -190,8 +190,8 @@ fn hohmann_analytical(
     let capture_dv = escape_delta_v(system, to_idx);
     let dv_total = dv_depart + dv_arrive + escape_dv + capture_dv;
 
-    let fuel = ship.fuel_for_delta_v(dv_total).unwrap_or(f64::INFINITY);
-    (fuel.is_finite()).then_some(())?;
+    let fuel = ship.fuel_for_delta_v(dv_total);
+    (fuel <= ship.fuel_capacity).then_some(())?;
 
     Some(TransferCandidate {
         t_depart,
@@ -340,8 +340,8 @@ fn sample_direct_transfers(
             let dv_arrive = (v_arr - target_vel).length();
             let dv_total = dv_depart + dv_arrive + escape_dv + capture_dv;
 
-            let fuel = ship.fuel_for_delta_v(dv_total).unwrap_or(f64::INFINITY);
-            if !fuel.is_finite() || fuel > ship.fuel * 1.5 {
+            let fuel = ship.fuel_for_delta_v(dv_total);
+            if fuel > ship.fuel * 1.5 {
                 continue;
             }
 
@@ -458,8 +458,8 @@ fn sample_single_flyby_transfers(
             // Generous fuel threshold: analytical UV solver may overestimate
             // slingshot delta-v. Phase 5 recomputes with the accurate shooting
             // solver, so we keep candidates that MIGHT be affordable.
-            let fuel = ship.fuel_for_delta_v(dv_total).unwrap_or(f64::INFINITY);
-            (fuel.is_finite() && fuel <= ship.fuel * 5.0).then_some(())?;
+            let fuel = ship.fuel_for_delta_v(dv_total);
+            (fuel <= ship.fuel_capacity && fuel <= ship.fuel * 5.0).then_some(())?;
 
             let elapsed = t_arrive - t_now;
             (!frontier.dominates(fuel, elapsed)).then_some(())?;
@@ -576,7 +576,7 @@ fn refine_candidate(
     let travel_time = candidate.t_arrive - candidate.t_depart;
     let fuel = candidate.fuel;
     // Generous threshold — Phase 5 recomputes accurate delta-v via N-body
-    (fuel.is_finite() && fuel <= ship.fuel * 5.0).then_some(())?;
+    (fuel <= ship.fuel_capacity && fuel <= ship.fuel * 5.0).then_some(())?;
 
     Some(PlannerRouteOption {
         total_time: travel_time,
@@ -940,8 +940,8 @@ pub fn plan_route(
             let delta_v =
                 (dv_depart + dv_flyby_actual + dv_arrive + escape_dv + capture_dv).max(100.0);
 
-            let fuel_required = ship.fuel_for_delta_v(delta_v).unwrap_or(f64::INFINITY);
-            let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
+            let fuel_required = ship.fuel_for_delta_v(delta_v);
+            let affordable = fuel_required <= ship.fuel;
 
             let trajectory = Trajectory::from_waypoints(waypoints, travel_time);
 
@@ -954,12 +954,35 @@ pub fn plan_route(
             let error_ratio = endpoint_error / body_r;
             assert!(error_ratio < 0.15);
 
-            let burn_markers: Vec<crate::transfer::BurnMarker> = route
+            let mut burn_markers: Vec<crate::transfer::BurnMarker> = route
                 .burn_sequence
                 .iter()
-                .map(|b| crate::transfer::BurnMarker {
-                    position: dep_pos, // Approximate
-                    dv_vector: b.delta_v,
+                .map(|b| {
+                    let frac = ((b.time - route.departure_time) / travel_time).clamp(0.0, 1.0);
+                    crate::transfer::BurnMarker {
+                        position: trajectory.position_at(frac),
+                        dv_vector: b.delta_v,
+                    }
+                })
+                .collect();
+            // Add arrival burn marker
+            burn_markers.push(crate::transfer::BurnMarker {
+                position: trajectory.endpoint(),
+                dv_vector: dest_vel - final_vel,
+            });
+
+            let burn_dvs: Vec<f64> = burn_markers.iter().map(|b| b.dv_vector.length()).collect();
+            let fuel_per_burn = ship.fuel_per_burn_sequence(&burn_dvs);
+            let burn_fractions: Vec<f64> = burn_markers
+                .iter()
+                .enumerate()
+                .map(|(i, _)| {
+                    if i < route.burn_sequence.len() {
+                        ((route.burn_sequence[i].time - route.departure_time) / travel_time)
+                            .clamp(0.0, 1.0)
+                    } else {
+                        1.0 // arrival burn
+                    }
                 })
                 .collect();
 
@@ -976,6 +999,8 @@ pub fn plan_route(
                 arrival_pos,
                 via_body: route.via_bodies.first().copied(),
                 burns: burn_markers,
+                fuel_per_burn,
+                burn_fractions,
             }
         })
         .collect();
@@ -1094,8 +1119,8 @@ pub fn quick_transfers(
             let dest_orbital_vel = departure_velocity(system, to_idx, t_arrive);
             let arrival_dv = (arrival_vel - dest_orbital_vel).length();
             let delta_v = (departure_dv + arrival_dv + escape_dv_val + capture_dv_val).max(100.0);
-            let fuel_required = ship.fuel_for_delta_v(delta_v).unwrap_or(f64::INFINITY);
-            let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
+            let fuel_required = ship.fuel_for_delta_v(delta_v);
+            let affordable = fuel_required <= ship.fuel;
 
             let burns = vec![
                 crate::transfer::BurnMarker {
@@ -1107,6 +1132,8 @@ pub fn quick_transfers(
                     dv_vector: dest_orbital_vel - arrival_vel,
                 },
             ];
+
+            let fuel_per_burn = ship.fuel_per_burn_sequence(&[departure_dv, arrival_dv]);
 
             Some(TransferOption {
                 label: String::new(),
@@ -1121,6 +1148,8 @@ pub fn quick_transfers(
                 arrival_pos,
                 via_body: None,
                 burns,
+                fuel_per_burn,
+                burn_fractions: vec![0.0, 1.0],
             })
         })
         .collect();
@@ -1194,8 +1223,8 @@ pub fn quick_transfer_cost(
     let arr_dv = (arr_vel - dest_orbital_vel).length();
 
     let delta_v = (dep_dv + arr_dv + escape_dv_val + capture_dv_val).max(100.0);
-    let fuel_required = ship.fuel_for_delta_v(delta_v).unwrap_or(f64::INFINITY);
-    let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
+    let fuel_required = ship.fuel_for_delta_v(delta_v);
+    let affordable = fuel_required <= ship.fuel;
 
     Some((travel_time + base_wait, fuel_required, affordable))
 }
@@ -1853,6 +1882,8 @@ mod tests {
                 arrival_pos: DVec2::X,
                 via_body: None,
                 burns: vec![],
+                fuel_per_burn: vec![],
+                burn_fractions: vec![],
             },
             TransferOption {
                 label: String::new(),
@@ -1867,6 +1898,8 @@ mod tests {
                 arrival_pos: DVec2::X,
                 via_body: Some(2), // Giant (index 2 in flyby_system)
                 burns: vec![],
+                fuel_per_burn: vec![],
+                burn_fractions: vec![],
             },
         ];
         assign_labels(&mut options, &system, &labels);

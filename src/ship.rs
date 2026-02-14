@@ -59,33 +59,46 @@ impl Ship {
     }
 
     /// Fuel required for a given delta-v using the Tsiolkovsky rocket equation.
-    /// Returns None if the maneuver is impossible (requires more fuel than capacity).
-    pub fn fuel_for_delta_v(&self, delta_v: f64) -> Option<f64> {
+    /// Always returns a finite value — the rocket equation always has a solution.
+    /// The result may exceed fuel capacity for unaffordable maneuvers.
+    pub fn fuel_for_delta_v(&self, delta_v: f64) -> f64 {
         let mass_ratio = (delta_v / self.exhaust_velocity).exp();
         let payload = self.dry_mass;
         let required_m0 = payload * mass_ratio;
-        let fuel_needed = required_m0 - payload;
-        if fuel_needed > self.fuel_capacity {
-            None
-        } else {
-            Some(fuel_needed)
-        }
+        required_m0 - payload
     }
 
     /// Can the ship perform a maneuver with the given delta-v with current fuel?
     pub fn can_afford_delta_v(&self, delta_v: f64) -> bool {
-        self.fuel_for_delta_v(delta_v).is_some_and(|f| f <= self.fuel)
+        self.fuel_for_delta_v(delta_v) <= self.fuel
+    }
+
+    /// Compute fuel needed for each burn in sequence, accounting for mass reduction.
+    /// Each subsequent burn uses a lighter ship. Returns fuel amounts per burn.
+    pub fn fuel_per_burn_sequence(&self, burn_dvs: &[f64]) -> Vec<f64> {
+        let mut result = Vec::with_capacity(burn_dvs.len());
+        let mut remaining_fuel = self.fuel;
+        let mut current_mass = self.total_mass();
+        for &dv in burn_dvs {
+            let mass_ratio = (dv / self.exhaust_velocity).exp();
+            let fuel = current_mass * (1.0 - 1.0 / mass_ratio);
+            let actual_fuel = fuel.min(remaining_fuel).max(0.0);
+            result.push(actual_fuel);
+            remaining_fuel -= actual_fuel;
+            current_mass -= actual_fuel;
+        }
+        result
     }
 
     /// Use fuel for a given delta-v. Returns false if insufficient fuel.
     pub fn burn_fuel(&mut self, delta_v: f64) -> bool {
-        if let Some(fuel_needed) = self.fuel_for_delta_v(delta_v) {
-            if fuel_needed <= self.fuel {
-                self.fuel -= fuel_needed;
-                return true;
-            }
+        let fuel_needed = self.fuel_for_delta_v(delta_v);
+        if fuel_needed <= self.fuel {
+            self.fuel -= fuel_needed;
+            true
+        } else {
+            false
         }
-        false
     }
 }
 
@@ -149,16 +162,16 @@ mod tests {
     fn test_fuel_for_delta_v() {
         let ship = Ship::new_starter();
         let fuel = ship.fuel_for_delta_v(1000.0);
-        assert!(fuel.is_some());
-        assert!(fuel.unwrap() > 0.0);
-        assert!(fuel.unwrap() < ship.fuel_capacity);
+        assert!(fuel > 0.0);
+        assert!(fuel < ship.fuel_capacity);
     }
 
     #[test]
-    fn test_fuel_impossible_delta_v() {
+    fn test_fuel_exceeds_capacity_for_huge_delta_v() {
         let ship = Ship::new_starter();
         let fuel = ship.fuel_for_delta_v(1_000_000.0);
-        assert!(fuel.is_none());
+        assert!(fuel > ship.fuel_capacity);
+        assert!(fuel.is_finite());
     }
 
     #[test]
@@ -181,6 +194,29 @@ mod tests {
         let mut ship = Ship::new_starter();
         ship.fuel = 10.0;
         assert!(!ship.burn_fuel(100_000.0));
+    }
+
+    #[test]
+    fn test_fuel_per_burn_sequence_two_burns() {
+        let mut ship = Ship::new_starter();
+        ship.fuel = ship.fuel_capacity;
+        let burns = ship.fuel_per_burn_sequence(&[1000.0, 1000.0]);
+        assert_eq!(burns.len(), 2);
+        assert!(burns[0] > 0.0);
+        assert!(burns[1] > 0.0);
+        // Second burn should require less fuel (lighter ship)
+        assert!(burns[1] < burns[0]);
+        // Total should be close to fuel_for_delta_v(2000) but not identical
+        // because sequential burns account for mass reduction
+        let total: f64 = burns.iter().sum();
+        assert!(total > 0.0);
+    }
+
+    #[test]
+    fn test_fuel_per_burn_sequence_empty() {
+        let ship = Ship::new_starter();
+        let burns = ship.fuel_per_burn_sequence(&[]);
+        assert!(burns.is_empty());
     }
 
     #[test]
@@ -271,7 +307,7 @@ mod tests {
         ship.dry_mass = 1000.0;
         ship.fuel_capacity = 10_000.0;
         ship.exhaust_velocity = 50_000.0;
-        let fuel = ship.fuel_for_delta_v(10_000.0).unwrap();
+        let fuel = ship.fuel_for_delta_v(10_000.0);
         let expected = 1000.0 * 0.2_f64.exp_m1();
         assert!((fuel - expected).abs() < 0.01);
     }
@@ -282,7 +318,7 @@ mod tests {
         ship.dry_mass = 5000.0;
         ship.fuel_capacity = 100_000.0;
         ship.exhaust_velocity = 120_000.0;
-        let fuel = ship.fuel_for_delta_v(30_000.0).unwrap();
+        let fuel = ship.fuel_for_delta_v(30_000.0);
         let expected = 5000.0 * 0.25_f64.exp_m1();
         assert!((fuel - expected).abs() < 0.1);
     }
@@ -290,7 +326,7 @@ mod tests {
     #[test]
     fn test_tsiolkovsky_zero_delta_v() {
         let ship = Ship::new_starter();
-        let fuel = ship.fuel_for_delta_v(0.0).unwrap();
+        let fuel = ship.fuel_for_delta_v(0.0);
         assert!(fuel.abs() < f64::EPSILON);
     }
 
@@ -301,7 +337,7 @@ mod tests {
         ship.fuel_capacity = 50_000.0;
         ship.exhaust_velocity = 80_000.0;
         let dv = 15_000.0;
-        let fuel = ship.fuel_for_delta_v(dv).unwrap();
+        let fuel = ship.fuel_for_delta_v(dv);
         let payload = ship.dry_mass;
         let m0 = payload + fuel;
         let computed_dv = ship.exhaust_velocity * (m0 / payload).ln();
@@ -331,9 +367,8 @@ mod proptests {
             ve in 10_000.0_f64..500_000.0,
         ) {
             let ship = make_ship(dry_mass, ve, 1e9);
-            if let Some(fuel) = ship.fuel_for_delta_v(dv) {
-                prop_assert!(fuel >= 0.0, "negative fuel: {fuel}");
-            }
+            let fuel = ship.fuel_for_delta_v(dv);
+            prop_assert!(fuel >= 0.0, "negative fuel: {fuel}");
         }
 
         #[test]
@@ -345,8 +380,8 @@ mod proptests {
         ) {
             let ship = make_ship(dry_mass, ve, 1e9);
             let dv2 = dv1 + dv_extra;
-            let f1 = ship.fuel_for_delta_v(dv1).unwrap();
-            let f2 = ship.fuel_for_delta_v(dv2).unwrap();
+            let f1 = ship.fuel_for_delta_v(dv1);
+            let f2 = ship.fuel_for_delta_v(dv2);
             prop_assert!(f2 > f1, "fuel not monotonic: dv={dv1}->{dv2}, fuel={f1}->{f2}");
         }
 
@@ -360,8 +395,8 @@ mod proptests {
             let ve2 = ve1 + ve_extra;
             let ship1 = make_ship(dry_mass, ve1, 1e9);
             let ship2 = make_ship(dry_mass, ve2, 1e9);
-            let f1 = ship1.fuel_for_delta_v(dv).unwrap();
-            let f2 = ship2.fuel_for_delta_v(dv).unwrap();
+            let f1 = ship1.fuel_for_delta_v(dv);
+            let f2 = ship2.fuel_for_delta_v(dv);
             prop_assert!(f2 < f1, "higher ve should need less fuel: ve={ve1}->{ve2}, fuel={f1}->{f2}");
         }
 
@@ -372,7 +407,7 @@ mod proptests {
             ve in 20_000.0_f64..300_000.0,
         ) {
             let ship = make_ship(dry_mass, ve, 1e9);
-            let fuel = ship.fuel_for_delta_v(dv).unwrap();
+            let fuel = ship.fuel_for_delta_v(dv);
             let m0 = dry_mass + fuel;
             let computed_dv = ve * (m0 / dry_mass).ln();
             prop_assert!((computed_dv - dv).abs() < 1e-6,
@@ -385,7 +420,7 @@ mod proptests {
             ve in 10_000.0_f64..500_000.0,
         ) {
             let ship = make_ship(dry_mass, ve, 1e9);
-            let fuel = ship.fuel_for_delta_v(0.0).unwrap();
+            let fuel = ship.fuel_for_delta_v(0.0);
             prop_assert!(fuel.abs() < f64::EPSILON, "zero dv gave fuel={fuel}");
         }
     }

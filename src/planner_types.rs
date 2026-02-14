@@ -87,6 +87,8 @@ impl PlannerRouteOption {
             orbital_vel,
             arrival_pos,
             via_body,
+            fuel_per_burn: vec![],
+            burn_fractions: vec![],
             burns,
         }
     }

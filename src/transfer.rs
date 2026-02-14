@@ -152,6 +152,11 @@ pub struct TransferOption {
     pub via_body: Option<usize>,
     /// Burn markers (position + delta-v vector) for rendering.
     pub burns: Vec<BurnMarker>,
+    /// Fuel consumed by each burn (kg), in same order as `burns`.
+    /// Computed using Tsiolkovsky equation applied sequentially.
+    pub fuel_per_burn: Vec<f64>,
+    /// Time fraction (0.0–1.0) for each burn within the transfer.
+    pub burn_fractions: Vec<f64>,
 }
 
 /// Number of waypoint samples for trajectory rendering.
