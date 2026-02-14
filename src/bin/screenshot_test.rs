@@ -2394,9 +2394,9 @@ async fn phase_slingshot_flyby(screenshots: &mut Vec<Snapshot>) {
     let to_idx = 3; // Frontier Post
     let via_idx = 2; // Jove (GasGiant)
 
-    // Compute slingshot transfer via planner (fast config with coarse ephemeris)
-    let mut config = PlannerConfig::coverage().for_transfer(&game.system, from_idx, to_idx);
-    config.ephemeris_dt = 43_200.0; // 12-hour steps for speed
+    // Default planner, horizon capped at 10 years for speed
+    let mut config = PlannerConfig::default().for_transfer(&game.system, from_idx, to_idx);
+    config.horizon = config.horizon.min(86_400.0 * 365.25 * 10.0);
     let cache = EphemerisCache::precompute(
         &game.system,
         game.time,

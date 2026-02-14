@@ -506,7 +506,7 @@ fn sample_direct_transfers(
                 let dv_total = dv_depart + dv_arrive + escape_dv + capture_dv;
 
                 let fuel = ship.fuel_for_delta_v(dv_total).unwrap_or(f64::INFINITY);
-                if !fuel.is_finite() || fuel > ship.fuel {
+                if !fuel.is_finite() || fuel > ship.fuel * 1.5 {
                     continue;
                 }
 
@@ -644,7 +644,7 @@ fn sample_single_flyby_transfers(
                 + escape_delta_v(system, to_idx);
 
             let fuel = ship.fuel_for_delta_v(dv_total).unwrap_or(f64::INFINITY);
-            fuel.is_finite().then_some(())?;
+            (fuel.is_finite() && fuel <= ship.fuel * 1.5).then_some(())?;
 
             let elapsed = t_arrive - t_now;
             (!frontier.dominates(fuel, elapsed)).then_some(())?;
@@ -761,10 +761,10 @@ fn refine_candidate(
 
     let travel_time = candidate.t_arrive - candidate.t_depart;
     let fuel = candidate.fuel;
-    (fuel.is_finite() && fuel <= ship.fuel).then_some(())?;
+    (fuel.is_finite() && fuel <= ship.fuel * 1.5).then_some(())?;
 
     Some(PlannerRouteOption {
-        total_time: candidate.elapsed,
+        total_time: travel_time,
         fuel_consumed: fuel,
         departure_time: candidate.t_depart,
         burn_sequence: candidate.burns.clone(),
@@ -987,34 +987,137 @@ pub fn plan_route(
             let arrival_time = route.departure_time + route.total_time;
             let arrival_pos = cache.body_position_at(to_idx, arrival_time);
 
-            // Re-simulate trajectory under ephemeris gravity for rendering
+            // Re-simulate trajectory under ephemeris gravity for rendering.
+            // Use the same ship trajectory state that sampling used, so the
+            // departure delta-v is applied consistently.
+            let (dep_pos, dep_ship_vel) = ship_trajectory.at(route.departure_time);
             let dep_vel = if route.burn_sequence.is_empty() {
-                from_vel
+                dep_ship_vel
             } else {
-                from_vel + route.burn_sequence[0].delta_v
+                dep_ship_vel + route.burn_sequence[0].delta_v
             };
 
-            let burns: Vec<(f64, DVec2)> = route
-                .burn_sequence
-                .iter()
-                .skip(1) // First burn is departure
-                .map(|b| (b.time, b.delta_v))
-                .collect();
-
             let travel_time = route.total_time;
-            let (_, final_vel, waypoints) = cache.propagate_with_burns(
-                from_pos,
-                dep_vel,
-                &burns,
-                route.departure_time,
-                arrival_time,
-                config.propagation_dt,
-            );
+            let has_flyby = !route.via_bodies.is_empty() && route.burn_sequence.len() >= 2;
+
+            let (final_vel, waypoints, dv_flyby_actual) = if has_flyby {
+                // Two-leg slingshot propagation:
+                // Leg 1: use Lambert departure velocity directly. N-body
+                //   gravity (including flyby body) is already in ephemeris,
+                //   so the ship is naturally attracted toward the flyby body.
+                // At flyby: Lambert-solve leg 2 from actual position.
+                //   Only the speed change is charged as flyby delta-v.
+                // Leg 2: propagate with periodic Lambert mid-course corrections.
+                let t_flyby = route.burn_sequence[1].time;
+                let via_idx = route.via_bodies[0];
+
+                // Propagate leg 1 with Lambert departure velocity under N-body
+                let (leg1_end_pos, leg1_end_vel, mut wp_all) = cache.propagate_with_burns(
+                    dep_pos,
+                    dep_vel,
+                    &[],
+                    route.departure_time,
+                    t_flyby,
+                    config.propagation_dt,
+                );
+
+                // Lambert solve for leg 2 from actual flyby position
+                let tof2 = arrival_time - t_flyby;
+                let target_pos = cache.body_position_at(to_idx, arrival_time);
+                let via_vel = departure_velocity(system, via_idx, t_flyby);
+                let leg2_sols = lambert_multi_mu(
+                    cache,
+                    system,
+                    leg1_end_pos,
+                    target_pos,
+                    tof2,
+                    t_flyby,
+                    arrival_time,
+                    via_vel,
+                );
+
+                // Compute flyby delta-v: the gravity assist provides free
+                // direction change, so only the speed difference is charged.
+                let v_inf_in = leg1_end_vel - via_vel;
+                // lambert_multi_mu always returns at least 1 solution (star gravity)
+                let (leg2_vel, dv_flyby) = match leg2_sols.first() {
+                    Some(&(v2_dep, _)) => {
+                        let v_inf_out = v2_dep - via_vel;
+                        (v2_dep, (v_inf_out.length() - v_inf_in.length()).abs())
+                    }
+                    None => unreachable!(),
+                };
+
+                // Leg 2: propagate with periodic mid-course corrections
+                let correction_interval = 180.0 * 86_400.0;
+                let mut cur_pos = leg1_end_pos;
+                let mut cur_vel = leg2_vel;
+                let mut t_seg_start = t_flyby;
+                let mut leg2_correction_dv = 0.0_f64;
+
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let n_segments = ((tof2 / correction_interval).ceil() as usize).max(1);
+                for _ in 0..n_segments {
+                    let remaining = arrival_time - t_seg_start;
+                    if remaining > config.propagation_dt {
+                        // Mid-course Lambert correction if enough time remains
+                        if remaining > config.min_tof {
+                            let target = cache.body_position_at(to_idx, arrival_time);
+                            let ref_vel = departure_velocity(system, to_idx, t_seg_start);
+                            let corr = lambert_multi_mu(
+                                cache,
+                                system,
+                                cur_pos,
+                                target,
+                                remaining,
+                                t_seg_start,
+                                arrival_time,
+                                ref_vel,
+                            );
+                            if let Some(&(cv, _)) = corr.first() {
+                                leg2_correction_dv += (cv - cur_vel).length();
+                                cur_vel = cv;
+                            }
+                        }
+
+                        let t_seg_end = (t_seg_start + correction_interval).min(arrival_time);
+                        let (ep, ev, seg_wp) = cache.propagate_with_burns(
+                            cur_pos,
+                            cur_vel,
+                            &[],
+                            t_seg_start,
+                            t_seg_end,
+                            config.propagation_dt,
+                        );
+                        wp_all.extend_from_slice(&seg_wp[1..]);
+                        cur_pos = ep;
+                        cur_vel = ev;
+                        t_seg_start = t_seg_end;
+                    }
+                }
+
+                (cur_vel, wp_all, dv_flyby + leg2_correction_dv)
+            } else {
+                // Direct transfer: single-leg propagation
+                let burns: Vec<(f64, DVec2)> =
+                    route.burn_sequence.iter().skip(1).map(|b| (b.time, b.delta_v)).collect();
+                let (_, fv, wp) = cache.propagate_with_burns(
+                    dep_pos,
+                    dep_vel,
+                    &burns,
+                    route.departure_time,
+                    arrival_time,
+                    config.propagation_dt,
+                );
+                (fv, wp, 0.0)
+            };
 
             let dv_depart = route.burn_sequence.first().map_or(0.0, |b| b.delta_v.length());
             let dest_vel = departure_velocity(system, to_idx, arrival_time);
             let dv_arrive = (final_vel - dest_vel).length();
-            let delta_v = (dv_depart + dv_arrive + escape_dv + capture_dv).max(100.0);
+            let delta_v =
+                (dv_depart + dv_flyby_actual + dv_arrive + escape_dv + capture_dv).max(100.0);
+
             let fuel_required = ship.fuel_for_delta_v(delta_v).unwrap_or(f64::INFINITY);
             let affordable = fuel_required.is_finite() && fuel_required <= ship.fuel;
 
@@ -1024,7 +1127,7 @@ pub fn plan_route(
                 .burn_sequence
                 .iter()
                 .map(|b| crate::transfer::BurnMarker {
-                    position: from_pos, // Approximate
+                    position: dep_pos, // Approximate
                     dv_vector: b.delta_v,
                 })
                 .collect();
@@ -1038,7 +1141,7 @@ pub fn plan_route(
                 affordable,
                 trajectory,
                 departure_vel: dep_vel,
-                orbital_vel: from_vel,
+                orbital_vel: dep_ship_vel,
                 arrival_pos,
                 via_body: route.via_bodies.first().copied(),
                 burns: burn_markers,

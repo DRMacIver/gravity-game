@@ -115,6 +115,13 @@ fn test_slingshot_scenario_full_playthrough() {
     assert_eq!(game.docked_at, Some(1));
 
     let options = plan_slingshot_transfers(&game);
+    for opt in &options {
+        eprintln!(
+            "  option: label={}, dv={:.0}, fuel={:.0}, affordable={}, via={:?}",
+            opt.label, opt.delta_v, opt.fuel_required, opt.affordable, opt.via_body
+        );
+    }
+    eprintln!("  ship fuel: {:.0}, fuel_capacity: {:.0}", game.ship.fuel, game.ship.fuel_capacity);
     let cheapest_direct = options.iter().find(|o| o.via_body.is_none()).unwrap();
     assert!(!cheapest_direct.affordable);
     let cheapest_slingshot = options.iter().find(|o| o.via_body.is_some()).unwrap();
