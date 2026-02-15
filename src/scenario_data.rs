@@ -405,15 +405,27 @@ fn slingshot_eval_with_cache(
         .map(|o| o.fuel_required)
         .fold(f64::INFINITY, f64::min);
 
+    // Analytical wait for first leg (home → Jove) — deterministic, not planner-dependent
+    let r_from = system.approx_star_distance(1).max(1.0);
+    let r_via = system.approx_star_distance(2).max(1.0);
+    let hohmann_1 = std::f64::consts::PI
+        * (((r_from + r_via) / 2.0).powi(3) / (crate::orbit::G * system.star_mass)).sqrt();
+    let (first_leg_wait, _) =
+        crate::transfer::find_min_energy_time(system, 1, 2, 0.0, system.star_mass, hohmann_1);
+
     let cap = ship.fuel * 5.0;
     let d = direct_fuel.min(cap);
     let s = sling_fuel.min(cap);
 
+    // 10% margin on affordability to avoid debug/release precision issues
+    let margin = ship.fuel * 0.1;
+
     ScoreResult {
         objective: (d - ship.fuel) / ship.fuel + (ship.fuel - s) / ship.fuel,
         constraints: vec![
-            ship.fuel - s, // sling_affordable: slingshot is cheaper than ship fuel
-            d - ship.fuel, // direct_unaffordable: direct costs more than ship fuel
+            ship.fuel - margin - s,    // sling_affordable (≤90% of fuel)
+            d - ship.fuel - margin,    // direct_unaffordable (≥110% of fuel)
+            86_400.0 - first_leg_wait, // short_wait: first leg departs within 1 day
         ],
     }
 }
@@ -429,8 +441,11 @@ pub fn slingshot_eval(v: &[f64]) -> ScoreResult {
 }
 
 /// Slingshot constraint metadata.
-pub const SLINGSHOT_CONSTRAINTS: [Constraint; 2] =
-    [Constraint { name: "sling_affordable" }, Constraint { name: "direct_unaffordable" }];
+pub const SLINGSHOT_CONSTRAINTS: [Constraint; 3] = [
+    Constraint { name: "sling_affordable" },
+    Constraint { name: "direct_unaffordable" },
+    Constraint { name: "short_wait" },
+];
 
 /// Run constrained optimization for the slingshot scenario.
 pub fn optimize_slingshot_constrained(
@@ -633,6 +648,8 @@ fn grand_tour_constraints() -> Vec<Constraint> {
     for name in &GRAND_TOUR_AFFORD_NAMES {
         cs.push(Constraint { name });
     }
+    // First leg departs within 1 day
+    cs.push(Constraint { name: "short_wait" });
     cs
 }
 
@@ -774,14 +791,28 @@ fn grand_tour_eval_with_cache(
         constraints.push(radii_au[i + 1] - radii_au[i] - GRAND_TOUR_MIN_SPACING_AU);
     }
 
-    // Affordability constraints for good route
+    // Affordability constraints for good route (10% margin for precision safety)
+    let margin = ship.fuel * 0.1;
     for pair in GRAND_TOUR_GOOD_ROUTE.windows(2) {
         let from = pair[0] + 1;
         let to = pair[1] + 1;
         let fuel_margin = quick_transfer_cost(cache, system, ship, from, to, 0.0)
-            .map_or(-1.0, |(_, fuel, _)| ship.fuel - fuel);
+            .map_or(-1.0, |(_, fuel, _)| ship.fuel - margin - fuel);
         constraints.push(fuel_margin);
     }
+
+    // Wait time constraint: first leg should depart within 1 day
+    let first_from = GRAND_TOUR_GOOD_ROUTE[0] + 1;
+    let first_to = GRAND_TOUR_GOOD_ROUTE[1] + 1;
+    let (first_wait, _) = crate::transfer::find_min_energy_time(
+        system,
+        first_from,
+        first_to,
+        0.0,
+        system.star_mass,
+        hohmann_time,
+    );
+    constraints.push(86_400.0 - first_wait);
 
     ScoreResult { objective, constraints }
 }
@@ -1047,7 +1078,8 @@ fn build_jovian_system(v: &[f64]) -> (SolarSystem, Ship) {
 }
 
 /// Jovian Moons constraint names.
-const JOVIAN_CONSTRAINT_NAMES: [&str; 3] = ["affordable_options", "giant_spacing", "fuel_finite"];
+const JOVIAN_CONSTRAINT_NAMES: [&str; 4] =
+    ["affordable_options", "giant_spacing", "fuel_finite", "short_wait"];
 
 /// Evaluate the Jovian Moons scenario.
 ///
@@ -1070,9 +1102,22 @@ fn jovian_eval_with_cache(
     let min_fuel = all.iter().map(|o| o.fuel_required).fold(f64::INFINITY, f64::min);
     let fuel_finite = if min_fuel.is_finite() { 1.0 } else { -1.0 };
 
+    // Analytical wait for direct transfer (planet1 → planet2)
+    let r_from = system.approx_star_distance(3).max(1.0);
+    let r_to = system.approx_star_distance(4).max(1.0);
+    let hohmann = std::f64::consts::PI
+        * (((r_from + r_to) / 2.0).powi(3) / (crate::orbit::G * system.star_mass)).sqrt();
+    let (first_wait, _) =
+        crate::transfer::find_min_energy_time(system, 3, 4, 0.0, system.star_mass, hohmann);
+
     ScoreResult {
         objective,
-        constraints: vec![affordable_count as f64 - 1.0, giant_spacing, fuel_finite],
+        constraints: vec![
+            affordable_count as f64 - 1.0,
+            giant_spacing,
+            fuel_finite,
+            86_400.0 - first_wait,
+        ],
     }
 }
 
@@ -1258,13 +1303,14 @@ fn triple_giants_bounds() -> Vec<(f64, f64)> {
 }
 
 /// Triple Giants constraint names.
-const TRIPLE_GIANTS_CONSTRAINT_NAMES: [&str; 9] = [
+const TRIPLE_GIANTS_CONSTRAINT_NAMES: [&str; 10] = [
     "route_a_b",
     "route_b_a",
     "route_a_c",
     "route_c_a",
     "route_b_c",
     "route_c_b",
+    "short_wait",
     "jovian_1_stable",
     "jovian_2_stable",
     "jovian_3_stable",
@@ -1369,6 +1415,15 @@ fn triple_giants_eval_with_cache(
             constraints.push(affordable as f64 - 1.0);
         }
     }
+
+    // Analytical wait for first planet pair (planet 4 → planet 5)
+    let r_from = system.approx_star_distance(4).max(1.0);
+    let r_to = system.approx_star_distance(5).max(1.0);
+    let hohmann = std::f64::consts::PI
+        * (((r_from + r_to) / 2.0).powi(3) / (crate::orbit::G * system.star_mass)).sqrt();
+    let (first_wait, _) =
+        crate::transfer::find_min_energy_time(system, 4, 5, 0.0, system.star_mass, hohmann);
+    constraints.push(86_400.0 - first_wait);
 
     // Gas giant stability: check max distance from star over the simulation horizon.
     // Gas giants are indices 1, 2, 3.
@@ -1553,7 +1608,7 @@ const OBERTH_N_PARAMS: usize = 6;
 fn oberth_bounds() -> Vec<(f64, f64)> {
     vec![
         (1.5, 5.0),                   // jove_r: gas giant orbital radius (AU)
-        (8.0, 20.0),                  // dest_r: destination orbital radius (AU)
+        (15.0, 40.0),                 // dest_r: destination orbital radius (AU)
         (0.0, std::f64::consts::TAU), // jove_a: gas giant anomaly
         (0.0, std::f64::consts::TAU), // dest_a: destination anomaly
         (2.0, 10.0),                  // jove_m: gas giant mass (Jupiter masses)
@@ -1562,7 +1617,8 @@ fn oberth_bounds() -> Vec<(f64, f64)> {
 }
 
 /// Oberth Effect constraint names.
-const OBERTH_CONSTRAINT_NAMES: [&str; 2] = ["oberth_affordable", "direct_unaffordable"];
+const OBERTH_CONSTRAINT_NAMES: [&str; 3] =
+    ["oberth_affordable", "direct_unaffordable", "short_wait"];
 
 /// Build an Oberth Effect system from parameters.
 ///
@@ -1657,15 +1713,27 @@ fn oberth_eval_with_cache(
         .map(|o| o.fuel_required)
         .fold(f64::INFINITY, f64::min);
 
+    // Analytical wait for first leg (home → gas giant) — deterministic
+    let r_from = system.approx_star_distance(1).max(1.0);
+    let r_via = system.approx_star_distance(2).max(1.0);
+    let hohmann_1 = std::f64::consts::PI
+        * (((r_from + r_via) / 2.0).powi(3) / (crate::orbit::G * system.star_mass)).sqrt();
+    let (first_leg_wait, _) =
+        crate::transfer::find_min_energy_time(system, 1, 2, 0.0, system.star_mass, hohmann_1);
+
     let cap = ship.fuel * 5.0;
     let d = direct_fuel.min(cap);
     let s = sling_fuel.min(cap);
 
+    // 10% margin on affordability to avoid debug/release precision issues
+    let margin = ship.fuel * 0.1;
+
     ScoreResult {
         objective: (d - s) / ship.fuel,
         constraints: vec![
-            ship.fuel - s, // oberth_affordable: solar slingshot is cheaper than ship fuel
-            d - ship.fuel, // direct_unaffordable: direct costs more than ship fuel
+            ship.fuel - margin - s,    // oberth_affordable (≤90% of fuel)
+            d - ship.fuel - margin,    // direct_unaffordable (≥110% of fuel)
+            86_400.0 - first_leg_wait, // short_wait: first leg within 1 day
         ],
     }
 }
@@ -2273,7 +2341,7 @@ mod tests {
     fn test_slingshot_eval_returns_correct_structure() {
         let params = load_slingshot_params();
         let result = slingshot_eval(&params.to_vec());
-        assert_eq!(result.constraints.len(), 2);
+        assert_eq!(result.constraints.len(), 3);
         assert!(result.objective.is_finite());
     }
 
@@ -2289,7 +2357,7 @@ mod tests {
         assert_eq!(report.scenario_name, "slingshot");
         assert_eq!(report.bodies.len(), 4);
         assert!(!report.routes.is_empty());
-        assert_eq!(report.constraint_status.len(), 2);
+        assert_eq!(report.constraint_status.len(), 3);
     }
 
     // --- Grand Tour tests ---
@@ -2306,8 +2374,8 @@ mod tests {
     #[test]
     fn test_grand_tour_constraints_count() {
         let cs = grand_tour_constraints();
-        // 8 spacing + 8 affordability = 16
-        assert_eq!(cs.len(), 16);
+        // 8 spacing + 8 affordability + 1 short_wait = 17
+        assert_eq!(cs.len(), 17);
     }
 
     #[test]
@@ -2326,8 +2394,8 @@ mod tests {
     fn test_grand_tour_eval_returns_correct_structure() {
         let params = load_grand_tour_params();
         let result = grand_tour_eval(&params);
-        // 8 spacing + 8 affordability = 16
-        assert_eq!(result.constraints.len(), 16);
+        // 8 spacing + 8 affordability + 1 short_wait = 17
+        assert_eq!(result.constraints.len(), 17);
         assert!(result.objective.is_finite());
         assert!(result.objective > 0.0);
     }
@@ -2350,7 +2418,7 @@ mod tests {
         let report = inspect_grand_tour();
         assert_eq!(report.scenario_name, "grand_tour");
         assert_eq!(report.bodies.len(), 10);
-        assert_eq!(report.constraint_status.len(), 16);
+        assert_eq!(report.constraint_status.len(), 17);
     }
 
     // --- Jovian Moons tests ---
@@ -2382,7 +2450,7 @@ mod tests {
     fn test_jovian_eval_returns_correct_structure() {
         let params = load_jovian_params();
         let result = jovian_eval(&params);
-        assert_eq!(result.constraints.len(), 3);
+        assert_eq!(result.constraints.len(), 4);
         assert!(result.objective.is_finite());
     }
 
@@ -2404,7 +2472,7 @@ mod tests {
         let report = inspect_jovian();
         assert_eq!(report.scenario_name, "jovian_moons");
         assert_eq!(report.bodies.len(), 5);
-        assert_eq!(report.constraint_status.len(), 3);
+        assert_eq!(report.constraint_status.len(), 4);
     }
 
     // --- Triple Giants tests ---
@@ -2437,11 +2505,11 @@ mod tests {
     fn test_triple_giants_eval_returns_correct_structure() {
         let params = load_triple_giants_params();
         let result = triple_giants_eval(&params);
-        // 9 constraints: 6 route pairs + 3 jovian stability
-        assert_eq!(result.constraints.len(), 9);
+        // 10 constraints: 6 route pairs + 1 short_wait + 3 jovian stability
+        assert_eq!(result.constraints.len(), 10);
         assert!(result.objective.is_finite());
         // Stability constraints (last 3) must all be satisfied (>= 0)
-        for (i, &c) in result.constraints[6..9].iter().enumerate() {
+        for (i, &c) in result.constraints[7..10].iter().enumerate() {
             assert!(c >= 0.0, "jovian {i} exceeded max distance: constraint = {c}");
         }
     }
@@ -2464,7 +2532,7 @@ mod tests {
         let report = inspect_triple_giants();
         assert_eq!(report.scenario_name, "triple_giants");
         assert_eq!(report.bodies.len(), 7);
-        assert_eq!(report.constraint_status.len(), 9);
+        assert_eq!(report.constraint_status.len(), 10);
     }
 
     #[test]
@@ -2503,7 +2571,7 @@ mod tests {
     fn test_oberth_eval_returns_correct_structure() {
         let params = load_oberth_params();
         let result = oberth_eval(&params);
-        assert_eq!(result.constraints.len(), 2);
+        assert_eq!(result.constraints.len(), 3);
         assert!(result.objective.is_finite());
     }
 
@@ -2525,7 +2593,7 @@ mod tests {
         let report = inspect_oberth();
         assert_eq!(report.scenario_name, "oberth_effect");
         assert_eq!(report.bodies.len(), 4);
-        assert_eq!(report.constraint_status.len(), 2);
+        assert_eq!(report.constraint_status.len(), 3);
     }
 
     // --- Constraint verification tests ---

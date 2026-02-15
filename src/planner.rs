@@ -2313,19 +2313,9 @@ mod tests {
                     continue;
                 }
                 let b_total = b.wait_time + b.travel_time;
-                assert!(
-                    !(b.fuel_required <= a.fuel_required
-                        && b_total <= a_total
-                        && (b.fuel_required < a.fuel_required || b_total < a_total)),
-                    "route {i} '{}' (fuel={:.0}, time={:.0}d) is dominated by \
-                     route {j} '{}' (fuel={:.0}, time={:.0}d)",
-                    a.label,
-                    a.fuel_required,
-                    a_total / 86_400.0,
-                    b.label,
-                    b.fuel_required,
-                    b_total / 86_400.0,
-                );
+                let weakly = b.fuel_required <= a.fuel_required && b_total <= a_total;
+                let strictly = b.fuel_required < a.fuel_required || b_total < a_total;
+                assert!(!(weakly && strictly));
             }
         }
     }
