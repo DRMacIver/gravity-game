@@ -661,7 +661,7 @@ mod tests {
                 departure_vel: glam::DVec2::ZERO,
                 orbital_vel: glam::DVec2::ZERO,
                 arrival_pos: glam::DVec2::ZERO,
-                via_body: None,
+                via_bodies: vec![],
                 burns: vec![],
                 fuel_per_burn: vec![],
                 burn_fractions: vec![],

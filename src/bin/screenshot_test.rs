@@ -39,7 +39,7 @@ fn mock_transfer(from_pos: DVec2, to_pos: DVec2) -> TransferOption {
         departure_vel: DVec2::ZERO,
         orbital_vel: DVec2::ZERO,
         arrival_pos: to_pos,
-        via_body: None,
+        via_bodies: vec![],
         burns: vec![
             BurnMarker { position: from_pos, dv_vector: DVec2::new(5000.0, 0.0) },
             BurnMarker { position: to_pos, dv_vector: DVec2::new(-3000.0, 0.0) },
@@ -1635,7 +1635,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             departure_vel: DVec2::new(1000.0, 0.0),
             orbital_vel: DVec2::new(500.0, 0.0),
             arrival_pos: DVec2::new(2e10, 0.0),
-            via_body: None,
+            via_bodies: vec![],
             burns: if j == 6 {
                 vec![
                     BurnMarker { position: DVec2::ZERO, dv_vector: DVec2::new(1000.0, 500.0) },
@@ -1680,7 +1680,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
         departure_vel: DVec2::new(1000.0, 0.0),
         orbital_vel: DVec2::new(500.0, 0.0),
         arrival_pos: DVec2::new(2e10, 0.0),
-        via_body: None,
+        via_bodies: vec![],
         burns: vec![],
         fuel_per_burn: vec![],
         burn_fractions: vec![],
@@ -1746,7 +1746,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             departure_vel: DVec2::new(1000.0, 0.0),
             orbital_vel: DVec2::new(500.0, 0.0),
             arrival_pos: DVec2::new(2e10, 0.0),
-            via_body: None,
+            via_bodies: vec![],
             burns: vec![],
             fuel_per_burn: vec![],
             burn_fractions: vec![],
@@ -1765,7 +1765,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             departure_vel: DVec2::new(2000.0, 0.0),
             orbital_vel: DVec2::new(1000.0, 0.0),
             arrival_pos: DVec2::new(3e10, 0.0),
-            via_body: None,
+            via_bodies: vec![],
             burns: vec![],
             fuel_per_burn: vec![],
             burn_fractions: vec![],
@@ -1981,7 +1981,7 @@ async fn phase_slingshot_flyby(screenshots: &mut Vec<Snapshot>) {
         EphemerisCache::precompute_gravity_only(&game.system, game.time, game.time + 1.0, 1.0);
     let all_options =
         plan_route(&game.system, &game.ship, from_idx, to_idx, game.time, &cache, &config);
-    let options: Vec<_> = all_options.into_iter().filter(|o| o.via_body.is_some()).collect();
+    let options: Vec<_> = all_options.into_iter().filter(|o| !o.via_bodies.is_empty()).collect();
     assert!(!options.is_empty());
 
     let option = &options[0];

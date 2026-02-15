@@ -205,12 +205,12 @@ fn slingshot_score_vec(v: &[f64]) -> f64 {
 
     let sling_fuel = all
         .iter()
-        .filter(|o| o.via_body.is_some())
+        .filter(|o| !o.via_bodies.is_empty())
         .map(|o| o.fuel_required)
         .fold(f64::INFINITY, f64::min);
     let direct_fuel = all
         .iter()
-        .filter(|o| o.via_body.is_none())
+        .filter(|o| o.via_bodies.is_empty())
         .map(|o| o.fuel_required)
         .fold(f64::INFINITY, f64::min);
 
@@ -396,12 +396,12 @@ fn slingshot_eval_with_cache(
 
     let sling_fuel = all
         .iter()
-        .filter(|o| o.via_body.is_some())
+        .filter(|o| !o.via_bodies.is_empty())
         .map(|o| o.fuel_required)
         .fold(f64::INFINITY, f64::min);
     let direct_fuel = all
         .iter()
-        .filter(|o| o.via_body.is_none())
+        .filter(|o| o.via_bodies.is_empty())
         .map(|o| o.fuel_required)
         .fold(f64::INFINITY, f64::min);
 
@@ -1597,22 +1597,22 @@ fn inspect_triple_giants() -> ScenarioReport {
 }
 
 // ---------------------------------------------------------------------------
-// Oberth Effect scenario — Hot Jupiter powered flyby
+// Oberth Effect scenario — Solar slingshot (powered perihelion flyby)
 // ---------------------------------------------------------------------------
 
 /// Number of parameters for the Oberth Effect scenario.
-/// Layout: `[jove_r, dest_r, jove_a, dest_a, jove_m, home_r]`
+/// Layout: `[dest_r, dest_a, home_r, giant_r, giant_a, giant_mass_mult]`
 const OBERTH_N_PARAMS: usize = 6;
 
 /// Parameter bounds for Oberth Effect.
 fn oberth_bounds() -> Vec<(f64, f64)> {
     vec![
-        (1.5, 5.0),                   // jove_r: gas giant orbital radius (AU)
         (15.0, 40.0),                 // dest_r: destination orbital radius (AU)
-        (0.0, std::f64::consts::TAU), // jove_a: gas giant anomaly
         (0.0, std::f64::consts::TAU), // dest_a: destination anomaly
-        (2.0, 10.0),                  // jove_m: gas giant mass (Jupiter masses)
         (0.7, 2.0),                   // home_r: home planet orbital radius (AU)
+        (3.0, 8.0),                   // giant_r: gas giant orbital radius (AU)
+        (0.0, std::f64::consts::TAU), // giant_a: gas giant anomaly
+        (0.5, 3.0),                   // giant_mass_mult: gas giant mass multiplier (×Jupiter)
     ]
 }
 
@@ -1622,17 +1622,20 @@ const OBERTH_CONSTRAINT_NAMES: [&str; 3] =
 
 /// Build an Oberth Effect system from parameters.
 ///
-/// System: Star + Home (rocky, inhabited) + Gas Giant + Far Destination (rocky, inhabited).
-/// The ship uses a powered flyby at the gas giant's periapsis to reach the
-/// outer system — direct transfer costs too much fuel, but an Oberth burn
-/// at periapsis makes it affordable.
+/// System: Star + Home + Gas Giant + Far Destination.
+/// Route: Home → Gas Giant (gravity assist redirect toward Sun) →
+///        Sol (Oberth burn at perihelion) → Far Reach.
+/// Direct transfer costs too much fuel, but the double-flyby
+/// via the gas giant and solar Oberth makes it affordable.
 fn build_oberth_system(v: &[f64]) -> (SolarSystem, Ship) {
-    let jove_r = v[0];
-    let dest_r = v[1];
-    let jove_a = v[2];
-    let dest_a = v[3];
-    let jove_m = v[4];
-    let home_r = v[5];
+    let dest_r = v[0];
+    let dest_a = v[1];
+    let home_r = v[2];
+    let giant_r = v[3];
+    let giant_a = v[4];
+    let giant_mass_mult = v[5];
+
+    let jupiter_mass = 1.898e27;
 
     let bodies = vec![
         Body {
@@ -1657,11 +1660,11 @@ fn build_oberth_system(v: &[f64]) -> (SolarSystem, Ship) {
         },
         Body {
             name: "Titan".to_string(),
-            mass: JUPITER_MASS * jove_m.max(0.1),
+            mass: jupiter_mass * giant_mass_mult,
             radius: 7e7,
             body_type: BodyType::GasGiant,
             parent: Some(0),
-            orbit: Some(OrbitalElements::circular(jove_r * AU, jove_a, STAR_MASS)),
+            orbit: Some(OrbitalElements::circular(giant_r * AU, giant_a, STAR_MASS)),
             inhabited: false,
             settlement: None,
         },
@@ -1691,9 +1694,12 @@ fn build_oberth_system(v: &[f64]) -> (SolarSystem, Ship) {
 ///
 /// Objective: fuel savings `(direct_fuel - solar_sling_fuel) / ship_fuel` (maximize).
 ///
+/// Route: Haven (1) → Titan (2, gravity assist) → Sol (0, Oberth burn) → Far Reach (3).
+///
 /// Constraints (g >= 0):
 ///   0. `oberth_affordable`: solar slingshot is affordable
 ///   1. `direct_unaffordable`: direct transfer costs more than ship fuel
+///   2. `short_wait`: departure within 1 day
 fn oberth_eval_with_cache(
     system: &SolarSystem,
     ship: &Ship,
@@ -1704,22 +1710,22 @@ fn oberth_eval_with_cache(
 
     let sling_fuel = all
         .iter()
-        .filter(|o| o.via_body.is_some())
+        .filter(|o| !o.via_bodies.is_empty())
         .map(|o| o.fuel_required)
         .fold(f64::INFINITY, f64::min);
     let direct_fuel = all
         .iter()
-        .filter(|o| o.via_body.is_none())
+        .filter(|o| o.via_bodies.is_empty())
         .map(|o| o.fuel_required)
         .fold(f64::INFINITY, f64::min);
 
-    // Analytical wait for first leg (home → gas giant) — deterministic
+    // Analytical wait for direct transfer window (home → destination)
     let r_from = system.approx_star_distance(1).max(1.0);
-    let r_via = system.approx_star_distance(2).max(1.0);
-    let hohmann_1 = std::f64::consts::PI
-        * (((r_from + r_via) / 2.0).powi(3) / (crate::orbit::G * system.star_mass)).sqrt();
+    let r_to = system.approx_star_distance(3).max(1.0);
+    let hohmann = std::f64::consts::PI
+        * (((r_from + r_to) / 2.0).powi(3) / (crate::orbit::G * system.star_mass)).sqrt();
     let (first_leg_wait, _) =
-        crate::transfer::find_min_energy_time(system, 1, 2, 0.0, system.star_mass, hohmann_1);
+        crate::transfer::find_min_energy_time(system, 1, 3, 0.0, system.star_mass, hohmann);
 
     let cap = ship.fuel * 5.0;
     let d = direct_fuel.min(cap);
@@ -1733,7 +1739,7 @@ fn oberth_eval_with_cache(
         constraints: vec![
             ship.fuel - margin - s,    // oberth_affordable (≤90% of fuel)
             d - ship.fuel - margin,    // direct_unaffordable (≥110% of fuel)
-            86_400.0 - first_leg_wait, // short_wait: first leg within 1 day
+            86_400.0 - first_leg_wait, // short_wait: within 1 day
         ],
     }
 }
@@ -1748,7 +1754,8 @@ fn oberth_eval(v: &[f64]) -> ScoreResult {
 }
 
 /// Key names for Oberth Effect JSON serialization.
-const OBERTH_KEYS: [&str; 6] = ["jove_r", "dest_r", "jove_a", "dest_a", "jove_m", "home_r"];
+const OBERTH_KEYS: [&str; 6] =
+    ["dest_r", "dest_a", "home_r", "giant_r", "giant_a", "giant_mass_mult"];
 
 /// Parse Oberth Effect parameters from JSON.
 fn parse_oberth_params(json: &str) -> Vec<f64> {
@@ -2563,7 +2570,7 @@ mod tests {
         assert_eq!(system.bodies[0].body_type, BodyType::Star);
         assert_eq!(system.bodies[2].body_type, BodyType::GasGiant);
         assert!(ship.fuel > 0.0);
-        // 2 inhabited bodies
+        // 2 inhabited bodies (Haven + Far Reach)
         assert_eq!(system.inhabited_indices().len(), 2);
     }
 

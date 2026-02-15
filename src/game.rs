@@ -986,7 +986,7 @@ impl Game {
                     );
                     let _ = writeln!(s, "    arrival_pos={:?}", opt.arrival_pos);
                     let _ = writeln!(s, "    trajectory endpoint={:?}", opt.trajectory.endpoint());
-                    let _ = writeln!(s, "    via_body={:?}", opt.via_body);
+                    let _ = writeln!(s, "    via_bodies={:?}", opt.via_bodies);
                 }
             }
             GameState::InTransit { from, to, transfer, elapsed, burns_completed } => {
@@ -1161,7 +1161,7 @@ mod tests {
             departure_vel: DVec2::ZERO,
             orbital_vel: DVec2::ZERO,
             arrival_pos: to_pos,
-            via_body: None,
+            via_bodies: vec![],
             burns: vec![],
             fuel_per_burn: vec![],
             burn_fractions: vec![],
@@ -2137,7 +2137,7 @@ mod tests {
                 departure_vel: DVec2::ZERO,
                 orbital_vel: DVec2::ZERO,
                 arrival_pos: DVec2::ZERO,
-                via_body: None,
+                via_bodies: vec![],
                 burns: vec![],
                 fuel_per_burn: vec![],
                 burn_fractions: vec![],

@@ -69,14 +69,14 @@ impl PlannerConfig {
             n_depart: 10,
             n_arrive: 10,
             n_single_flyby: 100,
-            n_double_flyby: 0,
+            n_double_flyby: 50,
             n_refine: 3,
             refine_max_iters: 10,
             min_tof: 3600.0,
             horizon: 86_400.0 * 365.0,
             n_display: 5,
             ephemeris_dt: 3600.0,
-            max_flybys: 1,
+            max_flybys: 2,
             propagation_dt: 3600.0,
             deadline: None,
         }
@@ -90,14 +90,14 @@ impl PlannerConfig {
                 n_depart: max_samples.min(50),
                 n_arrive: max_samples.min(50),
                 n_single_flyby: max_samples.min(1000),
-                n_double_flyby: 0,
+                n_double_flyby: max_samples.min(500),
                 n_refine: max_samples.min(5),
                 refine_max_iters: max_samples.min(50),
                 min_tof: 3600.0,
                 horizon: 86_400.0 * 365.0 * 3.0,
                 n_display: 5,
                 ephemeris_dt: 3600.0,
-                max_flybys: 1,
+                max_flybys: 2,
                 propagation_dt: 3600.0,
                 deadline: None,
             };
@@ -107,14 +107,14 @@ impl PlannerConfig {
             n_depart: 20,
             n_arrive: 20,
             n_single_flyby: 500,
-            n_double_flyby: 0,
+            n_double_flyby: 500,
             n_refine: 5,
             refine_max_iters: 0,
             min_tof: 3600.0,
             horizon: 86_400.0 * 365.0 * 2.0,
             n_display: 5,
             ephemeris_dt: 3600.0,
-            max_flybys: 1,
+            max_flybys: 2,
             propagation_dt: 3600.0,
             deadline: None,
         }
@@ -488,43 +488,9 @@ fn sample_single_flyby_transfers(
                 solve_lambert_fast(system.star_mass, flyby_pos, target_pos, tof2)?;
 
             // Flyby feasibility: V-infinity conservation + bending angle
-            let v_inf_in = v1_arr - flyby_state_vel;
             let v_inf_out = v2_dep - flyby_state_vel;
-            let v_inf_in_mag = v_inf_in.length();
-            let v_inf_out_mag = v_inf_out.length();
-            (v_inf_in_mag >= 1e-6 && v_inf_out_mag >= 1e-6).then_some(())?;
-
-            let cos_delta = v_inf_in.dot(v_inf_out) / (v_inf_in_mag * v_inf_out_mag);
-            let cos_delta = cos_delta.clamp(-1.0, 1.0);
-            let delta_required = cos_delta.acos();
-
-            let r_periapsis = via_body.radius * 1.1;
-            let mu_via = G * via_body.mass;
-            let asin_arg =
-                (1.0 / (1.0 + r_periapsis * v_inf_in_mag * v_inf_in_mag / mu_via)).clamp(-1.0, 1.0);
-            let delta_max = 2.0 * asin_arg.asin();
-
-            let dv_flyby = if delta_required <= delta_max {
-                // Passive flyby: only V-infinity magnitude change
-                (v_inf_out_mag - v_inf_in_mag).abs()
-            } else {
-                // Powered flyby: Oberth periapsis burn
-                let v_peri_in =
-                    v_inf_in_mag.mul_add(v_inf_in_mag, 2.0 * mu_via / r_periapsis).sqrt();
-                let v_peri_out =
-                    v_inf_out_mag.mul_add(v_inf_out_mag, 2.0 * mu_via / r_periapsis).sqrt();
-                let dv_peri = (v_peri_out - v_peri_in).abs();
-
-                // Check if powered flyby achieves the required deflection
-                let half_in = (1.0 / (r_periapsis.mul_add(v_inf_in_mag.powi(2) / mu_via, 1.0)))
-                    .clamp(0.0, 1.0)
-                    .asin();
-                let half_out = (1.0 / (r_periapsis.mul_add(v_inf_out_mag.powi(2) / mu_via, 1.0)))
-                    .clamp(0.0, 1.0)
-                    .asin();
-                (delta_required <= half_in + half_out).then_some(())?;
-                dv_peri
-            };
+            let dv_flyby =
+                compute_flyby_dv(v1_arr, v2_dep, flyby_state_vel, via_body.radius, via_body.mass)?;
 
             // Total delta-v (estimate — Phase 5 recomputes accurately)
             let dv_depart = (v1_dep - ship_vel).length();
@@ -564,6 +530,239 @@ fn sample_single_flyby_transfers(
     }
 
     candidates
+}
+
+/// Sample double-flyby transfers using quasi-random sampling.
+///
+/// Searches for 3-leg routes: departure → via1 → via2 → destination.
+/// Uses the same golden-ratio quasi-random approach as single-flyby
+/// but with a 4th dimension for the third leg.
+///
+/// Special case: when one flyby body is the star, the Lambert solver
+/// targets a perihelion point at 3× star radius instead of the origin.
+#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+fn sample_double_flyby_transfers(
+    system: &SolarSystem,
+    ship: &Ship,
+    from_idx: usize,
+    to_idx: usize,
+    via1_idx: usize,
+    via2_idx: usize,
+    t_now: f64,
+    t_horizon: f64,
+    frontier: &mut ParetoFrontier,
+    config: &PlannerConfig,
+) -> Vec<TransferCandidate> {
+    use crate::transfer::solve_lambert_fast;
+    let mut candidates = Vec::new();
+    let via1 = &system.bodies[via1_idx];
+    let via2 = &system.bodies[via2_idx];
+    let escape_dv = escape_delta_v(system, from_idx);
+    let capture_dv = escape_delta_v(system, to_idx);
+
+    // Hohmann reference times for each leg
+    let r_from = system.approx_star_distance(from_idx).max(1.0);
+    let r_via1 = if via1.body_type == crate::world::BodyType::Star {
+        via1.radius * 3.0
+    } else {
+        system.approx_star_distance(via1_idx).max(1.0)
+    };
+    let r_via2 = if via2.body_type == crate::world::BodyType::Star {
+        via2.radius * 3.0
+    } else {
+        system.approx_star_distance(via2_idx).max(1.0)
+    };
+    let r_to = system.approx_star_distance(to_idx).max(1.0);
+    let mu_star = G * system.star_mass;
+
+    let hohmann_1 = PI * (((r_from + r_via1) / 2.0).powi(3) / mu_star).sqrt();
+    let hohmann_2 = PI * (((r_via1 + r_via2) / 2.0).powi(3) / mu_star).sqrt();
+    let hohmann_3 = PI * (((r_via2 + r_to) / 2.0).powi(3) / mu_star).sqrt();
+
+    let phi = (5.0_f64.sqrt() - 1.0) / 2.0;
+
+    for sample in 0..config.n_double_flyby {
+        let candidate: Option<TransferCandidate> = (|| {
+            let s0 = (sample as f64 * phi).fract();
+            let s1 = (sample as f64 * phi * phi).fract();
+            let s2 = (sample as f64 * phi.powi(3)).fract();
+            let s3 = (sample as f64 * phi.powi(4)).fract();
+            // Additional dimensions for star perihelion angles (independent of tof)
+            let s4 = (sample as f64 * phi.powi(5)).fract();
+            let s5 = (sample as f64 * phi.powi(6)).fract();
+
+            let tof1 = hohmann_1 * (0.3 + s1 * 2.7);
+            let tof2 = hohmann_2 * (0.3 + s2 * 2.7);
+            let tof3 = hohmann_3 * (0.3 + s3 * 2.7);
+            let total_tof = tof1 + tof2 + tof3;
+
+            let t_depart = t_now + s0 * (t_horizon - t_now - total_tof).max(0.0);
+            let t_flyby1 = t_depart + tof1;
+            let t_flyby2 = t_flyby1 + tof2;
+            let t_arrive = t_flyby2 + tof3;
+
+            (tof1 >= config.min_tof && tof2 >= config.min_tof && tof3 >= config.min_tof)
+                .then_some(())?;
+            (t_arrive <= t_horizon).then_some(())?;
+
+            let ship_pos = system.body_position(from_idx, t_depart);
+            let ship_vel = departure_velocity(system, from_idx, t_depart);
+            let target_pos = system.body_position(to_idx, t_arrive);
+
+            // Flyby 1 position (star special case: perihelion point)
+            let (flyby1_pos, flyby1_vel) = if via1.body_type == crate::world::BodyType::Star {
+                let angle = s4 * std::f64::consts::TAU;
+                let r = via1.radius * 3.0;
+                (DVec2::new(r * angle.cos(), r * angle.sin()), DVec2::ZERO)
+            } else {
+                (
+                    system.body_position(via1_idx, t_flyby1),
+                    departure_velocity(system, via1_idx, t_flyby1),
+                )
+            };
+
+            // Flyby 2 position
+            let (flyby2_pos, flyby2_vel) = if via2.body_type == crate::world::BodyType::Star {
+                let angle = s5 * std::f64::consts::TAU;
+                let r = via2.radius * 3.0;
+                (DVec2::new(r * angle.cos(), r * angle.sin()), DVec2::ZERO)
+            } else {
+                (
+                    system.body_position(via2_idx, t_flyby2),
+                    departure_velocity(system, via2_idx, t_flyby2),
+                )
+            };
+
+            // Leg 1: departure → flyby1
+            let (v1_dep, v1_arr) =
+                solve_lambert_fast(system.star_mass, ship_pos, flyby1_pos, tof1)?;
+
+            // Leg 2: flyby1 → flyby2
+            let (v2_dep, v2_arr) =
+                solve_lambert_fast(system.star_mass, flyby1_pos, flyby2_pos, tof2)?;
+
+            // Leg 3: flyby2 → destination
+            let (v3_dep, v3_arr) =
+                solve_lambert_fast(system.star_mass, flyby2_pos, target_pos, tof3)?;
+
+            // Flyby 1 feasibility check
+            let dv_flyby1 = compute_flyby_dv(v1_arr, v2_dep, flyby1_vel, via1.radius, via1.mass)?;
+
+            // Flyby 2 feasibility check
+            let dv_flyby2 = compute_flyby_dv(v2_arr, v3_dep, flyby2_vel, via2.radius, via2.mass)?;
+
+            let dv_depart = (v1_dep - ship_vel).length();
+            let target_vel = departure_velocity(system, to_idx, t_arrive);
+            let dv_arrive = (v3_arr - target_vel).length();
+            let dv_total = dv_depart + dv_flyby1 + dv_flyby2 + dv_arrive + escape_dv + capture_dv;
+
+            let fuel = ship.fuel_for_delta_v(dv_total);
+            (fuel <= ship.fuel_capacity && fuel <= ship.fuel * 5.0).then_some(())?;
+
+            let elapsed = t_arrive - t_now;
+            (!frontier.dominates(fuel, elapsed)).then_some(())?;
+
+            frontier.add(fuel, elapsed);
+            Some(TransferCandidate {
+                t_depart,
+                t_arrive,
+                burns: vec![
+                    PlannedBurn { time: t_depart, delta_v: v1_dep - ship_vel },
+                    PlannedBurn {
+                        time: t_flyby1,
+                        delta_v: (v2_dep - flyby1_vel).normalize_or_zero() * dv_flyby1,
+                    },
+                    PlannedBurn {
+                        time: t_flyby2,
+                        delta_v: (v3_dep - flyby2_vel).normalize_or_zero() * dv_flyby2,
+                    },
+                ],
+                dv_total,
+                fuel,
+                elapsed,
+                via_bodies: vec![via1_idx, via2_idx],
+            })
+        })();
+        if let Some(c) = candidate {
+            candidates.push(c);
+        }
+    }
+
+    candidates
+}
+
+/// Compute the delta-v required for a flyby (passive or powered Oberth).
+///
+/// Returns `None` if the flyby geometry is infeasible.
+fn compute_flyby_dv(
+    v_in_helio: DVec2,
+    v_out_helio: DVec2,
+    body_vel: DVec2,
+    body_radius: f64,
+    body_mass: f64,
+) -> Option<f64> {
+    let v_inf_in = v_in_helio - body_vel;
+    let v_inf_out = v_out_helio - body_vel;
+    let v_inf_in_mag = v_inf_in.length();
+    let v_inf_out_mag = v_inf_out.length();
+    (v_inf_in_mag >= 1e-6 && v_inf_out_mag >= 1e-6).then_some(())?;
+
+    let cos_delta = (v_inf_in.dot(v_inf_out) / (v_inf_in_mag * v_inf_out_mag)).clamp(-1.0, 1.0);
+    let delta_required = cos_delta.acos();
+
+    let r_periapsis = body_radius * 1.1;
+    let mu_via = G * body_mass;
+    let asin_arg =
+        (1.0 / (1.0 + r_periapsis * v_inf_in_mag * v_inf_in_mag / mu_via)).clamp(-1.0, 1.0);
+    let delta_max = 2.0 * asin_arg.asin();
+
+    if delta_required <= delta_max {
+        // Passive flyby
+        Some((v_inf_out_mag - v_inf_in_mag).abs())
+    } else {
+        // Powered flyby (Oberth)
+        let v_peri_in = v_inf_in_mag.mul_add(v_inf_in_mag, 2.0 * mu_via / r_periapsis).sqrt();
+        let v_peri_out = v_inf_out_mag.mul_add(v_inf_out_mag, 2.0 * mu_via / r_periapsis).sqrt();
+        let dv_peri = (v_peri_out - v_peri_in).abs();
+
+        // Check if powered flyby achieves the required deflection
+        let half_in = (1.0 / (r_periapsis.mul_add(v_inf_in_mag.powi(2) / mu_via, 1.0)))
+            .clamp(0.0, 1.0)
+            .asin();
+        let half_out = (1.0 / (r_periapsis.mul_add(v_inf_out_mag.powi(2) / mu_via, 1.0)))
+            .clamp(0.0, 1.0)
+            .asin();
+        (delta_required <= half_in + half_out).then_some(())?;
+        Some(dv_peri)
+    }
+}
+
+/// Compute flyby delta-v for Phase 5 N-body refinement (always returns a value).
+///
+/// Used at flyby points after Lambert re-solve. Unlike `compute_flyby_dv`
+/// (which can reject infeasible geometry), this always succeeds because the
+/// N-body propagation has already achieved the trajectory.
+fn oberth_flyby_dv(
+    v_in_helio: DVec2,
+    v_out_helio: DVec2,
+    body_vel: DVec2,
+    body_radius: f64,
+    body_mass: f64,
+) -> f64 {
+    let v_inf_in = v_in_helio - body_vel;
+    let v_inf_out = v_out_helio - body_vel;
+    let v_inf_in_mag = v_inf_in.length();
+    let v_inf_out_mag = v_inf_out.length();
+
+    let dv_naive = (v_inf_out_mag - v_inf_in_mag).abs();
+
+    let r_peri = body_radius * 1.1;
+    let mu_via = G * body_mass;
+    let v_peri_in = v_inf_in_mag.mul_add(v_inf_in_mag, 2.0 * mu_via / r_peri).sqrt();
+    let v_peri_out = v_inf_out_mag.mul_add(v_inf_out_mag, 2.0 * mu_via / r_peri).sqrt();
+    let dv_oberth = (v_peri_out - v_peri_in).abs();
+
+    dv_oberth.min(dv_naive)
 }
 
 // ============================================================================
@@ -736,15 +935,17 @@ fn select_routes_for_player(routes: &[PlannerRouteOption], n_display: usize) -> 
 fn assign_labels(options: &mut [TransferOption], system: &SolarSystem, labels: &[&str]) {
     for (i, opt) in options.iter_mut().enumerate() {
         let base = *labels.get(i).unwrap_or(&"Transfer");
-        opt.label = opt.via_body.map_or_else(
-            || base.to_string(),
-            |via| {
-                // Flyby burn is the second burn marker (index 1) for slingshots
-                let oberth = opt.burns.get(1).is_some_and(|b| b.dv_vector.length() > 100.0);
-                let suffix = if oberth { " (Oberth)" } else { "" };
-                format!("{base} via {}{suffix}", system.bodies[via].name)
-            },
-        );
+        if opt.via_bodies.is_empty() {
+            opt.label = base.to_string();
+        } else {
+            // Check if any flyby burn (indices 1..via_bodies.len()) exceeds 100 m/s
+            let oberth = (1..=opt.via_bodies.len())
+                .any(|bi| opt.burns.get(bi).is_some_and(|b| b.dv_vector.length() > 100.0));
+            let suffix = if oberth { " (Oberth)" } else { "" };
+            let names: Vec<&str> =
+                opt.via_bodies.iter().map(|&vi| system.bodies[vi].name.as_str()).collect();
+            opt.label = format!("{base} via {}{suffix}", names.join(" + "));
+        }
     }
 }
 
@@ -815,6 +1016,33 @@ pub fn plan_route(
         }
     }
 
+    // Double-flyby transfers (pairs of flyby candidates)
+    if config.max_flybys >= 2 && config.n_double_flyby > 0 {
+        for (i, &via1) in flyby_candidates.iter().enumerate() {
+            if config.deadline.is_some_and(|d| Instant::now() > d) {
+                break;
+            }
+            for &via2 in &flyby_candidates[i + 1..] {
+                // Try both orderings: via1→via2 and via2→via1
+                for &(v1, v2) in &[(via1, via2), (via2, via1)] {
+                    let double = sample_double_flyby_transfers(
+                        system,
+                        ship,
+                        from_idx,
+                        to_idx,
+                        v1,
+                        v2,
+                        t_now,
+                        t_horizon,
+                        &mut frontier,
+                        config,
+                    );
+                    all_candidates.extend(double);
+                }
+            }
+        }
+    }
+
     // Phase 3: Pareto selection
     let to_refine = select_pareto_candidates(&all_candidates, config.n_refine);
 
@@ -867,181 +1095,347 @@ pub fn plan_route(
             let dep_vel = dep_ship_vel + route.burn_sequence[0].delta_v;
 
             let travel_time = route.total_time;
-            let has_flyby = !route.via_bodies.is_empty() && route.burn_sequence.len() >= 2;
+            let n_flybys = route.via_bodies.len();
+            let has_flyby = n_flybys >= 1 && route.burn_sequence.len() >= 2;
 
-            let (final_vel, waypoints, dv_flyby_actual, mid_course_burns) = if has_flyby {
-                // Two-leg slingshot propagation:
-                // Leg 1: use Lambert departure velocity directly. N-body
-                //   gravity (including flyby body) is already in ephemeris,
-                //   so the ship is naturally attracted toward the flyby body.
-                // At flyby: Lambert-solve leg 2 from actual position.
-                //   Only the speed change is charged as flyby delta-v.
-                // Leg 2: propagate with periodic Lambert mid-course corrections.
-                let t_flyby = route.burn_sequence[1].time;
-                let via_idx = route.via_bodies[0];
+            let (final_vel, waypoints, dv_flyby_actual, mid_course_burns) =
+                if n_flybys >= 2 && route.burn_sequence.len() >= 3 {
+                    // Double-flyby: 3-leg propagation (departure→via1→via2→destination)
+                    let t_flyby1 = route.burn_sequence[1].time;
+                    let t_flyby2 = route.burn_sequence[2].time;
+                    let via1_idx = route.via_bodies[0];
+                    let via2_idx = route.via_bodies[1];
 
-                // Propagate leg 1 with Lambert departure velocity under N-body
-                let (leg1_end_pos, leg1_end_vel, mut wp_all) = cache.propagate_with_burns(
-                    dep_pos,
-                    dep_vel,
-                    &[],
-                    route.departure_time,
-                    t_flyby,
-                    phase5_dt,
-                );
+                    // Leg 1: departure → flyby1
+                    let (leg1_end_pos, leg1_end_vel, mut wp_all) = cache.propagate_with_burns(
+                        dep_pos,
+                        dep_vel,
+                        &[],
+                        route.departure_time,
+                        t_flyby1,
+                        phase5_dt,
+                    );
 
-                // Lambert solve for leg 2 from actual flyby position
-                let tof2 = arrival_time - t_flyby;
-                let target_pos = nbody_position(&cache, system, to_idx, arrival_time);
-                let via_vel = nbody_velocity(&cache, system, via_idx, t_flyby);
-                let leg2_sols = lambert_multi_mu(
-                    &cache,
-                    system,
-                    leg1_end_pos,
-                    target_pos,
-                    tof2,
-                    t_flyby,
-                    arrival_time,
-                    via_vel,
-                );
+                    // Lambert solve for leg 2 from flyby1 position to flyby2
+                    let tof2 = t_flyby2 - t_flyby1;
+                    let flyby2_target = nbody_position(&cache, system, via2_idx, t_flyby2);
+                    let via1_vel = nbody_velocity(&cache, system, via1_idx, t_flyby1);
+                    let leg2_sols = lambert_multi_mu(
+                        &cache,
+                        system,
+                        leg1_end_pos,
+                        flyby2_target,
+                        tof2,
+                        t_flyby1,
+                        t_flyby2,
+                        via1_vel,
+                    );
 
-                // Compute flyby delta-v using Oberth effect when beneficial.
-                // A burn at periapsis (where velocity is highest) produces more
-                // kinetic energy per unit delta-v than burning in open space.
-                let v_inf_in = leg1_end_vel - via_vel;
-                // lambert_multi_mu always returns at least 1 solution (star gravity)
-                let (leg2_vel, dv_flyby) = match leg2_sols.first() {
-                    Some(&(v2_dep, _)) => {
-                        let v_inf_out = v2_dep - via_vel;
-                        let v_inf_in_mag = v_inf_in.length();
-                        let v_inf_out_mag = v_inf_out.length();
-                        let via_body = &system.bodies[via_idx];
-                        let r_peri = via_body.radius * 1.1;
-                        let mu_via = G * via_body.mass;
+                    // Compute flyby1 delta-v (Oberth)
+                    let (leg2_vel, dv_flyby1) = match leg2_sols.first() {
+                        Some(&(v2_dep, _)) => {
+                            let via1_body = &system.bodies[via1_idx];
+                            let dv = oberth_flyby_dv(
+                                leg1_end_vel,
+                                v2_dep,
+                                via1_vel,
+                                via1_body.radius,
+                                via1_body.mass,
+                            );
+                            (v2_dep, dv)
+                        }
+                        None => unreachable!(),
+                    };
 
-                        let dv_naive = (v_inf_out_mag - v_inf_in_mag).abs();
-                        let v_peri_in =
-                            v_inf_in_mag.mul_add(v_inf_in_mag, 2.0 * mu_via / r_peri).sqrt();
-                        let v_peri_out =
-                            v_inf_out_mag.mul_add(v_inf_out_mag, 2.0 * mu_via / r_peri).sqrt();
-                        let dv_oberth = (v_peri_out - v_peri_in).abs();
+                    // Leg 2: propagate flyby1 → flyby2 with mid-course corrections
+                    let correction_interval_2 = (tof2 / 8.0).min(365.0 * 86_400.0);
+                    let mut cur_pos = leg1_end_pos;
+                    let mut cur_vel = leg2_vel;
+                    let mut t_seg_start = t_flyby1;
+                    let mut leg2_correction_dv = 0.0_f64;
+                    let mut correction_burns = Vec::new();
 
-                        (v2_dep, dv_oberth.min(dv_naive))
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let n_seg2 = ((tof2 / correction_interval_2).ceil() as usize).max(1);
+                    for _ in 0..n_seg2 {
+                        let remaining = t_flyby2 - t_seg_start;
+                        if remaining > phase5_dt {
+                            if remaining > config.min_tof {
+                                let target = nbody_position(&cache, system, via2_idx, t_flyby2);
+                                let ref_vel = nbody_velocity(&cache, system, via2_idx, t_seg_start);
+                                let corr = lambert_multi_mu(
+                                    &cache,
+                                    system,
+                                    cur_pos,
+                                    target,
+                                    remaining,
+                                    t_seg_start,
+                                    t_flyby2,
+                                    ref_vel,
+                                );
+                                if let Some(&(cv, _)) = corr.first() {
+                                    let dv = cv - cur_vel;
+                                    leg2_correction_dv += dv.length();
+                                    correction_burns
+                                        .push(PlannedBurn { time: t_seg_start, delta_v: dv });
+                                    cur_vel = cv;
+                                }
+                            }
+
+                            let t_seg_end = (t_seg_start + correction_interval_2).min(t_flyby2);
+                            let (ep, ev, seg_wp) = cache.propagate_with_burns(
+                                cur_pos,
+                                cur_vel,
+                                &[],
+                                t_seg_start,
+                                t_seg_end,
+                                phase5_dt,
+                            );
+                            wp_all.extend_from_slice(&seg_wp[1..]);
+                            cur_pos = ep;
+                            cur_vel = ev;
+                            t_seg_start = t_seg_end;
+                        }
                     }
-                    None => unreachable!(),
+
+                    // Lambert solve for leg 3 from flyby2 position to destination
+                    let tof3 = arrival_time - t_flyby2;
+                    let target_pos = nbody_position(&cache, system, to_idx, arrival_time);
+                    let via2_vel = nbody_velocity(&cache, system, via2_idx, t_flyby2);
+                    let leg3_sols = lambert_multi_mu(
+                        &cache,
+                        system,
+                        cur_pos,
+                        target_pos,
+                        tof3,
+                        t_flyby2,
+                        arrival_time,
+                        via2_vel,
+                    );
+
+                    // Compute flyby2 delta-v (Oberth)
+                    let (leg3_vel, dv_flyby2) = match leg3_sols.first() {
+                        Some(&(v3_dep, _)) => {
+                            let via2_body = &system.bodies[via2_idx];
+                            let dv = oberth_flyby_dv(
+                                cur_vel,
+                                v3_dep,
+                                via2_vel,
+                                via2_body.radius,
+                                via2_body.mass,
+                            );
+                            (v3_dep, dv)
+                        }
+                        None => unreachable!(),
+                    };
+
+                    // Leg 3: propagate flyby2 → destination with mid-course corrections
+                    let correction_interval_3 = (tof3 / 8.0).min(365.0 * 86_400.0);
+                    let mut leg3_correction_dv = 0.0_f64;
+                    cur_vel = leg3_vel;
+                    t_seg_start = t_flyby2;
+
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let n_seg3 = ((tof3 / correction_interval_3).ceil() as usize).max(1);
+                    for _ in 0..n_seg3 {
+                        let remaining = arrival_time - t_seg_start;
+                        if remaining > phase5_dt {
+                            if remaining > config.min_tof {
+                                let target = nbody_position(&cache, system, to_idx, arrival_time);
+                                let ref_vel = nbody_velocity(&cache, system, to_idx, t_seg_start);
+                                let corr = lambert_multi_mu(
+                                    &cache,
+                                    system,
+                                    cur_pos,
+                                    target,
+                                    remaining,
+                                    t_seg_start,
+                                    arrival_time,
+                                    ref_vel,
+                                );
+                                if let Some(&(cv, _)) = corr.first() {
+                                    let dv = cv - cur_vel;
+                                    leg3_correction_dv += dv.length();
+                                    correction_burns
+                                        .push(PlannedBurn { time: t_seg_start, delta_v: dv });
+                                    cur_vel = cv;
+                                }
+                            }
+
+                            let t_seg_end = (t_seg_start + correction_interval_3).min(arrival_time);
+                            let (ep, ev, seg_wp) = cache.propagate_with_burns(
+                                cur_pos,
+                                cur_vel,
+                                &[],
+                                t_seg_start,
+                                t_seg_end,
+                                phase5_dt,
+                            );
+                            wp_all.extend_from_slice(&seg_wp[1..]);
+                            cur_pos = ep;
+                            cur_vel = ev;
+                            t_seg_start = t_seg_end;
+                        }
+                    }
+
+                    let total_flyby_dv =
+                        dv_flyby1 + dv_flyby2 + leg2_correction_dv + leg3_correction_dv;
+                    (cur_vel, wp_all, total_flyby_dv, correction_burns)
+                } else if has_flyby {
+                    // Single-flyby: two-leg slingshot propagation
+                    let t_flyby = route.burn_sequence[1].time;
+                    let via_idx = route.via_bodies[0];
+
+                    // Propagate leg 1 with Lambert departure velocity under N-body
+                    let (leg1_end_pos, leg1_end_vel, mut wp_all) = cache.propagate_with_burns(
+                        dep_pos,
+                        dep_vel,
+                        &[],
+                        route.departure_time,
+                        t_flyby,
+                        phase5_dt,
+                    );
+
+                    // Lambert solve for leg 2 from actual flyby position
+                    let tof2 = arrival_time - t_flyby;
+                    let target_pos = nbody_position(&cache, system, to_idx, arrival_time);
+                    let via_vel = nbody_velocity(&cache, system, via_idx, t_flyby);
+                    let leg2_sols = lambert_multi_mu(
+                        &cache,
+                        system,
+                        leg1_end_pos,
+                        target_pos,
+                        tof2,
+                        t_flyby,
+                        arrival_time,
+                        via_vel,
+                    );
+
+                    // Compute flyby delta-v using Oberth effect when beneficial.
+                    let (leg2_vel, dv_flyby) = match leg2_sols.first() {
+                        Some(&(v2_dep, _)) => {
+                            let via_body = &system.bodies[via_idx];
+                            let dv = oberth_flyby_dv(
+                                leg1_end_vel,
+                                v2_dep,
+                                via_vel,
+                                via_body.radius,
+                                via_body.mass,
+                            );
+                            (v2_dep, dv)
+                        }
+                        None => unreachable!(),
+                    };
+
+                    // Leg 2: propagate with periodic mid-course corrections.
+                    let correction_interval = (tof2 / 8.0).min(365.0 * 86_400.0);
+                    let mut cur_pos = leg1_end_pos;
+                    let mut cur_vel = leg2_vel;
+                    let mut t_seg_start = t_flyby;
+                    let mut leg2_correction_dv = 0.0_f64;
+                    let mut correction_burns = Vec::new();
+
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let n_segments = ((tof2 / correction_interval).ceil() as usize).max(1);
+                    for _ in 0..n_segments {
+                        let remaining = arrival_time - t_seg_start;
+                        if remaining > phase5_dt {
+                            if remaining > config.min_tof {
+                                let target = nbody_position(&cache, system, to_idx, arrival_time);
+                                let ref_vel = nbody_velocity(&cache, system, to_idx, t_seg_start);
+                                let corr = lambert_multi_mu(
+                                    &cache,
+                                    system,
+                                    cur_pos,
+                                    target,
+                                    remaining,
+                                    t_seg_start,
+                                    arrival_time,
+                                    ref_vel,
+                                );
+                                if let Some(&(cv, _)) = corr.first() {
+                                    let dv = cv - cur_vel;
+                                    leg2_correction_dv += dv.length();
+                                    correction_burns
+                                        .push(PlannedBurn { time: t_seg_start, delta_v: dv });
+                                    cur_vel = cv;
+                                }
+                            }
+
+                            let t_seg_end = (t_seg_start + correction_interval).min(arrival_time);
+                            let (ep, ev, seg_wp) = cache.propagate_with_burns(
+                                cur_pos,
+                                cur_vel,
+                                &[],
+                                t_seg_start,
+                                t_seg_end,
+                                phase5_dt,
+                            );
+                            wp_all.extend_from_slice(&seg_wp[1..]);
+                            cur_pos = ep;
+                            cur_vel = ev;
+                            t_seg_start = t_seg_end;
+                        }
+                    }
+
+                    (cur_vel, wp_all, dv_flyby + leg2_correction_dv, correction_burns)
+                } else {
+                    // Direct transfer: propagate with periodic mid-course corrections
+                    // to counteract N-body drift from the Lambert 2-body assumption.
+                    // Use ~8 segments so corrections are small and the trajectory stays smooth.
+                    let correction_interval = (travel_time / 8.0).min(365.0 * 86_400.0);
+                    let mut cur_pos = dep_pos;
+                    let mut cur_vel = dep_vel;
+                    let mut t_seg_start = route.departure_time;
+                    let mut direct_correction_dv = 0.0_f64;
+                    let mut wp_all = vec![cur_pos];
+                    let mut correction_burns = Vec::new();
+
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let n_segments = ((travel_time / correction_interval).ceil() as usize).max(1);
+                    for _ in 0..n_segments {
+                        let remaining = arrival_time - t_seg_start;
+                        if remaining > phase5_dt {
+                            if remaining > config.min_tof {
+                                let target = nbody_position(&cache, system, to_idx, arrival_time);
+                                let ref_vel = nbody_velocity(&cache, system, to_idx, t_seg_start);
+                                let corr = lambert_multi_mu(
+                                    &cache,
+                                    system,
+                                    cur_pos,
+                                    target,
+                                    remaining,
+                                    t_seg_start,
+                                    arrival_time,
+                                    ref_vel,
+                                );
+                                if let Some(&(cv, _)) = corr.first() {
+                                    let dv = cv - cur_vel;
+                                    direct_correction_dv += dv.length();
+                                    correction_burns
+                                        .push(PlannedBurn { time: t_seg_start, delta_v: dv });
+                                    cur_vel = cv;
+                                }
+                            }
+
+                            let t_seg_end = (t_seg_start + correction_interval).min(arrival_time);
+                            let (ep, ev, seg_wp) = cache.propagate_with_burns(
+                                cur_pos,
+                                cur_vel,
+                                &[],
+                                t_seg_start,
+                                t_seg_end,
+                                phase5_dt,
+                            );
+                            wp_all.extend_from_slice(&seg_wp[1..]);
+                            cur_pos = ep;
+                            cur_vel = ev;
+                            t_seg_start = t_seg_end;
+                        }
+                    }
+
+                    (cur_vel, wp_all, direct_correction_dv, correction_burns)
                 };
-
-                // Leg 2: propagate with periodic mid-course corrections.
-                // Use ~8 segments so corrections are small and the trajectory stays smooth.
-                let correction_interval = (tof2 / 8.0).min(365.0 * 86_400.0);
-                let mut cur_pos = leg1_end_pos;
-                let mut cur_vel = leg2_vel;
-                let mut t_seg_start = t_flyby;
-                let mut leg2_correction_dv = 0.0_f64;
-                let mut correction_burns = Vec::new();
-
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let n_segments = ((tof2 / correction_interval).ceil() as usize).max(1);
-                for _ in 0..n_segments {
-                    let remaining = arrival_time - t_seg_start;
-                    if remaining > phase5_dt {
-                        // Mid-course Lambert correction if enough time remains
-                        if remaining > config.min_tof {
-                            let target = nbody_position(&cache, system, to_idx, arrival_time);
-                            let ref_vel = nbody_velocity(&cache, system, to_idx, t_seg_start);
-                            let corr = lambert_multi_mu(
-                                &cache,
-                                system,
-                                cur_pos,
-                                target,
-                                remaining,
-                                t_seg_start,
-                                arrival_time,
-                                ref_vel,
-                            );
-                            if let Some(&(cv, _)) = corr.first() {
-                                let dv = cv - cur_vel;
-                                leg2_correction_dv += dv.length();
-                                correction_burns
-                                    .push(PlannedBurn { time: t_seg_start, delta_v: dv });
-                                cur_vel = cv;
-                            }
-                        }
-
-                        let t_seg_end = (t_seg_start + correction_interval).min(arrival_time);
-                        let (ep, ev, seg_wp) = cache.propagate_with_burns(
-                            cur_pos,
-                            cur_vel,
-                            &[],
-                            t_seg_start,
-                            t_seg_end,
-                            phase5_dt,
-                        );
-                        wp_all.extend_from_slice(&seg_wp[1..]);
-                        cur_pos = ep;
-                        cur_vel = ev;
-                        t_seg_start = t_seg_end;
-                    }
-                }
-
-                (cur_vel, wp_all, dv_flyby + leg2_correction_dv, correction_burns)
-            } else {
-                // Direct transfer: propagate with periodic mid-course corrections
-                // to counteract N-body drift from the Lambert 2-body assumption.
-                // Use ~8 segments so corrections are small and the trajectory stays smooth.
-                let correction_interval = (travel_time / 8.0).min(365.0 * 86_400.0);
-                let mut cur_pos = dep_pos;
-                let mut cur_vel = dep_vel;
-                let mut t_seg_start = route.departure_time;
-                let mut direct_correction_dv = 0.0_f64;
-                let mut wp_all = vec![cur_pos];
-                let mut correction_burns = Vec::new();
-
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let n_segments = ((travel_time / correction_interval).ceil() as usize).max(1);
-                for _ in 0..n_segments {
-                    let remaining = arrival_time - t_seg_start;
-                    if remaining > phase5_dt {
-                        if remaining > config.min_tof {
-                            let target = nbody_position(&cache, system, to_idx, arrival_time);
-                            let ref_vel = nbody_velocity(&cache, system, to_idx, t_seg_start);
-                            let corr = lambert_multi_mu(
-                                &cache,
-                                system,
-                                cur_pos,
-                                target,
-                                remaining,
-                                t_seg_start,
-                                arrival_time,
-                                ref_vel,
-                            );
-                            if let Some(&(cv, _)) = corr.first() {
-                                let dv = cv - cur_vel;
-                                direct_correction_dv += dv.length();
-                                correction_burns
-                                    .push(PlannedBurn { time: t_seg_start, delta_v: dv });
-                                cur_vel = cv;
-                            }
-                        }
-
-                        let t_seg_end = (t_seg_start + correction_interval).min(arrival_time);
-                        let (ep, ev, seg_wp) = cache.propagate_with_burns(
-                            cur_pos,
-                            cur_vel,
-                            &[],
-                            t_seg_start,
-                            t_seg_end,
-                            phase5_dt,
-                        );
-                        wp_all.extend_from_slice(&seg_wp[1..]);
-                        cur_pos = ep;
-                        cur_vel = ev;
-                        t_seg_start = t_seg_end;
-                    }
-                }
-
-                (cur_vel, wp_all, direct_correction_dv, correction_burns)
-            };
 
             let dv_depart = route.burn_sequence.first().map_or(0.0, |b| b.delta_v.length());
             let dest_vel = nbody_velocity(&cache, system, to_idx, arrival_time);
@@ -1102,7 +1496,7 @@ pub fn plan_route(
                 departure_vel: dep_vel,
                 orbital_vel: dep_ship_vel,
                 arrival_pos,
-                via_body: route.via_bodies.first().copied(),
+                via_bodies: route.via_bodies.clone(),
                 burns: burn_markers,
                 fuel_per_burn,
                 burn_fractions,
@@ -1262,7 +1656,7 @@ pub fn quick_transfers(
                 departure_vel: dep_vel,
                 orbital_vel: depart_orbital_vel,
                 arrival_pos,
-                via_body: None,
+                via_bodies: vec![],
                 burns,
                 fuel_per_burn,
                 burn_fractions: vec![0.0, 1.0],
@@ -1555,10 +1949,10 @@ mod tests {
         assert_eq!(config.n_depart, 10);
         assert_eq!(config.n_arrive, 10);
         assert_eq!(config.n_single_flyby, 10);
-        assert_eq!(config.n_double_flyby, 0);
+        assert_eq!(config.n_double_flyby, 10);
         assert_eq!(config.n_refine, 5);
         assert_eq!(config.refine_max_iters, 10);
-        assert_eq!(config.max_flybys, 1);
+        assert_eq!(config.max_flybys, 2);
     }
 
     #[test]
@@ -1576,7 +1970,7 @@ mod tests {
         let config = PlannerConfig::from_max_samples(0);
         assert_eq!(config.n_depart, 20);
         assert_eq!(config.n_arrive, 20);
-        assert_eq!(config.max_flybys, 1);
+        assert_eq!(config.max_flybys, 2);
     }
 
     fn well_fueled_ship() -> Ship {
@@ -1765,6 +2159,108 @@ mod tests {
         let _ = candidates;
     }
 
+    #[test]
+    fn test_sample_double_flyby_transfers() {
+        let system = flyby_system();
+        let horizon = 86_400.0 * 365.0 * 5.0;
+        let mut ship = well_fueled_ship();
+        ship.exhaust_velocity = 500_000.0;
+
+        let config = PlannerConfig {
+            n_double_flyby: 200,
+            min_tof: 3600.0,
+            horizon,
+            propagation_dt: 600.0,
+            ephemeris_dt: 3600.0,
+            max_flybys: 2,
+            ..coverage_config()
+        };
+
+        let mut frontier = ParetoFrontier::new();
+        let candidates = sample_double_flyby_transfers(
+            &system,
+            &ship,
+            1,
+            3,
+            2, // via1: Giant
+            0, // via2: Star (Oberth)
+            0.0,
+            horizon,
+            &mut frontier,
+            &config,
+        );
+
+        // Code runs without panicking; candidates may or may not be found
+        let _ = candidates;
+    }
+
+    #[test]
+    fn test_compute_flyby_dv_passive() {
+        // Passive flyby: small deflection angle
+        let body_vel = DVec2::new(13_000.0, 0.0);
+        let v_in = body_vel + DVec2::new(5000.0, 100.0);
+        let v_out = body_vel + DVec2::new(5000.0, -100.0);
+        let dv = compute_flyby_dv(v_in, v_out, body_vel, 7e7, 1.898e27);
+        assert!(dv.is_some());
+    }
+
+    #[test]
+    fn test_compute_flyby_dv_infeasible() {
+        // Infeasible: V-infinity too small
+        let body_vel = DVec2::new(13_000.0, 0.0);
+        let v_in = body_vel + DVec2::new(1e-8, 0.0);
+        let v_out = body_vel + DVec2::new(0.0, 1e-8);
+        let dv = compute_flyby_dv(v_in, v_out, body_vel, 7e7, 1.898e27);
+        assert!(dv.is_none());
+    }
+
+    #[test]
+    fn test_oberth_flyby_dv() {
+        // Oberth helper always returns a value
+        let body_vel = DVec2::new(13_000.0, 0.0);
+        let v_in = body_vel + DVec2::new(5000.0, 1000.0);
+        let v_out = body_vel + DVec2::new(4000.0, -2000.0);
+        let dv = oberth_flyby_dv(v_in, v_out, body_vel, 7e7, 1.898e27);
+        assert!(dv >= 0.0);
+        assert!(dv.is_finite());
+    }
+
+    #[test]
+    fn test_assign_labels_double_flyby() {
+        let system = flyby_system();
+        let traj = Trajectory::from_waypoints(vec![DVec2::ZERO, DVec2::X], 1.0);
+        let labels = ["Economy"];
+        let mut options = vec![TransferOption {
+            label: String::new(),
+            delta_v: 800.0,
+            travel_time: 172_800.0,
+            wait_time: 0.0,
+            fuel_required: 80.0,
+            affordable: true,
+            trajectory: traj,
+            departure_vel: DVec2::ZERO,
+            orbital_vel: DVec2::ZERO,
+            arrival_pos: DVec2::X,
+            via_bodies: vec![2, 0], // Giant + Star
+            burns: vec![
+                crate::transfer::BurnMarker { position: DVec2::ZERO, dv_vector: DVec2::X * 5000.0 },
+                crate::transfer::BurnMarker {
+                    position: DVec2::X * 0.3,
+                    dv_vector: DVec2::Y * 50.0, // passive flyby at Giant
+                },
+                crate::transfer::BurnMarker {
+                    position: DVec2::X * 0.6,
+                    dv_vector: DVec2::Y * 500.0, // Oberth burn at Star
+                },
+            ],
+            fuel_per_burn: vec![],
+            burn_fractions: vec![],
+        }];
+        assign_labels(&mut options, &system, &labels);
+        assert!(options[0].label.contains("Giant + Star"));
+        assert!(options[0].label.contains("(Oberth)"));
+    }
+
     // ---------------------------------------------------------------
     // Pareto selection binning coverage
     // ---------------------------------------------------------------
@@ -1899,6 +2395,101 @@ mod tests {
         assert!(!options.is_empty());
     }
 
+    /// System with two gas giants for double-flyby tests.
+    fn double_flyby_system() -> SolarSystem {
+        use crate::orbit::OrbitalElements;
+        use crate::world::{Body, BodyType};
+
+        let star_mass = 1.989e30;
+        let bodies = vec![
+            Body {
+                name: "Star".into(),
+                mass: star_mass,
+                radius: 7e8,
+                body_type: BodyType::Star,
+                parent: None,
+                orbit: None,
+                inhabited: false,
+                settlement: None,
+            },
+            Body {
+                name: "Origin".into(),
+                mass: 6e24,
+                radius: 6e6,
+                body_type: BodyType::Rocky,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(AU, 0.0, star_mass)),
+                inhabited: true,
+                settlement: None,
+            },
+            Body {
+                name: "Inner Giant".into(),
+                mass: 1.898e27,
+                radius: 7e7,
+                body_type: BodyType::GasGiant,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(2.0 * AU, 0.5, star_mass)),
+                inhabited: false,
+                settlement: None,
+            },
+            Body {
+                name: "Outer Giant".into(),
+                mass: 1.898e27,
+                radius: 7e7,
+                body_type: BodyType::GasGiant,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(3.5 * AU, 1.5, star_mass)),
+                inhabited: false,
+                settlement: None,
+            },
+            Body {
+                name: "Dest".into(),
+                mass: 6e24,
+                radius: 6e6,
+                body_type: BodyType::Rocky,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(5.0 * AU, 3.0, star_mass)),
+                inhabited: true,
+                settlement: None,
+            },
+        ];
+        SolarSystem { bodies, star_mass }
+    }
+
+    #[test]
+    fn test_plan_route_double_flyby() {
+        // System with two gas giants at 2 AU and 3.5 AU.
+        // Exercises the full pipeline including Phase 5 N-body propagation for
+        // double-flyby routes. The double-flyby route may be filtered by the
+        // post-refinement Pareto filter (N-body dv is often higher than
+        // analytical estimate), but the Phase 5 code still executes for coverage.
+        let system = double_flyby_system();
+        let mut ship = well_fueled_ship();
+        ship.exhaust_velocity = 500_000.0;
+
+        let horizon = 86_400.0 * 365.0 * 15.0;
+        let cache = EphemerisCache::precompute(&system, 0.0, horizon, 43_200.0);
+
+        let config = PlannerConfig {
+            n_depart: 5,
+            n_arrive: 5,
+            n_single_flyby: 0,
+            n_double_flyby: 10_000,
+            n_refine: 10,
+            refine_max_iters: 5,
+            min_tof: 3600.0,
+            horizon,
+            n_display: 5,
+            ephemeris_dt: 43_200.0,
+            max_flybys: 2,
+            propagation_dt: 3600.0,
+            deadline: None,
+        };
+
+        let options = plan_route(&system, &ship, 1, 4, 0.0, &cache, &config);
+        assert!(!options.is_empty());
+    }
+
     #[test]
     fn test_plan_route_brachistochrone_path() {
         let system = tutorial_system();
@@ -1977,7 +2568,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------
-    // plan_route via_body path (flyby burn markers)
+    // plan_route flyby path (flyby burn markers)
     // ---------------------------------------------------------------
 
     #[test]
@@ -1997,7 +2588,7 @@ mod tests {
                 departure_vel: DVec2::ZERO,
                 orbital_vel: DVec2::ZERO,
                 arrival_pos: DVec2::X,
-                via_body: None,
+                via_bodies: vec![],
                 burns: vec![],
                 fuel_per_burn: vec![],
                 burn_fractions: vec![],
@@ -2013,7 +2604,7 @@ mod tests {
                 departure_vel: DVec2::ZERO,
                 orbital_vel: DVec2::ZERO,
                 arrival_pos: DVec2::X,
-                via_body: Some(2), // Giant (index 2 in flyby_system)
+                via_bodies: vec![2], // Giant (index 2 in flyby_system)
                 burns: vec![],
                 fuel_per_burn: vec![],
                 burn_fractions: vec![],
@@ -2091,19 +2682,19 @@ mod tests {
         let mut ship = well_fueled_ship();
         ship.exhaust_velocity = 500_000.0;
 
-        // Already-expired deadline: flyby loop should break immediately
+        // Already-expired deadline: flyby loops should break immediately
         let config = PlannerConfig {
             n_depart: 5,
             n_arrive: 5,
             n_single_flyby: 200,
-            n_double_flyby: 0,
+            n_double_flyby: 200,
             n_refine: 3,
             refine_max_iters: 5,
             min_tof: 3600.0,
             horizon,
             n_display: 3,
             ephemeris_dt: 3600.0,
-            max_flybys: 1,
+            max_flybys: 2,
             propagation_dt: 600.0,
             deadline: Some(Instant::now().checked_sub(Duration::from_secs(1)).unwrap()),
         };
@@ -2175,7 +2766,7 @@ mod tests {
             departure_vel: DVec2::ZERO,
             orbital_vel: DVec2::ZERO,
             arrival_pos: DVec2::X,
-            via_body: Some(2),
+            via_bodies: vec![2],
             burns: vec![
                 crate::transfer::BurnMarker { position: DVec2::ZERO, dv_vector: DVec2::X * 5000.0 },
                 crate::transfer::BurnMarker {
@@ -2202,7 +2793,7 @@ mod tests {
             departure_vel: DVec2::ZERO,
             orbital_vel: DVec2::ZERO,
             arrival_pos: DVec2::X,
-            via_body: Some(2),
+            via_bodies: vec![2],
             burns: vec![
                 crate::transfer::BurnMarker { position: DVec2::ZERO, dv_vector: DVec2::X * 5000.0 },
                 crate::transfer::BurnMarker {

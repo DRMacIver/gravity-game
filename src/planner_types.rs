@@ -68,7 +68,6 @@ impl PlannerRouteOption {
         orbital_vel: DVec2,
         arrival_pos: DVec2,
     ) -> TransferOption {
-        let via_body = self.via_bodies.first().copied();
         let burns = self
             .burn_sequence
             .iter()
@@ -86,7 +85,7 @@ impl PlannerRouteOption {
             departure_vel,
             orbital_vel,
             arrival_pos,
-            via_body,
+            via_bodies: self.via_bodies.clone(),
             fuel_per_burn: vec![],
             burn_fractions: vec![],
             burns,
@@ -168,7 +167,7 @@ mod tests {
         assert!((option.travel_time - 86_400.0).abs() < 1.0);
         assert!((option.fuel_required - 500.0).abs() < 0.01);
         assert!((option.wait_time - 100.0).abs() < 0.01);
-        assert!(option.via_body.is_none());
+        assert!(option.via_bodies.is_empty());
         assert_eq!(option.burns.len(), 1);
     }
 
@@ -196,7 +195,7 @@ mod tests {
             DVec2::ZERO,
         );
 
-        assert_eq!(option.via_body, Some(5));
+        assert_eq!(option.via_bodies, vec![5]);
         assert_eq!(option.burns.len(), 2);
     }
 

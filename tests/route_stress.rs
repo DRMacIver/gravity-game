@@ -128,7 +128,7 @@ proptest! {
                 for (j, opt) in options.iter().enumerate() {
                     eprintln!(
                         "  Option {j}: {} dv={:.0} fuel={:.0} affordable={} via={:?}",
-                        opt.label, opt.delta_v, opt.fuel_required, opt.affordable, opt.via_body
+                        opt.label, opt.delta_v, opt.fuel_required, opt.affordable, opt.via_bodies
                     );
                 }
             }

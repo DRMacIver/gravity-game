@@ -25,7 +25,7 @@ fn bench_slingshot_select_destination() {
                 opt.fuel_required,
                 opt.travel_time / 86400.0,
                 opt.affordable,
-                opt.via_body
+                opt.via_bodies
             );
         }
     }

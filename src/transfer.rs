@@ -152,8 +152,8 @@ pub struct TransferOption {
     pub orbital_vel: DVec2,
     /// Target arrival position (where the body will be at arrival time).
     pub arrival_pos: DVec2,
-    /// Index of flyby body for slingshot transfers, `None` for direct.
-    pub via_body: Option<usize>,
+    /// Flyby body indices for slingshot transfers, empty for direct.
+    pub via_bodies: Vec<usize>,
     /// Burn markers (position + delta-v vector) for rendering.
     pub burns: Vec<BurnMarker>,
     /// Fuel consumed by each burn (kg), in same order as `burns`.
