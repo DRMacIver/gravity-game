@@ -89,6 +89,11 @@ const ACTION_BAR_H: f32 = 44.0;
 const MENU_BTN_W: f32 = 260.0;
 const MENU_BTN_H: f32 = 46.0;
 
+/// Animated dots string for loading indicators (cycles `.` `..` `...`).
+fn loading_dots() -> &'static str {
+    ["", ".", "..", "..."][(get_time() * 2.0) as usize % 4]
+}
+
 /// Result of a main menu frame.
 pub enum MenuChoice {
     /// Open new game configuration screen.
@@ -235,7 +240,17 @@ pub fn menu_button(
 /// Handle suggestion panel input. Returns `true` if Escape was consumed
 /// (so it should not also trigger `BackToMenu`).
 fn handle_suggestions_input(game: &mut Game, input: &InputState) -> bool {
-    if !game.show_suggestions || game.suggested_transfers.is_empty() {
+    if !game.show_suggestions {
+        return false;
+    }
+
+    // Handle escape while worker is active (cancel scanning)
+    if game.suggested_transfers.is_empty() {
+        if input.is_key_pressed(KeyCode::Escape) {
+            game.show_suggestions = false;
+            game.suggestions_worker = None;
+            return true;
+        }
         return false;
     }
 
@@ -271,12 +286,31 @@ fn handle_suggestions_input(game: &mut Game, input: &InputState) -> bool {
 }
 
 fn draw_suggestions_panel(game: &Game) {
-    if !game.show_suggestions || game.suggested_transfers.is_empty() {
+    if !game.show_suggestions {
         return;
     }
 
     let sw = screen_width();
     let px = sw - PANEL_W - 5.0;
+
+    // Show loading state while worker is active
+    if game.suggested_transfers.is_empty() {
+        if game.suggestions_worker.is_some() {
+            let mut y = 5.0;
+            draw_panel_bg(px, y, PANEL_W, 65.0, "SUGGESTED TRANSFERS [O]");
+            y += 30.0;
+            let dots = loading_dots();
+            bold_text(
+                &format!("Scanning destinations{dots}"),
+                px + 8.0,
+                y + 18.0,
+                FONT_BODY,
+                DIM_TEXT,
+            );
+        }
+        return;
+    }
+
     let mut y = 5.0;
     let count = game.suggested_transfers.len();
     let panel_h = (count as f32).mul_add(55.0, 65.0);
@@ -1728,6 +1762,23 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
     draw_line(px + 8.0, y + 4.0, px + PANEL_W - 8.0, y + 4.0, 0.5, BORDER);
     y += 10.0;
 
+    // Show loading indicator when options are being computed
+    if options_data.is_empty() && game.destination_worker.is_some() {
+        let dots = loading_dots();
+        bold_text(
+            &format!("Computing transfer options{dots}"),
+            px + 8.0,
+            y + 18.0,
+            FONT_BODY,
+            DIM_TEXT,
+        );
+        y += 34.0;
+        if simple_button(px + 8.0, y, PANEL_W - 16.0, 30.0, "CANCEL [Esc]", input) {
+            game.cancel_transfer();
+        }
+        return;
+    }
+
     for (i, (label, dv, travel_time, wait_time, fuel_req, affordable)) in
         options_data.iter().enumerate()
     {
@@ -2050,8 +2101,20 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     draw_route_panel(game, input);
     draw_notifications(game);
     draw_hud(game);
+    draw_loading_indicator(game);
 
     FrameResult::Continue
+}
+
+fn draw_loading_indicator(game: &Game) {
+    if !game.has_active_workers() {
+        return;
+    }
+    let sw = screen_width();
+    let dots = loading_dots();
+    let text = format!("COMPUTING{dots}");
+    let tw = text_width(&text, FONT_BODY);
+    bold_text(&text, (sw - tw) / 2.0, 28.0, FONT_BODY, WARNING);
 }
 
 #[allow(missing_docs)]

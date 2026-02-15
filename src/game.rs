@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::time::Instant;
 
 use glam::DVec2;
 use log::debug;
@@ -11,8 +10,9 @@ use crate::planner::{self, PlannerConfig};
 use crate::rng::Rng;
 use crate::route::{find_route_with_cache, Route, RouteConfig, RouteMetric};
 use crate::ship::{Ship, ShipConfig};
-use crate::timeline::WorldTimeline;
+use crate::timeline::{TimelineExtension, WorldTimeline};
 use crate::transfer::TransferOption;
+use crate::worker::{BackgroundWorker, CancelToken};
 use crate::world::{SolarSystem, WorldConfig};
 
 #[allow(missing_docs)]
@@ -311,6 +311,26 @@ pub enum GameState {
     },
 }
 
+/// Result from a background destination computation.
+pub struct DestinationResult {
+    pub body_idx: usize,
+    pub options: Vec<TransferOption>,
+    pub planned_route: Option<Route>,
+    pub fastest_route: Option<Route>,
+    pub cheapest_route: Option<Route>,
+}
+
+/// Result from a background suggestions computation.
+pub struct SuggestionsResult {
+    pub transfers: Vec<SuggestedTransfer>,
+}
+
+/// Result from a background transfer recomputation (time drift).
+pub struct RecomputeResult {
+    pub options: Vec<TransferOption>,
+    pub computed_at: f64,
+}
+
 #[allow(missing_docs)]
 pub struct Game {
     pub seed: u64,
@@ -353,6 +373,14 @@ pub struct Game {
     /// Camera follow target. None = free roam, Some = locked to body/ship.
     /// Automatically cleared on pan (WASD, mouse drag).
     pub camera_follow: Option<CameraFollow>,
+    /// Background worker for destination transfer computation.
+    pub destination_worker: Option<BackgroundWorker<DestinationResult>>,
+    /// Background worker for suggestion scanning.
+    pub suggestions_worker: Option<BackgroundWorker<SuggestionsResult>>,
+    /// Background worker for timeline extension.
+    pub timeline_worker: Option<BackgroundWorker<Option<TimelineExtension>>>,
+    /// Background worker for transfer recomputation (time drift).
+    pub recompute_worker: Option<BackgroundWorker<RecomputeResult>>,
 }
 
 /// Pick a sensible time warp so the transit takes 10–90 real-time seconds.
@@ -451,6 +479,10 @@ impl Game {
             timeline,
             label_rects: Vec::new(),
             camera_follow: Some(CameraFollow::Body(start)),
+            destination_worker: None,
+            suggestions_worker: None,
+            timeline_worker: None,
+            recompute_worker: None,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -506,6 +538,10 @@ impl Game {
             timeline,
             label_rects: Vec::new(),
             camera_follow: Some(CameraFollow::Body(start)),
+            destination_worker: None,
+            suggestions_worker: None,
+            timeline_worker: None,
+            recompute_worker: None,
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -529,6 +565,12 @@ impl Game {
     pub fn update(&mut self, dt: f64) {
         self.camera.update(dt);
 
+        // Poll background workers (always, even when paused)
+        self.poll_destination_worker();
+        self.poll_suggestions_worker();
+        self.poll_timeline_worker();
+        self.poll_recompute_worker();
+
         // Fade notifications
         self.notifications.retain(|n| n.remaining > 0.0);
         for n in &mut self.notifications {
@@ -546,16 +588,31 @@ impl Game {
         // Age the player
         self.player_age.advance(game_dt, 1.0);
 
-        // Extend timeline: hourly for near-term physics, daily for orbit rendering.
+        // Extend timeline proactively in background.
+        // Spawn worker when < 2 years remaining and no worker active.
+        // Synchronous fallback when < 0.5 year remaining (safety net).
         let remaining = self.timeline.end_time() - self.time;
         let year = 86_400.0 * 365.0;
-        if remaining < year {
+        if remaining < 2.0 * year && self.timeline_worker.is_none() {
+            let orrery = self.timeline.orrery().clone();
+            let index_map = self.timeline.index_map();
+            let n_massive = self.timeline.n_massive();
+            let end_time = self.timeline.end_time();
+            let tl_dt = self.timeline.dt();
+            self.timeline_worker = Some(BackgroundWorker::spawn(move |cancel| {
+                crate::assert_not_main_thread("timeline_extend");
+                crate::timeline::TimelineExtension::compute(
+                    orrery, &index_map, n_massive, end_time, year, tl_dt, &cancel,
+                )
+            }));
+        }
+        if remaining < 0.5 * year && self.timeline_worker.is_some() {
+            // Urgent: wait for the worker to finish or fall back to synchronous
+            // Drop worker first to avoid double-extend
+            self.timeline_worker = None;
             self.timeline.extend(year);
         }
-        // Maintain orbit coverage: full orbits from current time, plus
-        // 5 real-minutes of lookahead at current warp speed so bodies
-        // render at correct positions during fast-forward.
-        // During transit, also extend past arrival time.
+        // Maintain orbit coverage
         let warp_lookahead = 300.0 * self.time_warp;
         let mut coverage_time = self.time + warp_lookahead;
         if let GameState::InTransit { ref transfer, elapsed, .. } = self.state {
@@ -564,36 +621,33 @@ impl Game {
         }
         self.timeline.ensure_orbit_coverage_at(coverage_time);
 
-        // Recompute transfers if time has drifted significantly.
-        // Threshold is generous (5% of shortest travel time, min 10 days)
-        // to avoid expensive recomputes while the player is watching.
-        if let GameState::TransferSelect { to, ref mut options, selected: _, ref mut computed_at } =
-            self.state
-        {
+        // Recompute transfers in background if time has drifted significantly.
+        if let GameState::TransferSelect { to, ref options, computed_at, .. } = self.state {
             let shortest = options.iter().map(|o| o.travel_time).reduce(f64::min).unwrap_or(1e6);
             let threshold = (shortest * 0.05).clamp(864_000.0, 8_640_000.0);
-            if (self.time - *computed_at).abs() > threshold {
+            if (self.time - computed_at).abs() > threshold && self.recompute_worker.is_none() {
                 let from = self.docked_at.unwrap_or(0);
-                let mut planner_config =
-                    PlannerConfig::default().for_transfer(&self.system, from, to);
-                planner_config.deadline =
-                    Some(Instant::now() + std::time::Duration::from_millis(100));
-                let minimal_cache = EphemerisCache::precompute_gravity_only(
-                    &self.system,
-                    self.time,
-                    self.time + 1.0,
-                    1.0,
-                );
-                *options = planner::plan_route(
-                    &self.system,
-                    &self.ship,
-                    from,
-                    to,
-                    self.time,
-                    &minimal_cache,
-                    &planner_config,
-                );
-                *computed_at = self.time;
+                let system = self.system.clone();
+                let ship = self.ship.clone();
+                let time = self.time;
+                self.recompute_worker = Some(BackgroundWorker::spawn(move |_cancel| {
+                    crate::assert_not_main_thread("transfer_recompute");
+                    let mut planner_config =
+                        PlannerConfig::default().for_transfer(&system, from, to);
+                    planner_config.deadline = None;
+                    let minimal_cache =
+                        EphemerisCache::precompute_gravity_only(&system, time, time + 1.0, 1.0);
+                    let options = planner::plan_route(
+                        &system,
+                        &ship,
+                        from,
+                        to,
+                        time,
+                        &minimal_cache,
+                        &planner_config,
+                    );
+                    RecomputeResult { options, computed_at: time }
+                }));
             }
         }
 
@@ -779,70 +833,87 @@ impl Game {
                 && matches!(self.state, GameState::Docked | GameState::TransferSelect { .. })
             {
                 self.clear_highlight();
-                let name = self.system.bodies[body_idx].name.clone();
-                debug!("Selecting destination: {name} (body {body_idx})");
-                let mut planner_config =
-                    PlannerConfig::default().for_transfer(&self.system, docked, body_idx);
-                // Hard deadline: never block the game for more than 200ms
-                planner_config.deadline =
-                    Some(Instant::now() + std::time::Duration::from_millis(200));
-                // plan_route uses analytical Keplerian positions for sampling
-                // and computes its own lazy ephemeris for Phase 5 propagation.
-                // A minimal cache is passed for API compatibility.
-                let minimal_cache = EphemerisCache::precompute_gravity_only(
-                    &self.system,
-                    self.time,
-                    self.time + 1.0,
-                    1.0,
-                );
-                let options = planner::plan_route(
-                    &self.system,
-                    &self.ship,
-                    docked,
-                    body_idx,
-                    self.time,
-                    &minimal_cache,
-                    &planner_config,
-                );
-                let affordable = options.iter().filter(|o| o.affordable).count();
-                debug!("Transfer options: {} total, {affordable} affordable", options.len());
                 // Clear stale route data from any previous destination
                 self.planned_route = None;
                 self.fastest_route = None;
                 self.cheapest_route = None;
 
-                if affordable == 0 {
-                    // Full cache needed for multi-hop route planning
-                    let cache = EphemerisCache::precompute(
-                        &self.system,
-                        self.time,
-                        self.time + planner_config.horizon,
-                        planner_config.ephemeris_dt,
-                    );
-                    self.plan_route_with_cache(body_idx, &cache);
-                    if self.planned_route.is_some() {
-                        let hop_count = self.planned_route.as_ref().map_or(0, |r| r.hops.len());
-                        self.notify(
-                            format!("Route planned: {hop_count} hops to {name}"),
-                            NotificationLevel::Info,
-                            5.0,
-                        );
-                    } else {
-                        self.notify(
-                            "No route found — try refueling",
-                            NotificationLevel::Warning,
-                            5.0,
-                        );
-                    }
-                }
+                // Enter TransferSelect with empty options immediately (shows loading)
                 self.state = GameState::TransferSelect {
                     to: body_idx,
-                    options,
+                    options: vec![],
                     selected: 0,
                     computed_at: self.time,
                 };
+
+                // Spawn background worker
+                let system = self.system.clone();
+                let ship = self.ship.clone();
+                let time = self.time;
+                let from = docked;
+                self.destination_worker = Some(BackgroundWorker::spawn(move |_cancel| {
+                    crate::assert_not_main_thread("select_destination");
+                    Self::compute_destination(system, ship, from, body_idx, time)
+                }));
             }
         }
+    }
+
+    /// Background computation for destination selection.
+    /// Runs on a worker thread — computes transfer options and routes.
+    #[allow(clippy::needless_pass_by_value)]
+    fn compute_destination(
+        system: SolarSystem,
+        ship: Ship,
+        from: usize,
+        to: usize,
+        time: f64,
+    ) -> DestinationResult {
+        let mut planner_config = PlannerConfig::default().for_transfer(&system, from, to);
+        // No deadline — worker thread can take as long as needed
+        planner_config.deadline = None;
+        let minimal_cache = EphemerisCache::precompute_gravity_only(&system, time, time + 1.0, 1.0);
+        let options =
+            planner::plan_route(&system, &ship, from, to, time, &minimal_cache, &planner_config);
+        let affordable = options.iter().filter(|o| o.affordable).count();
+        debug!("Transfer options: {} total, {affordable} affordable", options.len());
+
+        let mut planned_route = None;
+        let mut fastest_route = None;
+        let mut cheapest_route = None;
+
+        if affordable == 0 {
+            let cache = EphemerisCache::precompute(
+                &system,
+                time,
+                time + planner_config.horizon,
+                planner_config.ephemeris_dt,
+            );
+            let config = RouteConfig::default();
+            fastest_route = find_route_with_cache(
+                &system,
+                &ship,
+                from,
+                to,
+                time,
+                RouteMetric::Fastest,
+                &config,
+                &cache,
+            );
+            cheapest_route = find_route_with_cache(
+                &system,
+                &ship,
+                from,
+                to,
+                time,
+                RouteMetric::Cheapest,
+                &config,
+                &cache,
+            );
+            planned_route.clone_from(&fastest_route);
+        }
+
+        DestinationResult { body_idx: to, options, planned_route, fastest_route, cheapest_route }
     }
 
     pub fn cancel_transfer(&mut self) {
@@ -852,6 +923,8 @@ impl Game {
             self.planned_route = None;
             self.fastest_route = None;
             self.cheapest_route = None;
+            self.destination_worker = None;
+            self.recompute_worker = None;
         }
     }
 
@@ -1054,21 +1127,39 @@ impl Game {
             return;
         }
 
-        let inhabited = self.system.inhabited_indices();
+        // Spawn background worker
+        let system = self.system.clone();
+        let ship = self.ship.clone();
+        let time = self.time;
+        self.suggestions_worker = Some(BackgroundWorker::spawn(move |cancel| {
+            crate::assert_not_main_thread("compute_suggestions");
+            Self::compute_suggestions_bg(system, ship, docked, time, cancel)
+        }));
+    }
+
+    /// Background computation for suggestions. Runs on a worker thread.
+    #[allow(clippy::needless_pass_by_value)]
+    fn compute_suggestions_bg(
+        system: SolarSystem,
+        ship: Ship,
+        docked: usize,
+        time: f64,
+        cancel: CancelToken,
+    ) -> SuggestionsResult {
+        let inhabited = system.inhabited_indices();
         let mut by_fuel: Vec<SuggestedTransfer> = Vec::new();
 
-        // Build a shared ephemeris cache for all destination evaluations
         let horizon = 86_400.0 * 365.0;
-        let cache =
-            EphemerisCache::precompute(&self.system, self.time, self.time + horizon, 1800.0);
+        let cache = EphemerisCache::precompute(&system, time, time + horizon, 1800.0);
 
         for &idx in &inhabited {
+            if cancel.is_cancelled() {
+                return SuggestionsResult { transfers: vec![] };
+            }
             if idx == docked {
                 continue;
             }
-            let options =
-                planner::quick_transfers(&cache, &self.system, &self.ship, docked, idx, self.time);
-            // Pick the cheapest affordable option
+            let options = planner::quick_transfers(&cache, &system, &ship, docked, idx, time);
             if let Some(best) = options.into_iter().filter(|o| o.affordable).min_by(|a, b| {
                 a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(std::cmp::Ordering::Equal)
             }) {
@@ -1076,12 +1167,6 @@ impl Game {
             }
         }
 
-        if by_fuel.is_empty() {
-            self.notify("No affordable transfers — try refueling", NotificationLevel::Warning, 5.0);
-            return;
-        }
-
-        // Sort by fuel required ascending, take top 10 cheapest
         by_fuel.sort_by(|a, b| {
             a.option
                 .fuel_required
@@ -1090,8 +1175,123 @@ impl Game {
         });
         by_fuel.truncate(10);
 
-        self.suggested_transfers = by_fuel;
-        debug!("Computed {} suggestions", self.suggested_transfers.len());
+        SuggestionsResult { transfers: by_fuel }
+    }
+
+    /// Poll the destination worker for results.
+    fn poll_destination_worker(&mut self) {
+        let Some(ref mut worker) = self.destination_worker else {
+            return;
+        };
+        let Some(result) = worker.take_result() else {
+            return;
+        };
+        let body_idx = result.body_idx;
+        let affordable = result.options.iter().filter(|o| o.affordable).count();
+
+        // Only apply if we're still selecting the same destination
+        if let GameState::TransferSelect { to, .. } = self.state {
+            if to == body_idx {
+                self.state = GameState::TransferSelect {
+                    to: body_idx,
+                    options: result.options,
+                    selected: 0,
+                    computed_at: self.time,
+                };
+                if affordable == 0 {
+                    self.planned_route = result.planned_route;
+                    self.fastest_route = result.fastest_route;
+                    self.cheapest_route = result.cheapest_route;
+                    if self.planned_route.is_some() {
+                        let hop_count = self.planned_route.as_ref().map_or(0, |r| r.hops.len());
+                        let name = self.system.bodies[body_idx].name.clone();
+                        self.notify(
+                            format!("Route planned: {hop_count} hops to {name}"),
+                            NotificationLevel::Info,
+                            5.0,
+                        );
+                    } else {
+                        self.notify(
+                            "No route found — try refueling",
+                            NotificationLevel::Warning,
+                            5.0,
+                        );
+                    }
+                }
+            }
+        }
+        self.destination_worker = None;
+    }
+
+    /// Poll the suggestions worker for results.
+    fn poll_suggestions_worker(&mut self) {
+        let Some(ref mut worker) = self.suggestions_worker else {
+            return;
+        };
+        let Some(result) = worker.take_result() else {
+            return;
+        };
+        if result.transfers.is_empty() && self.show_suggestions {
+            self.notify("No affordable transfers — try refueling", NotificationLevel::Warning, 5.0);
+        }
+        debug!("Computed {} suggestions", result.transfers.len());
+        self.suggested_transfers = result.transfers;
+        self.suggestions_worker = None;
+    }
+
+    /// Poll the timeline worker for results.
+    fn poll_timeline_worker(&mut self) {
+        let Some(ref mut worker) = self.timeline_worker else {
+            return;
+        };
+        let Some(result) = worker.take_result() else {
+            return;
+        };
+        // result is Option<TimelineExtension> — None means cancelled
+        if let Some(ext) = result {
+            self.timeline.apply_extension(ext);
+        }
+        self.timeline_worker = None;
+    }
+
+    /// Poll the recompute worker for results.
+    fn poll_recompute_worker(&mut self) {
+        let Some(ref mut worker) = self.recompute_worker else {
+            return;
+        };
+        let Some(result) = worker.take_result() else {
+            return;
+        };
+        if let GameState::TransferSelect { ref mut options, ref mut computed_at, .. } = self.state {
+            *options = result.options;
+            *computed_at = result.computed_at;
+        }
+        self.recompute_worker = None;
+    }
+
+    /// Whether any background worker is currently active.
+    pub const fn has_active_workers(&self) -> bool {
+        self.destination_worker.is_some()
+            || self.suggestions_worker.is_some()
+            || self.timeline_worker.is_some()
+            || self.recompute_worker.is_some()
+    }
+
+    /// Block until all background workers have completed and their results
+    /// have been applied to the game state.
+    ///
+    /// Only for use in tests — the main thread should never block on workers.
+    pub fn wait_for_workers(&mut self) {
+        loop {
+            self.poll_destination_worker();
+            self.poll_suggestions_worker();
+            self.poll_timeline_worker();
+            self.poll_recompute_worker();
+            if !self.has_active_workers() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     pub fn format_time(seconds: f64) -> String {
@@ -1603,6 +1803,7 @@ mod tests {
         let from = g.docked_at.unwrap();
         let to = *inhabited.iter().find(|&&i| i != from).unwrap();
         g.select_destination(to);
+        g.wait_for_workers();
         g.launch_transfer();
         simulate_transit_to_arrival(&mut g);
         assert!(matches!(g.state, GameState::Docked));
@@ -1618,6 +1819,7 @@ mod tests {
         let to = *inhabited.iter().find(|&&i| i != from).unwrap();
         g.stats.bodies_visited.clear();
         g.select_destination(to);
+        g.wait_for_workers();
         g.launch_transfer();
         simulate_transit_to_arrival(&mut g);
         // Discovery notification should have been shown
@@ -1631,6 +1833,7 @@ mod tests {
         let from = g.docked_at.unwrap();
         let to = *inhabited.iter().find(|&&i| i != from).unwrap();
         g.select_destination(to);
+        g.wait_for_workers();
         g.launch_transfer();
         simulate_transit_to_arrival(&mut g);
         // Should be fully refueled on arrival
@@ -1645,11 +1848,14 @@ mod tests {
         let from = g.docked_at.unwrap();
         let to = *inhabited.iter().find(|&&i| i != from).unwrap();
         g.select_destination(to);
+        g.wait_for_workers();
         // Shift computed_at far in the past to trigger recompute
         if let GameState::TransferSelect { ref mut computed_at, .. } = g.state {
             *computed_at -= 1e7;
         }
         g.update(0.01);
+        // Recompute is now async — wait for it
+        g.wait_for_workers();
         if let GameState::TransferSelect { computed_at, .. } = g.state {
             assert!((computed_at - g.time).abs() < 10.0);
         }
@@ -1817,6 +2023,7 @@ mod tests {
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
         g.select_destination(dest);
+        g.wait_for_workers();
         // Should still enter TransferSelect even with 0 affordable
         assert!(matches!(g.state, GameState::TransferSelect { .. }));
     }
@@ -2016,6 +2223,7 @@ mod tests {
     fn compute_suggestions_normal() {
         let mut g = setup_transit_game();
         g.compute_suggestions();
+        g.wait_for_workers();
         assert!(g.show_suggestions);
         assert!(!g.suggested_transfers.is_empty());
     }
@@ -2045,6 +2253,7 @@ mod tests {
         g.ship.fuel = 0.0;
         g.ship.exhaust_velocity = 100.0;
         g.compute_suggestions();
+        g.wait_for_workers();
         assert!(g.suggested_transfers.is_empty());
     }
 
@@ -2107,6 +2316,7 @@ mod tests {
         let from = g.docked_at.unwrap();
         if let Some(&dest) = inhabited.iter().find(|&&i| i != from) {
             g.select_destination(dest);
+            g.wait_for_workers();
             if let GameState::TransferSelect { ref mut computed_at, .. } = g.state {
                 *computed_at -= 1e7;
             }
@@ -2181,6 +2391,7 @@ mod tests {
         // Pick a nearby destination (second inhabited body)
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
         g.select_destination(dest);
+        g.wait_for_workers();
         // affordable==0 → plan_route called, route notification emitted
         assert!(g.planned_route.is_some());
     }
@@ -2214,5 +2425,23 @@ mod tests {
         g.time = 86_400.0f64.mul_add(-100.0, old_end);
         g.update(0.01);
         assert!(g.timeline.end_time() > old_end);
+    }
+
+    #[test]
+    fn timeline_extends_via_background_worker() {
+        let mut g = setup_transit_game();
+        g.paused = false;
+        // Set time so remaining is between 0.5 and 2 years (spawns worker, no sync fallback)
+        let year = 86_400.0 * 365.0;
+        g.time = 1.5f64.mul_add(-year, g.timeline.end_time());
+        g.update(0.01);
+        // Worker should be spawned
+        assert!(g.timeline_worker.is_some());
+        // Record end_time after orbit coverage extension (but before worker result)
+        let pre_worker_end = g.timeline.end_time();
+        // Wait for worker, then poll to apply result
+        g.wait_for_workers();
+        // Worker should have added ~1 year of timeline
+        assert!(g.timeline.end_time() > pre_worker_end);
     }
 }

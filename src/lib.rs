@@ -32,10 +32,29 @@ pub mod scenario_data;
 mod ship;
 mod timeline;
 mod transfer;
+mod worker;
 mod world;
 
 /// Library version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Main thread ID, set once at startup.
+static MAIN_THREAD_ID: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
+
+/// Register the calling thread as the main (UI) thread.
+/// Must be called once from `run()`.
+fn register_main_thread() {
+    MAIN_THREAD_ID.set(std::thread::current().id()).ok();
+}
+
+/// Panics (debug-only) if called from the main thread.
+/// Used to guard expensive operations that should run on background workers.
+fn assert_not_main_thread(op: &str) {
+    debug_assert!(
+        !MAIN_THREAD_ID.get().is_some_and(|&id| id == std::thread::current().id()),
+        "expensive operation `{op}` called on main thread"
+    );
+}
 
 /// Application screen state for the main game loop.
 #[cfg(feature = "gui")]
@@ -121,6 +140,7 @@ pub async fn run() {
     use macroquad::prelude::*;
 
     env_logger::init();
+    register_main_thread();
     render::init_font();
     let mut screen = AppScreen::MainMenu;
     let max_frames: u64 =
@@ -219,7 +239,10 @@ pub mod test_support {
     };
 
     // --- timeline ---
-    pub use crate::timeline::WorldTimeline;
+    pub use crate::timeline::{TimelineExtension, WorldTimeline};
+
+    // --- worker ---
+    pub use crate::worker::{BackgroundWorker, CancelToken};
 }
 
 /// Re-exports for the screenshot integration test binary.
@@ -230,8 +253,8 @@ pub mod test_harness {
     pub use crate::economy::SettlementType;
     pub use crate::ephemeris::EphemerisCache;
     pub use crate::game::{
-        Camera, CameraFollow, DragState, Game, GameConfig, GameState, Modal, NewGameSettings,
-        NotificationLevel, SuggestedTransfer,
+        Camera, CameraFollow, DestinationResult, DragState, Game, GameConfig, GameState, Modal,
+        NewGameSettings, NotificationLevel, SuggestedTransfer,
     };
     pub use crate::input_state::InputState;
     pub use crate::orbit::AU;
@@ -250,6 +273,7 @@ pub mod test_harness {
     pub use crate::ship::ShipConfig;
     pub use crate::timeline::WorldTimeline;
     pub use crate::transfer::{BurnMarker, Trajectory, TransferOption};
+    pub use crate::worker::BackgroundWorker;
     pub use crate::world::{BodyType, SolarSystem, WorldConfig};
     pub use crate::{step_app, window_conf, AppScreen};
 }

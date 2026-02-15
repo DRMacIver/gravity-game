@@ -294,6 +294,112 @@ impl WorldTimeline {
     }
 }
 
+/// Pre-computed extension data that can be computed on a background thread
+/// and then applied to the timeline on the main thread.
+pub struct TimelineExtension {
+    /// New samples for each massive body (indexed by internal massive index).
+    new_samples: Vec<Vec<(f64, DVec2, DVec2)>>,
+    /// The duration of the extension.
+    duration: f64,
+    /// The orrery state at the end of the extension.
+    orrery: Orrery,
+}
+
+impl TimelineExtension {
+    /// Compute a timeline extension on a background thread.
+    ///
+    /// Takes a clone of the orrery at the end of the current timeline and
+    /// integrates forward by `duration` seconds with step size `dt`.
+    #[allow(clippy::while_float)]
+    pub fn compute(
+        mut orrery: Orrery,
+        index_map: &[(bool, usize)],
+        n_massive: usize,
+        end_time: f64,
+        duration: f64,
+        dt: f64,
+        cancel: &crate::worker::CancelToken,
+    ) -> Option<Self> {
+        let new_end = end_time + duration;
+        let mut all_new: Vec<Vec<(f64, DVec2, DVec2)>> =
+            (0..n_massive).map(|_| Vec::new()).collect();
+
+        // Build a temporary list of massive body system indices for recording
+        let massive_indices: Vec<usize> = index_map
+            .iter()
+            .enumerate()
+            .filter_map(|(sys_idx, &(is_massive, _))| is_massive.then_some(sys_idx))
+            .collect();
+
+        let mut t = end_time;
+        while t < dt.mul_add(-0.5, new_end) {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            let step = dt.min(new_end - t);
+            orrery.step(step);
+            t = orrery.time();
+
+            // Record positions/velocities
+            for (internal_idx, &sys_idx) in massive_indices.iter().enumerate() {
+                let pos = orrery.body_position(sys_idx);
+                let vel = if sys_idx == 0 {
+                    DVec2::ZERO
+                } else {
+                    let (is_sig, reb_idx) = index_map[sys_idx];
+                    if is_sig {
+                        orrery.particle_velocity(reb_idx)
+                    } else {
+                        unreachable!()
+                    }
+                };
+                all_new[internal_idx].push((t, pos, vel));
+            }
+        }
+
+        Some(Self { new_samples: all_new, duration, orrery })
+    }
+}
+
+impl WorldTimeline {
+    /// Apply a pre-computed extension to the timeline.
+    ///
+    /// This is fast (just `Vec::extend`) and safe to call on the main thread.
+    /// If the timeline has already been extended past the worker's starting
+    /// point (e.g. by `ensure_orbit_coverage_at`), overlapping samples are
+    /// filtered out so `append_samples` continuity is preserved.
+    pub fn apply_extension(&mut self, ext: TimelineExtension) {
+        for (i, body) in self.massive.iter_mut().enumerate() {
+            let existing_end = body.samples.t_end();
+            let filtered: Vec<_> =
+                ext.new_samples[i].iter().copied().filter(|&(t, _, _)| t > existing_end).collect();
+            if !filtered.is_empty() {
+                body.samples.append_samples(&filtered);
+            }
+        }
+        let new_end = self.end_time + ext.duration;
+        if new_end > self.end_time {
+            self.end_time = new_end;
+        }
+        self.orrery = ext.orrery;
+    }
+
+    /// Sampling interval (seconds).
+    pub const fn dt(&self) -> f64 {
+        self.dt
+    }
+
+    /// Clone of the index map for use in background extension computation.
+    pub fn index_map(&self) -> Vec<(bool, usize)> {
+        self.index_map.clone()
+    }
+
+    /// Number of massive bodies tracked by this timeline.
+    pub fn n_massive(&self) -> usize {
+        self.massive.len()
+    }
+}
+
 impl std::fmt::Debug for WorldTimeline {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WorldTimeline")
@@ -579,5 +685,67 @@ mod tests {
         tl.ensure_orbit_coverage_at(0.0);
         // Should not extend further — already sufficient
         assert!((tl.end_time() - end_before).abs() < 1.0);
+    }
+
+    #[test]
+    fn test_dt_accessor() {
+        let system = tutorial_system();
+        let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
+        assert!((tl.dt() - 3600.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn test_index_map_and_n_massive() {
+        let system = tutorial_system();
+        let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
+        let map = tl.index_map();
+        assert_eq!(map.len(), system.bodies.len());
+        assert!(tl.n_massive() > 0);
+    }
+
+    #[test]
+    fn test_timeline_extension_compute_and_apply() {
+        let system = tutorial_system();
+        let mut tl = WorldTimeline::new(&system, 0.0, 86_400.0 * 30.0, 3600.0);
+        let old_end = tl.end_time();
+
+        let cancel = crate::worker::CancelToken::new_for_test();
+        let orrery = tl.orrery().clone();
+        let index_map = tl.index_map();
+        let n_massive = tl.n_massive();
+        let ext = TimelineExtension::compute(
+            orrery,
+            &index_map,
+            n_massive,
+            old_end,
+            86_400.0 * 30.0,
+            3600.0,
+            &cancel,
+        );
+        assert!(ext.is_some());
+        tl.apply_extension(ext.unwrap());
+        assert!(tl.end_time() > old_end);
+        // Positions should be reasonable in the extended range
+        let pos = tl.body_position(1, old_end + 86_400.0);
+        assert!(pos.length() > 0.5 * AU);
+    }
+
+    #[test]
+    fn test_timeline_extension_cancelled() {
+        let system = tutorial_system();
+        let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
+
+        let cancel = crate::worker::CancelToken::new_for_test();
+        cancel.cancel();
+        let ext = TimelineExtension::compute(
+            tl.orrery().clone(),
+            &tl.index_map(),
+            tl.n_massive(),
+            tl.end_time(),
+            86_400.0 * 30.0,
+            3600.0,
+            &cancel,
+        );
+        assert!(ext.is_none());
     }
 }

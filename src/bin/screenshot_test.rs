@@ -8,9 +8,10 @@ use glam::DVec2;
 use gravity_game::test_harness::{
     drain_text_rects, draw_arrowhead, draw_main_menu, draw_new_game_config, gravity_color,
     init_font, menu_button, run_game_frame, set_collect_text_rects, step_app, text_width,
-    window_conf, wrap_text, AppScreen, BodyType, BurnMarker, Camera, CameraFollow, DragState,
-    FrameResult, Game, GameConfig, GameState, InputState, MenuChoice, Modal, NewGameConfigResult,
-    NewGameSettings, NotificationLevel, Route, SolarSystem, Trajectory, TransferOption,
+    window_conf, wrap_text, AppScreen, BackgroundWorker, BodyType, BurnMarker, Camera,
+    CameraFollow, DestinationResult, DragState, FrameResult, Game, GameConfig, GameState,
+    InputState, MenuChoice, Modal, NewGameConfigResult, NewGameSettings, NotificationLevel, Route,
+    SolarSystem, Trajectory, TransferOption,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -737,8 +738,11 @@ async fn phase_basic_gameplay(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
     game.notifications.clear();
 
-    // Suggestions panel
+    // Suggestions panel — boost ship so affordable transfers exist
+    game.ship.fuel = game.ship.fuel_capacity;
+    game.ship.exhaust_velocity = 500_000.0;
     game.compute_suggestions();
+    game.wait_for_workers();
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_suggestions");
@@ -1076,6 +1080,7 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // --- InTransit + inhabited click: divert ---
+    set_transfer_select(&mut game, dest);
     game.launch_transfer();
     let next_dest = *inhabited.iter().find(|&&i| i != from && i != dest).unwrap();
     let next_pos = game.timeline.body_position(next_dest, game.time);
@@ -1144,6 +1149,7 @@ async fn phase_suggestion_clicks(screenshots: &mut Vec<Snapshot>) {
 
     // Compute suggestions
     game.compute_suggestions();
+    game.wait_for_workers();
 
     // Press 1 to select first suggestion
     if !game.suggested_transfers.is_empty() {
@@ -1156,6 +1162,7 @@ async fn phase_suggestion_clicks(screenshots: &mut Vec<Snapshot>) {
         // Cancel and show suggestions again
         game.cancel_transfer();
         game.compute_suggestions();
+        game.wait_for_workers();
 
         // Press Escape to dismiss suggestions
         let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
@@ -1164,6 +1171,15 @@ async fn phase_suggestion_clicks(screenshots: &mut Vec<Snapshot>) {
         capture_screenshot(screenshots, "suggestion_dismiss_esc");
         next_frame().await;
     }
+
+    // Escape while scanning (worker active, no results yet)
+    game.compute_suggestions();
+    // Don't wait — worker is active, suggestions empty → "Scanning" state
+    let esc_scan = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &esc_scan);
+    capture_screenshot(screenshots, "suggestion_escape_scanning");
+    next_frame().await;
 
     // Toggle suggestions with O key
     let o_input = InputState::empty(0.016).with_key_pressed(KeyCode::O);
@@ -1335,6 +1351,44 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &InputState::empty(0.016));
     capture_screenshot(screenshots, "transfer_not_available");
+    next_frame().await;
+
+    // Transfer loading state — set up empty options with a dummy worker
+    game.ship.fuel = game.ship.fuel_capacity;
+    game.docked_at = Some(from);
+    game.state = GameState::TransferSelect {
+        to: dest,
+        options: vec![],
+        selected: 0,
+        computed_at: game.time,
+    };
+    game.destination_worker = Some(BackgroundWorker::spawn(|cancel| {
+        while !cancel.is_cancelled() {
+            std::hint::spin_loop();
+        }
+        DestinationResult {
+            body_idx: 0,
+            options: vec![],
+            planned_route: None,
+            fastest_route: None,
+            cheapest_route: None,
+        }
+    }));
+    // Render loading state (shows "Computing transfer options...")
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    capture_screenshot(screenshots, "transfer_computing");
+    next_frame().await;
+    // Click the CANCEL button in the loading panel
+    // Panel y layout: 5 + 30 (header) + 20 (settlement) + 18 (distance) + 10 (sep) + 34 (text) = 117
+    // Cancel button starts at y=117, height=30, so center y ~= 132
+    let cancel_y = 132.0;
+    let cancel_input = InputState::empty(0.016)
+        .with_mouse_pos(px + 200.0, cancel_y)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &cancel_input);
+    capture_screenshot(screenshots, "transfer_cancel_loading");
     next_frame().await;
 
     // Click launch button when affordable
