@@ -784,17 +784,22 @@ fn draw_system_map(game: &mut Game) {
 fn draw_orbit_from_timeline(points: &[glam::DVec2], game: &Game, color: Color) {
     let sw = screen_width();
     let sh = screen_height();
+    let n = points.len().saturating_sub(1).max(1);
     for (idx, pair) in points.windows(2).enumerate() {
         let (x0, y0) = game.camera.world_to_screen(pair[0], sw, sh);
         let (x1, y1) = game.camera.world_to_screen(pair[1], sw, sh);
-        draw_line(x0, y0, x1, y1, 2.0, color);
+        // Fade orbit from full alpha near body (idx=0) to 20% at the tail
+        let frac = idx as f32 / n as f32;
+        let alpha = color.a * 0.8f32.mul_add(-frac, 1.0);
+        let faded = Color::new(color.r, color.g, color.b, alpha);
+        draw_line(x0, y0, x1, y1, 2.0, faded);
         // Direction arrows every 64 segments (4 arrows per 256-point orbit)
         if idx % 64 == 32 {
             let dx = x1 - x0;
             let dy = y1 - y0;
             let mid_x = (x0 + x1) / 2.0;
             let mid_y = (y0 + y1) / 2.0;
-            draw_arrowhead(mid_x, mid_y, dx, dy, 8.0, color);
+            draw_arrowhead(mid_x, mid_y, dx, dy, 8.0, faded);
         }
     }
 }

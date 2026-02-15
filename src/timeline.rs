@@ -175,11 +175,12 @@ impl WorldTimeline {
 
     /// Sample orbit points for rendering a body's orbit over one period.
     ///
-    /// Uses the actual simulation data (`body_position()`) for all bodies — massive
-    /// bodies get N-body accurate Hermite spline positions, passive bodies get their
-    /// computed positions (parent N-body + Keplerian offset). Sampling is clamped to
-    /// the timeline range; if the period exceeds the remaining buffer, a partial orbit
-    /// is shown with proportionally fewer points.
+    /// Uses `body_position()` within the pre-computed timeline range (N-body accurate
+    /// for massive bodies, Keplerian for passive bodies). Beyond the buffer, massive
+    /// bodies fall back to Keplerian orbit relative to their parent — this is a
+    /// visual approximation only (not used for physics).
+    ///
+    /// Returns `n_points + 1` positions spanning `[t_center, t_center + period]`.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn orbit_points(
         &self,
@@ -192,26 +193,40 @@ impl WorldTimeline {
             return vec![];
         }
         let body = &self.system.bodies[sys_idx];
-        if body.orbit.is_none() {
-            return vec![];
-        }
-        // Clamp sampling to the timeline range
-        let t_end = (t_center + period).min(self.end_time);
-        let duration = t_end - t_center;
-        if duration <= 0.0 {
-            return vec![];
-        }
-        // Scale point count proportionally when showing a partial orbit
-        let actual_points = if duration < period {
-            ((n_points as f64) * duration / period) as usize
-        } else {
-            n_points
-        }
-        .max(2);
-        let dt = duration / actual_points as f64;
-        (0..=actual_points)
-            .map(|i| self.body_position(sys_idx, (i as f64).mul_add(dt, t_center)))
+        let Some(orbit) = &body.orbit else { return vec![] };
+
+        let dt = period / n_points as f64;
+        (0..=n_points)
+            .map(|i| {
+                let t = (i as f64).mul_add(dt, t_center);
+                if t <= self.end_time {
+                    // Within buffer: use body_position() (N-body accurate)
+                    self.body_position(sys_idx, t)
+                } else {
+                    // Beyond buffer: Keplerian position (visual approximation)
+                    self.keplerian_position(sys_idx, orbit, t)
+                }
+            })
             .collect()
+    }
+
+    /// Keplerian position of a body at time `t` (for rendering beyond buffer).
+    ///
+    /// Recursively resolves parent chain using Keplerian orbits. Only used
+    /// for orbit rendering when `t > end_time`.
+    fn keplerian_position(
+        &self,
+        sys_idx: usize,
+        orbit: &crate::orbit::OrbitalElements,
+        t: f64,
+    ) -> DVec2 {
+        let body = &self.system.bodies[sys_idx];
+        let parent_idx = body.parent.unwrap_or(0);
+        let parent_pos = self.system.bodies[parent_idx].orbit.as_ref().map_or_else(
+            || self.body_position(parent_idx, t),
+            |parent_orbit| self.keplerian_position(parent_idx, parent_orbit, t),
+        );
+        parent_pos + orbit.position_at_time(t)
     }
 
     /// End of the pre-computed range.
@@ -367,27 +382,84 @@ mod tests {
     }
 
     #[test]
-    fn test_orbit_points_partial_when_clamped() {
-        // Short timeline — period exceeds buffer, should get partial orbit
+    fn test_orbit_points_full_even_beyond_buffer() {
+        // Short timeline — period exceeds buffer, but orbit_points uses Keplerian
+        // beyond the buffer for massive bodies, so full orbit is returned.
         let system = tutorial_system();
         let period = system.bodies[1].orbit.as_ref().unwrap().period;
         // Make timeline much shorter than the orbit period
         let short_horizon = period * 0.25;
         let tl = WorldTimeline::new(&system, 0.0, short_horizon, 3600.0);
         let points = tl.orbit_points(1, 0.0, period, 256);
-        // Should get fewer than 257 points (proportional to 25% of period)
-        assert!(points.len() < 257);
-        assert!(points.len() >= 3); // at least min 2+1
+        // Full orbit: 257 points (n_points + 1)
+        assert_eq!(points.len(), 257);
     }
 
     #[test]
     fn test_orbit_points_beyond_end_time() {
-        // When t_center is near the end of the timeline, duration → 0 → empty
+        // When t_center is beyond the buffer, orbit still renders using
+        // Keplerian fallback for massive bodies.
         let system = tutorial_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
-        // Query at the very end of the timeline
         let points = tl.orbit_points(1, 86_400.0 + 1.0, 1000.0, 256);
-        assert!(points.is_empty());
+        // Still returns full orbit (257 points) via Keplerian fallback
+        assert_eq!(points.len(), 257);
+    }
+
+    #[test]
+    fn test_orbit_points_moon_beyond_buffer() {
+        use crate::orbit::OrbitalElements;
+        use crate::world::{Body, BodyType};
+
+        // System with star, planet, and moon — tests recursive keplerian_position
+        let star_mass = 1.989e30;
+        let planet_mass = 5.972e24;
+        let system = SolarSystem {
+            star_mass,
+            bodies: vec![
+                Body {
+                    name: "Star".into(),
+                    mass: star_mass,
+                    radius: 7e8,
+                    body_type: BodyType::Star,
+                    parent: None,
+                    orbit: None,
+                    inhabited: false,
+                    settlement: None,
+                },
+                Body {
+                    name: "Planet".into(),
+                    mass: planet_mass,
+                    radius: 6e6,
+                    body_type: BodyType::Rocky,
+                    parent: Some(0),
+                    orbit: Some(OrbitalElements::new(AU, 0.01, 0.0, 0.0, star_mass)),
+                    inhabited: true,
+                    settlement: Some(crate::economy::SettlementType::Colony),
+                },
+                Body {
+                    name: "Moon".into(),
+                    mass: 7e22,
+                    radius: 1.7e6,
+                    body_type: BodyType::Moon,
+                    parent: Some(1),
+                    orbit: Some(OrbitalElements::new(3.84e8, 0.05, 0.0, 0.0, planet_mass)),
+                    inhabited: true,
+                    settlement: Some(crate::economy::SettlementType::MiningOutpost),
+                },
+            ],
+        };
+        // Very short buffer — moon's orbit period exceeds it
+        let moon_period = system.bodies[2].orbit.as_ref().unwrap().period;
+        let tl = WorldTimeline::new(&system, 0.0, moon_period * 0.1, 60.0);
+        // Query moon orbit beyond buffer — exercises keplerian_position recursion
+        let points = tl.orbit_points(2, 0.0, moon_period, 64);
+        assert_eq!(points.len(), 65);
+        // All points should be near the planet's orbit (within planet SMA + moon SMA)
+        let max_dist = AU + 3.84e8 + 1e9; // generous bound
+        for p in &points {
+            assert!(p.length() < max_dist);
+        }
     }
 
     #[test]
