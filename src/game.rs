@@ -473,15 +473,18 @@ impl Game {
         // Age the player
         self.player_age.advance(game_dt, 1.0);
 
-        // Extend timeline: hourly for physics, daily for orbit rendering.
+        // Extend timeline: hourly for near-term physics, daily for orbit rendering.
         let remaining = self.timeline.end_time() - self.time;
         let year = 86_400.0 * 365.0;
         if remaining < year {
             self.timeline.extend(year);
         }
-        // Maintain orbit rendering coverage (daily sampling for far future).
-        // During transit, also ensure buffer extends past arrival.
-        let mut coverage_time = self.time;
+        // Maintain orbit coverage: full orbits from current time, plus
+        // 5 real-minutes of lookahead at current warp speed so bodies
+        // render at correct positions during fast-forward.
+        // During transit, also extend past arrival time.
+        let warp_lookahead = 300.0 * self.time_warp;
+        let mut coverage_time = self.time + warp_lookahead;
         if let GameState::InTransit { ref transfer, elapsed, .. } = self.state {
             let arrival = self.time + transfer.travel_time - elapsed;
             coverage_time = coverage_time.max(arrival);
