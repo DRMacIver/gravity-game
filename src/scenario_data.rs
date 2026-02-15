@@ -1280,8 +1280,20 @@ fn binary_bounds() -> Vec<(f64, f64)> {
 }
 
 /// Binary Chaos constraint names.
-const BINARY_CONSTRAINT_NAMES: [&str; 6] =
-    ["route_a_b", "route_b_a", "route_a_c", "route_c_a", "route_b_c", "route_c_b"];
+const BINARY_CONSTRAINT_NAMES: [&str; 9] = [
+    "route_a_b",
+    "route_b_a",
+    "route_a_c",
+    "route_c_a",
+    "route_b_c",
+    "route_c_b",
+    "jovian_1_stable",
+    "jovian_2_stable",
+    "jovian_3_stable",
+];
+
+/// Maximum distance from the star (in AU) before a gas giant is considered ejected.
+const BINARY_MAX_JOVIAN_DISTANCE_AU: f64 = 15.0;
 
 /// Build a Binary Chaos system from parameters.
 fn build_binary_system(v: &[f64]) -> (SolarSystem, Ship) {
@@ -1354,12 +1366,14 @@ fn build_binary_system(v: &[f64]) -> (SolarSystem, Ship) {
 ///
 /// Score: total number of affordable routes across all 6 directional pairs.
 ///
-/// Constraints: each of the 6 directional routes has at least 1 affordable option.
-/// Inner Binary Chaos evaluation using a pre-computed cache.
+/// Constraints:
+/// - Each of the 6 directional routes has at least 1 affordable option.
+/// - Each gas giant stays within `BINARY_MAX_JOVIAN_DISTANCE_AU` of the star.
 fn binary_eval_with_cache(
     system: &SolarSystem,
     ship: &Ship,
     cache: &EphemerisCache,
+    horizon: f64,
 ) -> ScoreResult {
     // Inhabited planets are indices 4, 5, 6 (after star + 3 gas giants)
     let planets = [4_usize, 5, 6];
@@ -1379,7 +1393,28 @@ fn binary_eval_with_cache(
         }
     }
 
+    // Gas giant stability: check max distance from star over the simulation horizon.
+    // Gas giants are indices 1, 2, 3.
+    let max_au = BINARY_MAX_JOVIAN_DISTANCE_AU;
+    for jovian_idx in 1..=3 {
+        let max_dist = jovian_max_distance(cache, jovian_idx, horizon);
+        // Constraint is satisfied when >= 0: (max_allowed - actual_max) >= 0
+        constraints.push(max_au - max_dist / AU);
+    }
+
     ScoreResult { objective: total_affordable as f64, constraints }
+}
+
+/// Find the maximum distance from the star for a body over a time range.
+fn jovian_max_distance(cache: &EphemerisCache, sys_idx: usize, horizon: f64) -> f64 {
+    let n_samples: i32 = 200;
+    let dt = horizon / f64::from(n_samples);
+    (0..=n_samples)
+        .map(|i| {
+            let t = f64::from(i) * dt;
+            cache.body_position_at(sys_idx, t).length()
+        })
+        .fold(0.0_f64, f64::max)
 }
 
 fn binary_eval(v: &[f64]) -> ScoreResult {
@@ -1391,7 +1426,7 @@ fn binary_eval(v: &[f64]) -> ScoreResult {
     let horizon = hohmann_time * 4.0;
     let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
 
-    binary_eval_with_cache(&system, &ship, &cache)
+    binary_eval_with_cache(&system, &ship, &cache, horizon)
 }
 
 /// Key names for Binary Chaos JSON serialization.
@@ -1522,7 +1557,7 @@ fn inspect_binary() -> ScenarioReport {
         }
     }
 
-    let result = binary_eval_with_cache(&system, &ship, &cache);
+    let result = binary_eval_with_cache(&system, &ship, &cache, horizon);
     let constraint_status: Vec<ConstraintStatus> = BINARY_CONSTRAINT_NAMES
         .iter()
         .zip(result.constraints.iter())
@@ -2178,9 +2213,13 @@ mod tests {
     fn test_binary_eval_returns_correct_structure() {
         let params = load_binary_params();
         let result = binary_eval(&params);
-        // 6 constraints (one per directional pair)
-        assert_eq!(result.constraints.len(), 6);
+        // 9 constraints: 6 route pairs + 3 jovian stability
+        assert_eq!(result.constraints.len(), 9);
         assert!(result.objective.is_finite());
+        // Stability constraints (last 3) must all be satisfied (>= 0)
+        for (i, &c) in result.constraints[6..9].iter().enumerate() {
+            assert!(c >= 0.0, "jovian {i} exceeded max distance: constraint = {c}");
+        }
     }
 
     #[test]
@@ -2201,7 +2240,7 @@ mod tests {
         let report = inspect_binary();
         assert_eq!(report.scenario_name, "binary_chaos");
         assert_eq!(report.bodies.len(), 7);
-        assert_eq!(report.constraint_status.len(), 6);
+        assert_eq!(report.constraint_status.len(), 9);
     }
 
     #[test]
