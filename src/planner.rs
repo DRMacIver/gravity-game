@@ -130,6 +130,41 @@ impl Default for PlannerConfig {
 }
 
 // ============================================================================
+// ============================================================================
+// N-body position/velocity helpers for Phase 5
+// ============================================================================
+
+/// Get N-body-corrected body position from the ephemeris cache.
+///
+/// Massive bodies: direct Hermite spline lookup (REBOUND-backed).
+/// Passive bodies: parent's N-body position + analytical Keplerian offset.
+fn nbody_position(cache: &EphemerisCache, system: &SolarSystem, idx: usize, t: f64) -> DVec2 {
+    let body = &system.bodies[idx];
+    if crate::orrery::is_significant(body.body_type, body.parent) {
+        cache.body_position_at(idx, t)
+    } else {
+        let parent = body.parent.unwrap_or(0);
+        let parent_pos = nbody_position(cache, system, parent, t);
+        body.orbit.as_ref().map_or(parent_pos, |o| parent_pos + o.position_at_time(t))
+    }
+}
+
+/// Get N-body-corrected body velocity from the ephemeris cache.
+///
+/// Returns heliocentric velocity (suitable for Lambert solver / delta-v computation).
+fn nbody_velocity(cache: &EphemerisCache, system: &SolarSystem, idx: usize, t: f64) -> DVec2 {
+    let body = &system.bodies[idx];
+    if crate::orrery::is_significant(body.body_type, body.parent) {
+        cache.body_state_at(idx, t).1
+    } else {
+        let parent = body.parent.unwrap_or(0);
+        let parent_vel = nbody_velocity(cache, system, parent, t);
+        body.orbit
+            .as_ref()
+            .map_or(parent_vel, |o| parent_vel + o.velocity_at_time(t, system.parent_mass(idx)))
+    }
+}
+
 // Phase 1: Reference Endpoints
 // ============================================================================
 
@@ -823,11 +858,11 @@ pub fn plan_route(
             let label = (*labels.get(i).unwrap_or(&"Transfer")).to_string();
             let wait_time = route.departure_time - t_now;
             let arrival_time = route.departure_time + route.total_time;
-            let arrival_pos = system.body_position(to_idx, arrival_time);
+            let arrival_pos = nbody_position(&cache, system, to_idx, arrival_time);
 
             // Re-simulate trajectory under ephemeris gravity for rendering.
-            let dep_pos = system.body_position(from_idx, route.departure_time);
-            let dep_ship_vel = departure_velocity(system, from_idx, route.departure_time);
+            let dep_pos = nbody_position(&cache, system, from_idx, route.departure_time);
+            let dep_ship_vel = nbody_velocity(&cache, system, from_idx, route.departure_time);
             // refine_candidate guarantees burn_sequence is non-empty
             let dep_vel = dep_ship_vel + route.burn_sequence[0].delta_v;
 
@@ -857,8 +892,8 @@ pub fn plan_route(
 
                 // Lambert solve for leg 2 from actual flyby position
                 let tof2 = arrival_time - t_flyby;
-                let target_pos = system.body_position(to_idx, arrival_time);
-                let via_vel = departure_velocity(system, via_idx, t_flyby);
+                let target_pos = nbody_position(&cache, system, to_idx, arrival_time);
+                let via_vel = nbody_velocity(&cache, system, via_idx, t_flyby);
                 let leg2_sols = lambert_multi_mu(
                     &cache,
                     system,
@@ -912,8 +947,8 @@ pub fn plan_route(
                     if remaining > phase5_dt {
                         // Mid-course Lambert correction if enough time remains
                         if remaining > config.min_tof {
-                            let target = system.body_position(to_idx, arrival_time);
-                            let ref_vel = departure_velocity(system, to_idx, t_seg_start);
+                            let target = nbody_position(&cache, system, to_idx, arrival_time);
+                            let ref_vel = nbody_velocity(&cache, system, to_idx, t_seg_start);
                             let corr = lambert_multi_mu(
                                 &cache,
                                 system,
@@ -968,8 +1003,8 @@ pub fn plan_route(
                     let remaining = arrival_time - t_seg_start;
                     if remaining > phase5_dt {
                         if remaining > config.min_tof {
-                            let target = system.body_position(to_idx, arrival_time);
-                            let ref_vel = departure_velocity(system, to_idx, t_seg_start);
+                            let target = nbody_position(&cache, system, to_idx, arrival_time);
+                            let ref_vel = nbody_velocity(&cache, system, to_idx, t_seg_start);
                             let corr = lambert_multi_mu(
                                 &cache,
                                 system,
@@ -1009,7 +1044,7 @@ pub fn plan_route(
             };
 
             let dv_depart = route.burn_sequence.first().map_or(0.0, |b| b.delta_v.length());
-            let dest_vel = departure_velocity(system, to_idx, arrival_time);
+            let dest_vel = nbody_velocity(&cache, system, to_idx, arrival_time);
             let dv_arrive = (final_vel - dest_vel).length();
             let delta_v =
                 (dv_depart + dv_flyby_actual + dv_arrive + escape_dv + capture_dv).max(100.0);
@@ -1106,7 +1141,7 @@ pub fn quick_transfers(
     to_idx: usize,
     current_time: f64,
 ) -> Vec<TransferOption> {
-    let from_pos = system.body_position(from_idx, current_time);
+    let from_pos = nbody_position(cache, system, from_idx, current_time);
     let r1 = from_pos.length().max(1.0);
     let r2 = system.approx_star_distance(to_idx).max(1.0);
 
@@ -1135,8 +1170,8 @@ pub fn quick_transfers(
     let count = num_options.min(7);
 
     let depart_time = current_time + base_wait;
-    let depart_pos = system.body_position(from_idx, depart_time);
-    let depart_orbital_vel = departure_velocity(system, from_idx, depart_time);
+    let depart_pos = nbody_position(cache, system, from_idx, depart_time);
+    let depart_orbital_vel = nbody_velocity(cache, system, from_idx, depart_time);
 
     let propagation_dt = 3600.0;
 
@@ -1147,7 +1182,7 @@ pub fn quick_transfers(
             let t_arrive = depart_time + travel_time;
             (t_arrive <= cache.t_end()).then_some(())?;
 
-            let arrival_pos = system.body_position(to_idx, t_arrive);
+            let arrival_pos = nbody_position(cache, system, to_idx, t_arrive);
 
             // Multi-mu Lambert solve (same as full planner)
             let solutions = lambert_multi_mu(
@@ -1186,7 +1221,7 @@ pub fn quick_transfers(
             let trajectory = Trajectory::from_waypoints(waypoints, travel_time);
 
             let departure_dv = (dep_vel - depart_orbital_vel).length();
-            let dest_orbital_vel = departure_velocity(system, to_idx, t_arrive);
+            let dest_orbital_vel = nbody_velocity(cache, system, to_idx, t_arrive);
             let arrival_dv = (arrival_vel - dest_orbital_vel).length();
             let delta_v = (departure_dv + arrival_dv + escape_dv_val + capture_dv_val).max(100.0);
             let fuel_required = ship.fuel_for_delta_v(delta_v);
@@ -1249,7 +1284,7 @@ pub fn quick_transfer_cost(
     to_idx: usize,
     current_time: f64,
 ) -> Option<(f64, f64, bool)> {
-    let from_pos = system.body_position(from_idx, current_time);
+    let from_pos = nbody_position(cache, system, from_idx, current_time);
     let r1 = from_pos.length().max(1.0);
     let r2 = system.approx_star_distance(to_idx).max(1.0);
 
@@ -1269,15 +1304,15 @@ pub fn quick_transfer_cost(
     let capture_dv_val = escape_delta_v(system, to_idx);
 
     let depart_time = current_time + base_wait;
-    let depart_pos = system.body_position(from_idx, depart_time);
-    let depart_orbital_vel = departure_velocity(system, from_idx, depart_time);
+    let depart_pos = nbody_position(cache, system, from_idx, depart_time);
+    let depart_orbital_vel = nbody_velocity(cache, system, from_idx, depart_time);
 
     // Only evaluate the economy (cheapest) option
     let travel_time = base_time;
     let t_arrive = depart_time + travel_time;
     (t_arrive <= cache.t_end()).then_some(())?;
 
-    let arrival_pos = system.body_position(to_idx, t_arrive);
+    let arrival_pos = nbody_position(cache, system, to_idx, t_arrive);
 
     // Star-only Lambert (skip multi-mu for speed)
     let (dep_vel, arr_vel) = solve_lambert_full(
@@ -1289,7 +1324,7 @@ pub fn quick_transfer_cost(
     );
     let dep_dv = (dep_vel - depart_orbital_vel).length();
 
-    let dest_orbital_vel = departure_velocity(system, to_idx, t_arrive);
+    let dest_orbital_vel = nbody_velocity(cache, system, to_idx, t_arrive);
     let arr_dv = (arr_vel - dest_orbital_vel).length();
 
     let delta_v = (dep_dv + arr_dv + escape_dv_val + capture_dv_val).max(100.0);
