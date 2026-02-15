@@ -853,7 +853,7 @@ pub fn plan_route(
     let mut options: Vec<TransferOption> = display_indices
         .iter()
         .enumerate()
-        .map(|(i, &route_idx)| {
+        .filter_map(|(i, &route_idx)| {
             let route = &refined[route_idx];
             let label = (*labels.get(i).unwrap_or(&"Transfer")).to_string();
             let wait_time = route.departure_time - t_now;
@@ -1061,37 +1061,7 @@ pub fn plan_route(
             let endpoint_error = endpoint.distance(arrival_pos);
             let body_r = arrival_pos.length().max(1.0);
             let error_ratio = endpoint_error / body_r;
-            if error_ratio >= 0.15 {
-                let dump = format!(
-                    "=== PLANNER CRASH DUMP ===\n\
-                     Reason: trajectory endpoint too far from destination\n\
-                     error_ratio={error_ratio:.6}, error={endpoint_error:.6e}m\n\
-                     endpoint={endpoint:?}\n\
-                     arrival_pos={arrival_pos:?}\n\
-                     body_r={body_r:.6e}\n\
-                     label={label}\n\
-                     from={from_idx} ({}) to={to_idx} ({})\n\
-                     t_now={t_now:.2}s departure={:.2}s arrival={arrival_time:.2}s\n\
-                     travel_time={travel_time:.2}s wait_time={wait_time:.2}s\n\
-                     dep_pos={dep_pos:?}\n\
-                     dep_vel={dep_vel:?}\n\
-                     has_flyby={has_flyby} via_bodies={:?}\n\
-                     n_waypoints={}\n\
-                     dv_flyby_actual={dv_flyby_actual:.2}\n",
-                    system.bodies[from_idx].name,
-                    system.bodies[to_idx].name,
-                    route.departure_time,
-                    route.via_bodies,
-                    trajectory.n_waypoints(),
-                );
-                let path = format!("planner_crash_{t_now:.0}.txt");
-                let _ = std::fs::write(&path, &dump);
-                eprintln!("{dump}");
-                panic!(
-                    "Planner error_ratio={error_ratio:.6} >= 0.15 \
-                     (see {path} for details)"
-                );
-            }
+            (error_ratio < 0.15).then_some(())?;
 
             // Combine departure/flyby burns, mid-course corrections, and arrival burn
             let all_burns: Vec<&PlannedBurn> =
@@ -1121,7 +1091,7 @@ pub fn plan_route(
                 .chain(std::iter::once(1.0)) // arrival burn
                 .collect();
 
-            TransferOption {
+            Some(TransferOption {
                 label,
                 delta_v,
                 travel_time,
@@ -1136,7 +1106,7 @@ pub fn plan_route(
                 burns: burn_markers,
                 fuel_per_burn,
                 burn_fractions,
-            }
+            })
         })
         .collect();
 

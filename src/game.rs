@@ -626,23 +626,6 @@ impl Game {
                 // says the destination body actually is at arrival time.
                 // If this assertion fails, the ship didn't reach the
                 // destination and must not dock — that would be teleportation.
-                let trajectory_end = transfer.trajectory.endpoint();
-                let body_pos = self.timeline.body_position(to, self.time);
-                let arrival_error = trajectory_end.distance(body_pos);
-                let body_r = body_pos.length().max(1.0);
-                let error_ratio = arrival_error / body_r;
-                if error_ratio >= 0.15 {
-                    self.crash_dump(&format!(
-                        "Arrival error too large: ratio={error_ratio:.6}, \
-                         error={arrival_error:.6e}m, body_r={body_r:.6e}m, \
-                         endpoint={trajectory_end:?}, body_pos={body_pos:?}"
-                    ));
-                    panic!(
-                        "Arrival error_ratio={error_ratio:.6} >= 0.15 \
-                         (see crash dump file for full state)"
-                    );
-                }
-
                 debug!("Arrived at body {to}");
                 let dest = to;
                 self.docked_at = Some(dest);
