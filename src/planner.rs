@@ -1110,15 +1110,26 @@ pub fn plan_route(
         })
         .collect();
 
-    // Sort by fuel cost
+    // Post-refinement Pareto filter: N-body simulation can change fuel costs,
+    // so routes that were Pareto-optimal analytically may now be dominated.
+    // Remove any option where another option is both cheaper AND faster.
     options.sort_by(|a, b| {
         a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(std::cmp::Ordering::Equal)
     });
+    let mut pareto_options: Vec<TransferOption> = Vec::with_capacity(options.len());
+    let mut best_time = f64::INFINITY;
+    for opt in options {
+        let total_time = opt.wait_time + opt.travel_time;
+        if total_time < best_time {
+            best_time = total_time;
+            pareto_options.push(opt);
+        }
+    }
 
-    // Re-assign labels after sorting, including flyby body name
-    assign_labels(&mut options, system, &labels);
+    // Re-assign labels after filtering, including flyby body name
+    assign_labels(&mut pareto_options, system, &labels);
 
-    options
+    pareto_options
 }
 
 // ============================================================================
@@ -2290,5 +2301,92 @@ mod tests {
             !flyby_candidates.is_empty(),
             "solar flyby should produce at least some candidates"
         );
+    }
+
+    /// Verify that no returned route is Pareto-dominated by another.
+    /// A route is dominated if another has both cheaper fuel AND shorter total time.
+    fn assert_no_pareto_dominated(options: &[TransferOption]) {
+        for (i, a) in options.iter().enumerate() {
+            let a_total = a.wait_time + a.travel_time;
+            for (j, b) in options.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                let b_total = b.wait_time + b.travel_time;
+                assert!(
+                    !(b.fuel_required <= a.fuel_required
+                        && b_total <= a_total
+                        && (b.fuel_required < a.fuel_required || b_total < a_total)),
+                    "route {i} '{}' (fuel={:.0}, time={:.0}d) is dominated by \
+                     route {j} '{}' (fuel={:.0}, time={:.0}d)",
+                    a.label,
+                    a.fuel_required,
+                    a_total / 86_400.0,
+                    b.label,
+                    b.fuel_required,
+                    b_total / 86_400.0,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_no_pareto_dominated_routes_tutorial() {
+        let system = tutorial_system();
+        let ship = Ship::new_from_config(&crate::ship::ShipConfig {
+            engine_level: 2,
+            fuel_fraction: 1.0,
+            fuel_tank_level: 1,
+        });
+        let config = coverage_config();
+        let cache = tutorial_cache(&system);
+        let inhabited = system.inhabited_indices();
+        for &from in &inhabited {
+            for &to in &inhabited {
+                if from == to {
+                    continue;
+                }
+                let options = plan_route(&system, &ship, from, to, 0.0, &cache, &config);
+                assert_no_pareto_dominated(&options);
+            }
+        }
+    }
+
+    #[test]
+    fn test_no_pareto_dominated_routes_slingshot() {
+        let game = crate::scenario::build_slingshot_scenario();
+        let ship = game.ship;
+        let system = game.system;
+        let config = PlannerConfig::coverage().for_transfer(&system, 1, 2);
+        let cache = EphemerisCache::precompute(&system, 0.0, config.horizon, 3600.0);
+        let inhabited = system.inhabited_indices();
+        for &from in &inhabited {
+            for &to in &inhabited {
+                if from == to {
+                    continue;
+                }
+                let options = plan_route(&system, &ship, from, to, 0.0, &cache, &config);
+                assert_no_pareto_dominated(&options);
+            }
+        }
+    }
+
+    #[test]
+    fn test_no_pareto_dominated_routes_oberth() {
+        let game = crate::scenario::build_oberth_scenario();
+        let ship = game.ship;
+        let system = game.system;
+        let config = PlannerConfig::coverage().for_transfer(&system, 2, 3);
+        let cache = EphemerisCache::precompute(&system, 0.0, config.horizon, 3600.0);
+        let inhabited = system.inhabited_indices();
+        for &from in &inhabited {
+            for &to in &inhabited {
+                if from == to {
+                    continue;
+                }
+                let options = plan_route(&system, &ship, from, to, 0.0, &cache, &config);
+                assert_no_pareto_dominated(&options);
+            }
+        }
     }
 }
