@@ -1,8 +1,8 @@
 use crate::game::{Camera, Game, GameConfig};
 use crate::orbit::AU;
 use crate::scenario_data::{
-    build_binary_from_data, build_grand_tour_from_data, build_jovian_from_data,
-    build_oberth_from_data, build_system_from_params, load_slingshot_params,
+    build_grand_tour_from_data, build_jovian_from_data, build_oberth_from_data,
+    build_system_from_params, build_triple_giants_from_data, load_slingshot_params,
 };
 use crate::ship::ShipConfig;
 use crate::world::WorldConfig;
@@ -41,11 +41,11 @@ pub fn scenarios() -> Vec<Scenario> {
             build: build_jovian_moons_scenario,
         },
         Scenario {
-            id: "binary_chaos",
-            name: "Binary Chaos",
+            id: "triple_giants",
+            name: "Triple Giants",
             description: "Three massive gas giants perturb the orbits of three inhabited planets. \
                            Gravitational chaos creates varied transfer windows — timing matters.",
-            build: build_binary_chaos_scenario,
+            build: build_triple_giants_scenario,
         },
         Scenario {
             id: "oberth_effect",
@@ -123,9 +123,9 @@ pub fn build_jovian_moons_scenario() -> Game {
     game
 }
 
-/// Build the Binary Chaos scenario.
-pub fn build_binary_chaos_scenario() -> Game {
-    let (system, data_ship) = build_binary_from_data();
+/// Build the Triple Giants scenario.
+pub fn build_triple_giants_scenario() -> Game {
+    let (system, data_ship) = build_triple_giants_from_data();
 
     let ship_config = ShipConfig { fuel_fraction: 1.0, engine_level: 3, fuel_tank_level: 3 };
 

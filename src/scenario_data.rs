@@ -1260,16 +1260,16 @@ fn inspect_jovian() -> ScenarioReport {
 }
 
 // ---------------------------------------------------------------------------
-// Binary Chaos scenario — 3 gas giants + 3 inhabited planets with perturbations
+// Triple Giants scenario — 3 gas giants + 3 inhabited planets with perturbations
 // ---------------------------------------------------------------------------
 
-/// Number of parameters for Binary Chaos.
+/// Number of parameters for Triple Giants.
 /// Layout: `[g1_r, g2_r, g3_r, g1_a, g2_a, g3_a, g1_m, g2_m, g3_m,
 ///           p1_r, p2_r, p3_r, p1_a, p2_a, p3_a, fuel_frac]`
-const BINARY_N_PARAMS: usize = 16;
+const TRIPLE_GIANTS_N_PARAMS: usize = 16;
 
-/// Parameter bounds for Binary Chaos.
-fn binary_bounds() -> Vec<(f64, f64)> {
+/// Parameter bounds for Triple Giants.
+fn triple_giants_bounds() -> Vec<(f64, f64)> {
     vec![
         (1.0, 6.0),                   // g1 orbital radius (AU)
         (1.5, 8.0),                   // g2 orbital radius (AU)
@@ -1290,8 +1290,8 @@ fn binary_bounds() -> Vec<(f64, f64)> {
     ]
 }
 
-/// Binary Chaos constraint names.
-const BINARY_CONSTRAINT_NAMES: [&str; 9] = [
+/// Triple Giants constraint names.
+const TRIPLE_GIANTS_CONSTRAINT_NAMES: [&str; 9] = [
     "route_a_b",
     "route_b_a",
     "route_a_c",
@@ -1306,8 +1306,8 @@ const BINARY_CONSTRAINT_NAMES: [&str; 9] = [
 /// Maximum distance from the star (in AU) before a gas giant is considered ejected.
 const BINARY_MAX_JOVIAN_DISTANCE_AU: f64 = 15.0;
 
-/// Build a Binary Chaos system from parameters.
-fn build_binary_system(v: &[f64]) -> (SolarSystem, Ship) {
+/// Build a Triple Giants system from parameters.
+fn build_triple_giants_system(v: &[f64]) -> (SolarSystem, Ship) {
     let gas_radii = &v[0..3];
     let gas_anomalies = &v[3..6];
     let gas_masses = &v[6..9];
@@ -1375,14 +1375,14 @@ fn build_binary_system(v: &[f64]) -> (SolarSystem, Ship) {
     (system, ship)
 }
 
-/// Evaluate the Binary Chaos scenario.
+/// Evaluate the Triple Giants scenario.
 ///
 /// Score: total number of affordable routes across all 6 directional pairs.
 ///
 /// Constraints:
 /// - Each of the 6 directional routes has at least 1 affordable option.
 /// - Each gas giant stays within `BINARY_MAX_JOVIAN_DISTANCE_AU` of the star.
-fn binary_eval_with_cache(
+fn triple_giants_eval_with_cache(
     system: &SolarSystem,
     ship: &Ship,
     cache: &EphemerisCache,
@@ -1430,8 +1430,8 @@ fn jovian_max_distance(cache: &EphemerisCache, sys_idx: usize, horizon: f64) -> 
         .fold(0.0_f64, f64::max)
 }
 
-fn binary_eval(v: &[f64]) -> ScoreResult {
-    let (system, ship) = build_binary_system(v);
+fn triple_giants_eval(v: &[f64]) -> ScoreResult {
+    let (system, ship) = build_triple_giants_system(v);
 
     let max_r = v[9..12].iter().copied().fold(0.0_f64, f64::max);
     let hohmann_time =
@@ -1439,10 +1439,10 @@ fn binary_eval(v: &[f64]) -> ScoreResult {
     let horizon = hohmann_time * 4.0;
     let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
 
-    binary_eval_with_cache(&system, &ship, &cache, horizon)
+    triple_giants_eval_with_cache(&system, &ship, &cache, horizon)
 }
 
-/// Key names for Binary Chaos JSON serialization.
+/// Key names for Triple Giants JSON serialization.
 const BINARY_KEYS: [&str; 16] = [
     "g1_r",
     "g2_r",
@@ -1462,9 +1462,9 @@ const BINARY_KEYS: [&str; 16] = [
     "fuel_frac",
 ];
 
-/// Parse Binary Chaos parameters from JSON.
-fn parse_binary_params(json: &str) -> Vec<f64> {
-    let mut v = vec![0.0; BINARY_N_PARAMS];
+/// Parse Triple Giants parameters from JSON.
+fn parse_triple_giants_params(json: &str) -> Vec<f64> {
+    let mut v = vec![0.0; TRIPLE_GIANTS_N_PARAMS];
     for line in json.lines() {
         let line = line.trim().trim_end_matches(',');
         let Some((key, val)) = line.split_once(':') else {
@@ -1481,7 +1481,7 @@ fn parse_binary_params(json: &str) -> Vec<f64> {
     v
 }
 
-/// Serialize Binary Chaos parameters to JSON.
+/// Serialize Triple Giants parameters to JSON.
 fn binary_to_json(v: &[f64]) -> String {
     use std::fmt::Write;
     let mut s = String::from("{\n");
@@ -1493,28 +1493,31 @@ fn binary_to_json(v: &[f64]) -> String {
     s
 }
 
-/// Load Binary Chaos parameters from the embedded data file.
-fn load_binary_params() -> Vec<f64> {
-    parse_binary_params(include_str!("../data/scenarios/binary_chaos.json"))
+/// Load Triple Giants parameters from the embedded data file.
+fn load_triple_giants_params() -> Vec<f64> {
+    parse_triple_giants_params(include_str!("../data/scenarios/triple_giants.json"))
 }
 
-/// Build the Binary Chaos system and ship from the embedded data file.
-pub fn build_binary_from_data() -> (SolarSystem, Ship) {
-    let params = load_binary_params();
-    build_binary_system(&params)
+/// Build the Triple Giants system and ship from the embedded data file.
+pub fn build_triple_giants_from_data() -> (SolarSystem, Ship) {
+    let params = load_triple_giants_params();
+    build_triple_giants_system(&params)
 }
 
-fn optimize_binary_progress(
+fn optimize_triple_giants_progress(
     initial: &[f64],
     max_evals: usize,
     on_progress: &mut dyn FnMut(&str, &ScoreResult),
 ) -> (Vec<f64>, ScoreResult) {
-    let bounds = binary_bounds();
-    let constraints = BINARY_CONSTRAINT_NAMES.map(|name| Constraint { name });
-    let problem =
-        ConstrainedProblem { bounds: &bounds, constraints: &constraints, scorer: &binary_eval };
+    let bounds = triple_giants_bounds();
+    let constraints = TRIPLE_GIANTS_CONSTRAINT_NAMES.map(|name| Constraint { name });
+    let problem = ConstrainedProblem {
+        bounds: &bounds,
+        constraints: &constraints,
+        scorer: &triple_giants_eval,
+    };
     let config = ConstrainedConfig {
-        sweep_param: Some(BINARY_N_PARAMS - 1),
+        sweep_param: Some(TRIPLE_GIANTS_N_PARAMS - 1),
         ..ConstrainedConfig::default()
     };
     let mut progress_cb = |v: &[f64], r: &ScoreResult| {
@@ -1524,10 +1527,10 @@ fn optimize_binary_progress(
     constrained_optimize_with_progress(initial, &problem, max_evals, &config, &mut progress_cb)
 }
 
-/// Build an inspection report for the Binary Chaos scenario.
-fn inspect_binary() -> ScenarioReport {
-    let params = load_binary_params();
-    let (system, ship) = build_binary_system(&params);
+/// Build an inspection report for the Triple Giants scenario.
+fn inspect_triple_giants() -> ScenarioReport {
+    let params = load_triple_giants_params();
+    let (system, ship) = build_triple_giants_system(&params);
 
     let bodies: Vec<BodySummary> = system
         .bodies
@@ -1570,8 +1573,8 @@ fn inspect_binary() -> ScenarioReport {
         }
     }
 
-    let result = binary_eval_with_cache(&system, &ship, &cache, horizon);
-    let constraint_status: Vec<ConstraintStatus> = BINARY_CONSTRAINT_NAMES
+    let result = triple_giants_eval_with_cache(&system, &ship, &cache, horizon);
+    let constraint_status: Vec<ConstraintStatus> = TRIPLE_GIANTS_CONSTRAINT_NAMES
         .iter()
         .zip(result.constraints.iter())
         .map(|(&name, &v)| ConstraintStatus {
@@ -1582,7 +1585,7 @@ fn inspect_binary() -> ScenarioReport {
         .collect();
 
     ScenarioReport {
-        scenario_name: "binary_chaos".to_string(),
+        scenario_name: "triple_giants".to_string(),
         bodies,
         routes,
         constraint_status,
@@ -1908,9 +1911,10 @@ pub fn optimize_scenario_with_progress(
             let (optimized, result) = optimize_jovian_progress(&initial, max_evals, on_progress);
             (jovian_to_json(&optimized), result)
         }
-        "binary_chaos" => {
-            let initial = load_binary_params();
-            let (optimized, result) = optimize_binary_progress(&initial, max_evals, on_progress);
+        "triple_giants" => {
+            let initial = load_triple_giants_params();
+            let (optimized, result) =
+                optimize_triple_giants_progress(&initial, max_evals, on_progress);
             (binary_to_json(&optimized), result)
         }
         "oberth_effect" => {
@@ -1932,7 +1936,7 @@ pub fn inspect_scenario(name: &str) -> ScenarioReport {
         "slingshot" => inspect_slingshot(),
         "grand_tour" => inspect_grand_tour(),
         "jovian_moons" => inspect_jovian(),
-        "binary_chaos" => inspect_binary(),
+        "triple_giants" => inspect_triple_giants(),
         "oberth_effect" => inspect_oberth(),
         _ => panic!("unknown scenario: {name}"),
     }
@@ -1940,7 +1944,7 @@ pub fn inspect_scenario(name: &str) -> ScenarioReport {
 
 /// List all registered scenario names.
 pub fn registered_scenarios() -> Vec<&'static str> {
-    vec!["slingshot", "grand_tour", "jovian_moons", "binary_chaos", "oberth_effect"]
+    vec!["slingshot", "grand_tour", "jovian_moons", "triple_giants", "oberth_effect"]
 }
 
 /// Generic gradient ascent using forward finite-difference gradients.
@@ -2476,21 +2480,21 @@ mod tests {
         assert_eq!(report.constraint_status.len(), 3);
     }
 
-    // --- Binary Chaos tests ---
+    // --- Triple Giants tests ---
 
     #[test]
-    fn test_binary_bounds() {
-        let bounds = binary_bounds();
-        assert_eq!(bounds.len(), BINARY_N_PARAMS);
+    fn test_triple_giants_bounds() {
+        let bounds = triple_giants_bounds();
+        assert_eq!(bounds.len(), TRIPLE_GIANTS_N_PARAMS);
         for (lo, hi) in &bounds {
             assert!(lo < hi);
         }
     }
 
     #[test]
-    fn test_binary_build_system() {
-        let params = load_binary_params();
-        let (system, ship) = build_binary_system(&params);
+    fn test_triple_giants_build_system() {
+        let params = load_triple_giants_params();
+        let (system, ship) = build_triple_giants_system(&params);
         // 1 star + 3 gas giants + 3 planets = 7 bodies
         assert_eq!(system.bodies.len(), 7);
         assert_eq!(system.bodies[0].body_type, BodyType::Star);
@@ -2503,9 +2507,9 @@ mod tests {
     }
 
     #[test]
-    fn test_binary_eval_returns_correct_structure() {
-        let params = load_binary_params();
-        let result = binary_eval(&params);
+    fn test_triple_giants_eval_returns_correct_structure() {
+        let params = load_triple_giants_params();
+        let result = triple_giants_eval(&params);
         // 9 constraints: 6 route pairs + 3 jovian stability
         assert_eq!(result.constraints.len(), 9);
         assert!(result.objective.is_finite());
@@ -2516,30 +2520,30 @@ mod tests {
     }
 
     #[test]
-    fn test_binary_json_roundtrip() {
-        let mut v = vec![0.0; BINARY_N_PARAMS];
+    fn test_triple_giants_json_roundtrip() {
+        let mut v = vec![0.0; TRIPLE_GIANTS_N_PARAMS];
         for (i, val) in v.iter_mut().enumerate() {
             *val = (i as f64).mul_add(0.5, 1.0);
         }
         let json = binary_to_json(&v);
-        let parsed = parse_binary_params(&json);
+        let parsed = parse_triple_giants_params(&json);
         for (a, b) in v.iter().zip(parsed.iter()) {
             assert!((a - b).abs() < 1e-4);
         }
     }
 
     #[test]
-    fn test_binary_inspect() {
-        let report = inspect_binary();
-        assert_eq!(report.scenario_name, "binary_chaos");
+    fn test_triple_giants_inspect() {
+        let report = inspect_triple_giants();
+        assert_eq!(report.scenario_name, "triple_giants");
         assert_eq!(report.bodies.len(), 7);
         assert_eq!(report.constraint_status.len(), 9);
     }
 
     #[test]
-    fn test_registered_scenarios_includes_binary() {
+    fn test_registered_scenarios_includes_triple_giants() {
         let all = registered_scenarios();
-        assert!(all.contains(&"binary_chaos"));
+        assert!(all.contains(&"triple_giants"));
         assert!(all.contains(&"oberth_effect"));
         assert_eq!(all.len(), 5);
     }
@@ -2641,15 +2645,15 @@ mod tests {
     }
 
     #[test]
-    fn test_binary_constraints_feasible() {
-        let params = load_binary_params();
-        let (_, ship) = build_binary_system(&params);
+    fn test_triple_giants_constraints_feasible() {
+        let params = load_triple_giants_params();
+        let (_, ship) = build_triple_giants_system(&params);
         assert!((ship.fuel - ship.fuel_capacity).abs() < 1e-6);
-        let result = binary_eval(&params);
+        let result = triple_giants_eval(&params);
         for (i, (&name, &val)) in
-            BINARY_CONSTRAINT_NAMES.iter().zip(result.constraints.iter()).enumerate()
+            TRIPLE_GIANTS_CONSTRAINT_NAMES.iter().zip(result.constraints.iter()).enumerate()
         {
-            assert!(val >= 0.0, "binary constraint '{name}' (#{i}) violated: {val:.1}");
+            assert!(val >= 0.0, "triple_giants constraint '{name}' (#{i}) violated: {val:.1}");
         }
     }
 
