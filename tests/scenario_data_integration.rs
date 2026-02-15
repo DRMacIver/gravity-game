@@ -20,8 +20,8 @@ fn test_optimize_slingshot() {
     let optimized = optimize_slingshot(&initial, 3);
     assert!(optimized.jove_dist_au >= 1.5);
     assert!(optimized.jove_dist_au <= 5.0);
-    assert!(optimized.fuel_fraction >= 0.3);
-    assert!(optimized.fuel_fraction <= 0.95);
+    assert!(optimized.jove_mass_mult >= 0.5);
+    assert!(optimized.jove_mass_mult <= 10.0);
     let initial_score = slingshot_score(&initial);
     let optimized_score = slingshot_score(&optimized);
     assert!(optimized_score >= initial_score * 0.99);

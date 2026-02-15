@@ -28,8 +28,6 @@ pub struct ScenarioParams {
     pub frontier_anomaly: f64,
     /// Jove mass as a multiple of Jupiter mass.
     pub jove_mass_mult: f64,
-    /// Ship starting fuel fraction (0.0–1.0).
-    pub fuel_fraction: f64,
 }
 
 impl Default for ScenarioParams {
@@ -40,7 +38,6 @@ impl Default for ScenarioParams {
             jove_anomaly: 3.77,
             frontier_anomaly: 0.0,
             jove_mass_mult: 2.5,
-            fuel_fraction: 0.78,
         }
     }
 }
@@ -65,7 +62,6 @@ impl ScenarioParams {
                 "jove_anomaly" => params.jove_anomaly = v,
                 "frontier_anomaly" => params.frontier_anomaly = v,
                 "jove_mass_mult" => params.jove_mass_mult = v,
-                "fuel_fraction" => params.fuel_fraction = v,
                 _ => {}
             }
         }
@@ -81,8 +77,7 @@ impl ScenarioParams {
                 "  \"frontier_dist_au\": {:.6},\n",
                 "  \"jove_anomaly\": {:.6},\n",
                 "  \"frontier_anomaly\": {:.6},\n",
-                "  \"jove_mass_mult\": {:.6},\n",
-                "  \"fuel_fraction\": {:.6}\n",
+                "  \"jove_mass_mult\": {:.6}\n",
                 "}}\n",
             ),
             self.jove_dist_au,
@@ -90,7 +85,6 @@ impl ScenarioParams {
             self.jove_anomaly,
             self.frontier_anomaly,
             self.jove_mass_mult,
-            self.fuel_fraction,
         )
     }
 
@@ -102,7 +96,6 @@ impl ScenarioParams {
             self.jove_anomaly,
             self.frontier_anomaly,
             self.jove_mass_mult,
-            self.fuel_fraction,
         ]
     }
 
@@ -114,7 +107,6 @@ impl ScenarioParams {
             jove_anomaly: v[2],
             frontier_anomaly: v[3],
             jove_mass_mult: v[4],
-            fuel_fraction: v[5],
         }
     }
 }
@@ -178,15 +170,11 @@ pub fn build_system_from_params(params: &ScenarioParams) -> (SolarSystem, Ship) 
     ];
 
     let system = SolarSystem { bodies, star_mass: STAR_MASS };
-    let mut ship = Ship::new_from_config(&ShipConfig {
+    let ship = Ship::new_from_config(&ShipConfig {
         fuel_fraction: 1.0,
         engine_level: 2,
         fuel_tank_level: 1,
     });
-    // Scale capacity by fuel_fraction — the optimizer tunes this to control
-    // affordability thresholds. Ship always starts full (fuel == capacity).
-    ship.fuel_capacity *= params.fuel_fraction;
-    ship.fuel = ship.fuel_capacity;
 
     (system, ship)
 }
@@ -462,10 +450,7 @@ fn optimize_slingshot_constrained_progress(
         constraints: &SLINGSHOT_CONSTRAINTS,
         scorer: &slingshot_eval,
     };
-    let config = ConstrainedConfig {
-        sweep_param: Some(5), // fuel_fraction
-        ..ConstrainedConfig::default()
-    };
+    let config = ConstrainedConfig::default();
     let mut progress_cb = |v: &[f64], r: &ScoreResult| {
         let json = ScenarioParams::from_vec(v).to_json();
         on_progress(&json, r);
@@ -616,15 +601,14 @@ pub fn inspect_slingshot() -> ScenarioReport {
 /// Number of planets in the Grand Tour scenario.
 const GRAND_TOUR_PLANETS: usize = 9;
 
-/// Number of parameters: 9 radii + 9 anomalies + `fuel_fraction`.
-const GRAND_TOUR_N_PARAMS: usize = GRAND_TOUR_PLANETS * 2 + 1;
+/// Number of parameters: 9 radii + 9 anomalies.
+const GRAND_TOUR_N_PARAMS: usize = GRAND_TOUR_PLANETS * 2;
 
 /// Grand Tour parameter bounds.
 ///
-/// Layout: `[r_1..r_9, a_1..a_9, fuel_fraction]`
+/// Layout: `[r_1..r_9, a_1..a_9]`
 /// Radii in AU: 0.5 to 30.0.
 /// Anomalies: 0 to 2pi.
-/// Fuel fraction: 0.3 to 0.95.
 fn grand_tour_bounds() -> Vec<(f64, f64)> {
     let mut bounds = Vec::with_capacity(GRAND_TOUR_N_PARAMS);
     // Radii bounds (AU) — loose; ordering enforced by constraints
@@ -635,8 +619,6 @@ fn grand_tour_bounds() -> Vec<(f64, f64)> {
     for _ in 0..GRAND_TOUR_PLANETS {
         bounds.push((0.0, std::f64::consts::TAU));
     }
-    // Fuel fraction
-    bounds.push((0.3, 0.95));
     bounds
 }
 
@@ -689,7 +671,7 @@ const GRAND_TOUR_AFFORD_NAMES: [&str; 8] = [
 
 /// Build a 9-planet system from Grand Tour parameters.
 ///
-/// Parameter layout: `[r_1..r_9, a_1..a_9, fuel_fraction]`
+/// Parameter layout: `[r_1..r_9, a_1..a_9]`
 /// Radii are sorted to enforce ordering (planet 1 = innermost).
 fn build_grand_tour_system(v: &[f64]) -> (SolarSystem, Ship) {
     // Extract and sort radii so planet indices match spatial order
@@ -697,7 +679,6 @@ fn build_grand_tour_system(v: &[f64]) -> (SolarSystem, Ship) {
     radii_au.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
 
     let anomalies = &v[GRAND_TOUR_PLANETS..GRAND_TOUR_PLANETS * 2];
-    let fuel_fraction = v[GRAND_TOUR_N_PARAMS - 1].clamp(0.3, 0.95);
 
     let settlements = [
         SettlementType::Colony,
@@ -738,13 +719,11 @@ fn build_grand_tour_system(v: &[f64]) -> (SolarSystem, Ship) {
     }
 
     let system = SolarSystem { bodies, star_mass: STAR_MASS };
-    let mut ship = Ship::new_from_config(&ShipConfig {
+    let ship = Ship::new_from_config(&ShipConfig {
         fuel_fraction: 1.0,
         engine_level: 2,
-        fuel_tank_level: 2,
+        fuel_tank_level: 1,
     });
-    ship.fuel_capacity *= fuel_fraction;
-    ship.fuel = ship.fuel_capacity;
 
     (system, ship)
 }
@@ -833,10 +812,8 @@ fn parse_grand_tour_params(json: &str) -> Vec<f64> {
         let Ok(value) = val.trim().parse::<f64>() else {
             continue;
         };
-        // Keys: r_0..r_8, a_0..a_8, fuel_fraction
-        if key == "fuel_fraction" {
-            v[GRAND_TOUR_N_PARAMS - 1] = value;
-        } else if let Some(rest) = key.strip_prefix("r_") {
+        // Keys: r_0..r_8, a_0..a_8
+        if let Some(rest) = key.strip_prefix("r_") {
             if let Ok(i) = rest.parse::<usize>() {
                 if i < GRAND_TOUR_PLANETS {
                     v[i] = value;
@@ -861,19 +838,17 @@ fn grand_tour_to_json(v: &[f64]) -> String {
         let _ = writeln!(s, "  \"r_{i}\": {r:.6},");
     }
     for (i, &a) in v[GRAND_TOUR_PLANETS..GRAND_TOUR_PLANETS * 2].iter().enumerate() {
-        let _ = writeln!(s, "  \"a_{i}\": {a:.6},");
+        let comma = if i + 1 < GRAND_TOUR_PLANETS { "," } else { "" };
+        let _ = writeln!(s, "  \"a_{i}\": {a:.6}{comma}");
     }
-    let _ = writeln!(s, "  \"fuel_fraction\": {:.6}", v[GRAND_TOUR_N_PARAMS - 1]);
     s += "}\n";
     s
 }
 
 /// Build the Grand Tour system and ship from the embedded data file.
-pub fn build_grand_tour_from_data() -> (SolarSystem, Ship, f64) {
+pub fn build_grand_tour_from_data() -> (SolarSystem, Ship) {
     let params = load_grand_tour_params();
-    let fuel_fraction = params[GRAND_TOUR_N_PARAMS - 1];
-    let (system, ship) = build_grand_tour_system(&params);
-    (system, ship, fuel_fraction)
+    build_grand_tour_system(&params)
 }
 
 /// Load Grand Tour parameters from the embedded data file.
@@ -895,8 +870,7 @@ fn optimize_grand_tour_progress(
     let cs = grand_tour_constraints();
     let problem =
         ConstrainedProblem { bounds: &bounds, constraints: &cs, scorer: &grand_tour_eval };
-    let fuel_idx = GRAND_TOUR_N_PARAMS - 1;
-    let config = ConstrainedConfig { sweep_param: Some(fuel_idx), ..ConstrainedConfig::default() };
+    let config = ConstrainedConfig::default();
     let mut progress_cb = |v: &[f64], r: &ScoreResult| {
         let json = grand_tour_to_json(v);
         on_progress(&json, r);
@@ -973,23 +947,23 @@ fn inspect_grand_tour() -> ScenarioReport {
 // ---------------------------------------------------------------------------
 
 /// Number of parameters for the Jovian Moons scenario.
-/// Layout: `[g1_r, g2_r, g1_a, g2_a, g1_m, g2_m, m1_r, m2_r, m1_a, m2_a, fuel_frac]`
-const JOVIAN_N_PARAMS: usize = 11;
+/// Layout: `[g1_r, g2_r, g1_a, g2_a, g1_m, g2_m, p1_r, p2_r, p1_a, p2_a]`
+/// p1/p2 are inhabited planets orbiting the star near the gas giants.
+const JOVIAN_N_PARAMS: usize = 10;
 
 /// Parameter bounds for Jovian Moons.
 fn jovian_bounds() -> Vec<(f64, f64)> {
     vec![
-        (2.0, 15.0),                  // g1 orbital radius (AU)
-        (5.0, 25.0),                  // g2 orbital radius (AU)
+        (3.0, 8.0),                   // g1 orbital radius (AU)
+        (8.0, 20.0),                  // g2 orbital radius (AU)
         (0.0, std::f64::consts::TAU), // g1 anomaly
         (0.0, std::f64::consts::TAU), // g2 anomaly
-        (0.5, 10.0),                  // g1 mass (Jupiter masses)
-        (0.5, 10.0),                  // g2 mass (Jupiter masses)
-        (0.001, 0.05),                // m1 orbital radius (AU from parent)
-        (0.001, 0.05),                // m2 orbital radius (AU from parent)
-        (0.0, std::f64::consts::TAU), // m1 anomaly
-        (0.0, std::f64::consts::TAU), // m2 anomaly
-        (0.3, 0.95),                  // fuel fraction
+        (0.5, 5.0),                   // g1 mass (Jupiter masses)
+        (0.5, 5.0),                   // g2 mass (Jupiter masses)
+        (1.0, 5.0),                   // p1 orbital radius (AU, near g1)
+        (6.0, 15.0),                  // p2 orbital radius (AU, near g2)
+        (0.0, std::f64::consts::TAU), // p1 anomaly
+        (0.0, std::f64::consts::TAU), // p2 anomaly
     ]
 }
 
@@ -1001,11 +975,10 @@ fn build_jovian_system(v: &[f64]) -> (SolarSystem, Ship) {
     let g2_a = v[3];
     let g1_m = v[4];
     let g2_m = v[5];
-    let m1_r = v[6];
-    let m2_r = v[7];
-    let m1_a = v[8];
-    let m2_a = v[9];
-    let fuel_frac = v[10].clamp(0.3, 0.95);
+    let p1_r = v[6];
+    let p2_r = v[7];
+    let p1_a = v[8];
+    let p2_a = v[9];
 
     let g1_mass = JUPITER_MASS * g1_m.max(0.1);
     let g2_mass = JUPITER_MASS * g2_m.max(0.1);
@@ -1032,16 +1005,6 @@ fn build_jovian_system(v: &[f64]) -> (SolarSystem, Ship) {
             settlement: None,
         },
         Body {
-            name: "Haven".to_string(),
-            mass: 6e24,
-            radius: 3e6,
-            body_type: BodyType::Rocky,
-            parent: Some(1),
-            orbit: Some(OrbitalElements::circular(m1_r * AU, m1_a, g1_mass)),
-            inhabited: true,
-            settlement: Some(SettlementType::Colony),
-        },
-        Body {
             name: "Colossus".to_string(),
             mass: g2_mass,
             radius: 8e7,
@@ -1052,25 +1015,33 @@ fn build_jovian_system(v: &[f64]) -> (SolarSystem, Ship) {
             settlement: None,
         },
         Body {
+            name: "Haven".to_string(),
+            mass: 6e24,
+            radius: 6.4e6,
+            body_type: BodyType::Rocky,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(p1_r * AU, p1_a, STAR_MASS)),
+            inhabited: true,
+            settlement: Some(SettlementType::Colony),
+        },
+        Body {
             name: "Refuge".to_string(),
             mass: 6e24,
-            radius: 3e6,
+            radius: 6.4e6,
             body_type: BodyType::Rocky,
-            parent: Some(3),
-            orbit: Some(OrbitalElements::circular(m2_r * AU, m2_a, g2_mass)),
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(p2_r * AU, p2_a, STAR_MASS)),
             inhabited: true,
             settlement: Some(SettlementType::TechHub),
         },
     ];
 
     let system = SolarSystem { bodies, star_mass: STAR_MASS };
-    let mut ship = Ship::new_from_config(&ShipConfig {
+    let ship = Ship::new_from_config(&ShipConfig {
         fuel_fraction: 1.0,
-        engine_level: 3,
-        fuel_tank_level: 3,
+        engine_level: 2,
+        fuel_tank_level: 1,
     });
-    ship.fuel_capacity *= fuel_frac;
-    ship.fuel = ship.fuel_capacity;
 
     (system, ship)
 }
@@ -1089,8 +1060,8 @@ fn jovian_eval_with_cache(
     ship: &Ship,
     cache: &EphemerisCache,
 ) -> ScoreResult {
-    let config = PlannerConfig::default().for_transfer(system, 2, 4);
-    let all = plan_route(system, ship, 2, 4, 0.0, cache, &config);
+    let config = PlannerConfig::default().for_transfer(system, 3, 4);
+    let all = plan_route(system, ship, 3, 4, 0.0, cache, &config);
 
     let affordable_count = all.iter().filter(|o| o.affordable).count();
     let objective = affordable_count as f64;
@@ -1101,7 +1072,7 @@ fn jovian_eval_with_cache(
 
     ScoreResult {
         objective,
-        constraints: vec![affordable_count as f64 - 2.0, giant_spacing, fuel_finite],
+        constraints: vec![affordable_count as f64 - 1.0, giant_spacing, fuel_finite],
     }
 }
 
@@ -1118,8 +1089,8 @@ fn jovian_eval(v: &[f64]) -> ScoreResult {
 }
 
 /// Key names for Jovian Moons JSON serialization.
-const JOVIAN_KEYS: [&str; 11] =
-    ["g1_r", "g2_r", "g1_a", "g2_a", "g1_m", "g2_m", "m1_r", "m2_r", "m1_a", "m2_a", "fuel_frac"];
+const JOVIAN_KEYS: [&str; 10] =
+    ["g1_r", "g2_r", "g1_a", "g2_a", "g1_m", "g2_m", "p1_r", "p2_r", "p1_a", "p2_a"];
 
 /// Parse Jovian Moons parameters from JSON.
 fn parse_jovian_params(json: &str) -> Vec<f64> {
@@ -1181,10 +1152,7 @@ fn optimize_jovian_progress(
     ];
     let problem =
         ConstrainedProblem { bounds: &bounds, constraints: &constraints, scorer: &jovian_eval };
-    let config = ConstrainedConfig {
-        sweep_param: Some(10), // fuel_frac
-        ..ConstrainedConfig::default()
-    };
+    let config = ConstrainedConfig::default();
     let mut progress_cb = |v: &[f64], r: &ScoreResult| {
         let json = jovian_to_json(v);
         on_progress(&json, r);
@@ -1265,8 +1233,8 @@ fn inspect_jovian() -> ScenarioReport {
 
 /// Number of parameters for Triple Giants.
 /// Layout: `[g1_r, g2_r, g3_r, g1_a, g2_a, g3_a, g1_m, g2_m, g3_m,
-///           p1_r, p2_r, p3_r, p1_a, p2_a, p3_a, fuel_frac]`
-const TRIPLE_GIANTS_N_PARAMS: usize = 16;
+///           p1_r, p2_r, p3_r, p1_a, p2_a, p3_a]`
+const TRIPLE_GIANTS_N_PARAMS: usize = 15;
 
 /// Parameter bounds for Triple Giants.
 fn triple_giants_bounds() -> Vec<(f64, f64)> {
@@ -1286,7 +1254,6 @@ fn triple_giants_bounds() -> Vec<(f64, f64)> {
         (0.0, std::f64::consts::TAU), // p1 anomaly
         (0.0, std::f64::consts::TAU), // p2 anomaly
         (0.0, std::f64::consts::TAU), // p3 anomaly
-        (0.3, 0.95),                  // fuel fraction
     ]
 }
 
@@ -1313,7 +1280,6 @@ fn build_triple_giants_system(v: &[f64]) -> (SolarSystem, Ship) {
     let gas_masses = &v[6..9];
     let planet_radii = &v[9..12];
     let planet_anomalies = &v[12..15];
-    let fuel_frac = v[15].clamp(0.3, 0.95);
 
     let gas_names = ["Kronos", "Typhon", "Erebus"];
     let planet_names = ["Outpost Alpha", "Outpost Beta", "Outpost Gamma"];
@@ -1364,13 +1330,11 @@ fn build_triple_giants_system(v: &[f64]) -> (SolarSystem, Ship) {
     }
 
     let system = SolarSystem { bodies, star_mass: STAR_MASS };
-    let mut ship = Ship::new_from_config(&ShipConfig {
+    let ship = Ship::new_from_config(&ShipConfig {
         fuel_fraction: 1.0,
-        engine_level: 3,
-        fuel_tank_level: 3,
+        engine_level: 2,
+        fuel_tank_level: 1,
     });
-    ship.fuel_capacity *= fuel_frac;
-    ship.fuel = ship.fuel_capacity;
 
     (system, ship)
 }
@@ -1443,23 +1407,9 @@ fn triple_giants_eval(v: &[f64]) -> ScoreResult {
 }
 
 /// Key names for Triple Giants JSON serialization.
-const BINARY_KEYS: [&str; 16] = [
-    "g1_r",
-    "g2_r",
-    "g3_r",
-    "g1_a",
-    "g2_a",
-    "g3_a",
-    "g1_m",
-    "g2_m",
-    "g3_m",
-    "p1_r",
-    "p2_r",
-    "p3_r",
-    "p1_a",
-    "p2_a",
-    "p3_a",
-    "fuel_frac",
+const BINARY_KEYS: [&str; 15] = [
+    "g1_r", "g2_r", "g3_r", "g1_a", "g2_a", "g3_a", "g1_m", "g2_m", "g3_m", "p1_r", "p2_r", "p3_r",
+    "p1_a", "p2_a", "p3_a",
 ];
 
 /// Parse Triple Giants parameters from JSON.
@@ -1516,10 +1466,7 @@ fn optimize_triple_giants_progress(
         constraints: &constraints,
         scorer: &triple_giants_eval,
     };
-    let config = ConstrainedConfig {
-        sweep_param: Some(TRIPLE_GIANTS_N_PARAMS - 1),
-        ..ConstrainedConfig::default()
-    };
+    let config = ConstrainedConfig::default();
     let mut progress_cb = |v: &[f64], r: &ScoreResult| {
         let json = binary_to_json(v);
         on_progress(&json, r);
@@ -1599,8 +1546,8 @@ fn inspect_triple_giants() -> ScenarioReport {
 // ---------------------------------------------------------------------------
 
 /// Number of parameters for the Oberth Effect scenario.
-/// Layout: `[jove_r, dest_r, jove_a, dest_a, jove_m, fuel_frac, home_r]`
-const OBERTH_N_PARAMS: usize = 7;
+/// Layout: `[jove_r, dest_r, jove_a, dest_a, jove_m, home_r]`
+const OBERTH_N_PARAMS: usize = 6;
 
 /// Parameter bounds for Oberth Effect.
 fn oberth_bounds() -> Vec<(f64, f64)> {
@@ -1610,7 +1557,6 @@ fn oberth_bounds() -> Vec<(f64, f64)> {
         (0.0, std::f64::consts::TAU), // jove_a: gas giant anomaly
         (0.0, std::f64::consts::TAU), // dest_a: destination anomaly
         (2.0, 10.0),                  // jove_m: gas giant mass (Jupiter masses)
-        (0.3, 0.95),                  // fuel_frac: ship fuel fraction
         (0.7, 2.0),                   // home_r: home planet orbital radius (AU)
     ]
 }
@@ -1630,8 +1576,7 @@ fn build_oberth_system(v: &[f64]) -> (SolarSystem, Ship) {
     let jove_a = v[2];
     let dest_a = v[3];
     let jove_m = v[4];
-    let fuel_frac = v[5].clamp(0.3, 0.95);
-    let home_r = v[6];
+    let home_r = v[5];
 
     let bodies = vec![
         Body {
@@ -1677,13 +1622,11 @@ fn build_oberth_system(v: &[f64]) -> (SolarSystem, Ship) {
     ];
 
     let system = SolarSystem { bodies, star_mass: STAR_MASS };
-    let mut ship = Ship::new_from_config(&ShipConfig {
+    let ship = Ship::new_from_config(&ShipConfig {
         fuel_fraction: 1.0,
         engine_level: 2,
         fuel_tank_level: 1,
     });
-    ship.fuel_capacity *= fuel_frac;
-    ship.fuel = ship.fuel_capacity;
 
     (system, ship)
 }
@@ -1737,8 +1680,7 @@ fn oberth_eval(v: &[f64]) -> ScoreResult {
 }
 
 /// Key names for Oberth Effect JSON serialization.
-const OBERTH_KEYS: [&str; 7] =
-    ["jove_r", "dest_r", "jove_a", "dest_a", "jove_m", "fuel_frac", "home_r"];
+const OBERTH_KEYS: [&str; 6] = ["jove_r", "dest_r", "jove_a", "dest_a", "jove_m", "home_r"];
 
 /// Parse Oberth Effect parameters from JSON.
 fn parse_oberth_params(json: &str) -> Vec<f64> {
@@ -1791,10 +1733,7 @@ fn optimize_oberth_progress(
     let constraints = OBERTH_CONSTRAINT_NAMES.map(|name| Constraint { name });
     let problem =
         ConstrainedProblem { bounds: &bounds, constraints: &constraints, scorer: &oberth_eval };
-    let config = ConstrainedConfig {
-        sweep_param: Some(5), // fuel_frac
-        ..ConstrainedConfig::default()
-    };
+    let config = ConstrainedConfig::default();
     let mut progress_cb = |v: &[f64], r: &ScoreResult| {
         let json = oberth_to_json(v);
         on_progress(&json, r);
@@ -1988,13 +1927,12 @@ pub fn gradient_ascent(
 }
 
 /// Bounds for each parameter during optimization.
-const SLINGSHOT_BOUNDS: [(f64, f64); 6] = [
+const SLINGSHOT_BOUNDS: [(f64, f64); 5] = [
     (1.5, 5.0),                   // jove_dist_au
     (6.0, 20.0),                  // frontier_dist_au
     (0.0, std::f64::consts::TAU), // jove_anomaly
     (0.0, std::f64::consts::TAU), // frontier_anomaly
     (0.5, 10.0),                  // jove_mass_mult
-    (0.3, 0.95),                  // fuel_fraction
 ];
 
 /// Random search: perturb or randomize parameters, keeping the best score.
@@ -2051,11 +1989,8 @@ pub fn sweep_parameter(
 
 /// Run the slingshot optimizer starting from the given parameters.
 ///
-/// Two-phase search:
-/// 1. Random search — try random parameter combinations (50% perturbation
-///    from current best, 50% uniform random) to explore the landscape.
-/// 2. Fuel fraction sweep — for the best geometry, sweep fuel fraction
-///    to maximize the margin between slingshot and direct affordability.
+/// Random search — try random parameter combinations (50% perturbation
+/// from current best, 50% uniform random) to explore the landscape.
 pub fn optimize_slingshot(initial: &ScenarioParams, max_evals: usize) -> ScenarioParams {
     optimize_with_scorer(initial, max_evals, &slingshot_score_vec)
 }
@@ -2069,11 +2004,6 @@ fn optimize_with_scorer(
     let mut best_score = score_fn(&best);
 
     random_search(&mut best, &mut best_score, &SLINGSHOT_BOUNDS, max_evals, score_fn);
-
-    let fi = 5; // fuel_fraction index
-    let (lo, hi) = SLINGSHOT_BOUNDS[fi];
-    let sweep_steps = max_evals.min(20);
-    sweep_parameter(&mut best, &mut best_score, fi, lo, hi, sweep_steps, score_fn);
 
     ScenarioParams::from_vec(&best)
 }
@@ -2090,7 +2020,6 @@ mod tests {
             jove_anomaly: 1.23,
             frontier_anomaly: 4.56,
             jove_mass_mult: 3.0,
-            fuel_fraction: 0.65,
         };
         let json = params.to_json();
         let parsed = ScenarioParams::parse(&json);
@@ -2099,7 +2028,6 @@ mod tests {
         assert!((parsed.jove_anomaly - 1.23).abs() < 1e-4);
         assert!((parsed.frontier_anomaly - 4.56).abs() < 1e-4);
         assert!((parsed.jove_mass_mult - 3.0).abs() < 1e-4);
-        assert!((parsed.fuel_fraction - 0.65).abs() < 1e-4);
     }
 
     #[test]
@@ -2108,7 +2036,7 @@ mod tests {
         let v = params.to_vec();
         let restored = ScenarioParams::from_vec(&v);
         assert!((restored.jove_dist_au - params.jove_dist_au).abs() < 1e-10);
-        assert!((restored.fuel_fraction - params.fuel_fraction).abs() < 1e-10);
+        assert!((restored.jove_mass_mult - params.jove_mass_mult).abs() < 1e-10);
     }
 
     #[test]
@@ -2117,8 +2045,7 @@ mod tests {
         // Should match the data file values
         assert!(params.jove_dist_au > 1.0);
         assert!(params.frontier_dist_au > 5.0);
-        assert!(params.fuel_fraction > 0.0);
-        assert!(params.fuel_fraction < 1.0);
+        assert!(params.jove_mass_mult > 0.0);
     }
 
     #[test]
@@ -2150,7 +2077,7 @@ mod tests {
 
     #[test]
     fn test_slingshot_bounds() {
-        assert_eq!(SLINGSHOT_BOUNDS.len(), 6);
+        assert_eq!(SLINGSHOT_BOUNDS.len(), 5);
         for (lo, hi) in &SLINGSHOT_BOUNDS {
             assert!(lo < hi);
         }
@@ -2186,11 +2113,11 @@ mod tests {
 
     #[test]
     fn test_optimize_with_scorer() {
-        // Mock scorer: peaks at fuel_fraction=0.7 (index 5)
-        let scorer = |v: &[f64]| -(v[5] - 0.7).powi(2);
+        // Mock scorer: peaks at jove_mass_mult=5.0 (index 4)
+        let scorer = |v: &[f64]| -(v[4] - 5.0).powi(2);
         let initial = ScenarioParams::default();
         let result = optimize_with_scorer(&initial, 5, &scorer);
-        assert!(result.fuel_fraction > 0.0);
+        assert!(result.jove_mass_mult > 0.0);
     }
 
     #[test]
@@ -2441,13 +2368,13 @@ mod tests {
     fn test_jovian_build_system() {
         let params = load_jovian_params();
         let (system, ship) = build_jovian_system(&params);
-        // 1 star + 2 gas giants + 2 moons = 5 bodies
+        // 1 star + 2 gas giants + 2 planets = 5 bodies
         assert_eq!(system.bodies.len(), 5);
         assert_eq!(system.bodies[0].body_type, BodyType::Star);
         assert_eq!(system.bodies[1].body_type, BodyType::GasGiant);
-        assert_eq!(system.bodies[3].body_type, BodyType::GasGiant);
+        assert_eq!(system.bodies[2].body_type, BodyType::GasGiant);
         assert!(ship.fuel > 0.0);
-        // 2 inhabited moons
+        // 2 inhabited planets
         assert_eq!(system.inhabited_indices().len(), 2);
     }
 
