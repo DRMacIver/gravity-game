@@ -50,9 +50,9 @@ pub fn scenarios() -> Vec<Scenario> {
         Scenario {
             id: "oberth_effect",
             name: "Oberth Effect",
-            description: "A hot Jupiter close to the star provides a deep gravity well. \
-                           Use a powered flyby to reach the outer system — direct transfer \
-                           is too expensive, but an Oberth burn at periapsis makes it affordable.",
+            description: "A massive gas giant provides a deep gravity well. \
+                           Direct transfer to the outer system is too expensive, but \
+                           a powered flyby with an Oberth burn at periapsis makes it affordable.",
             build: build_oberth_scenario,
         },
     ]
@@ -66,12 +66,14 @@ pub fn build_slingshot_scenario() -> Game {
     let params = load_slingshot_params();
     let (system, _ship) = build_system_from_params(&params);
 
-    let ship_config =
-        ShipConfig { fuel_fraction: params.fuel_fraction, engine_level: 2, fuel_tank_level: 1 };
+    let ship_config = ShipConfig { fuel_fraction: 1.0, engine_level: 2, fuel_tank_level: 1 };
 
     let config = GameConfig { seed: 999, world: WorldConfig::default(), ship: ship_config };
 
     let mut game = Game::new_scenario(config, system);
+    // Scale capacity to match evaluator — ship always starts full
+    game.ship.fuel_capacity *= params.fuel_fraction;
+    game.ship.fuel = game.ship.fuel_capacity;
 
     // Wider zoom for the system (10 AU extent)
     game.camera = Camera::new();
@@ -85,11 +87,13 @@ pub fn build_slingshot_scenario() -> Game {
 pub fn build_grand_tour_scenario() -> Game {
     let (system, _ship, fuel_fraction) = build_grand_tour_from_data();
 
-    let ship_config = ShipConfig { fuel_fraction, engine_level: 2, fuel_tank_level: 2 };
+    let ship_config = ShipConfig { fuel_fraction: 1.0, engine_level: 2, fuel_tank_level: 2 };
 
     let config = GameConfig { seed: 998, world: WorldConfig::default(), ship: ship_config };
 
     let mut game = Game::new_scenario(config, system);
+    game.ship.fuel_capacity *= fuel_fraction;
+    game.ship.fuel = game.ship.fuel_capacity;
 
     // Wide zoom for 9-planet system (30 AU extent)
     game.camera = Camera::new();
@@ -101,17 +105,15 @@ pub fn build_grand_tour_scenario() -> Game {
 
 /// Build the Jovian Moons scenario.
 pub fn build_jovian_moons_scenario() -> Game {
-    let (system, ship) = build_jovian_from_data();
+    let (system, data_ship) = build_jovian_from_data();
 
-    let ship_config = ShipConfig {
-        fuel_fraction: ship.fuel / ship.fuel_capacity,
-        engine_level: 3,
-        fuel_tank_level: 3,
-    };
+    let ship_config = ShipConfig { fuel_fraction: 1.0, engine_level: 3, fuel_tank_level: 3 };
 
     let config = GameConfig { seed: 997, world: WorldConfig::default(), ship: ship_config };
 
     let mut game = Game::new_scenario(config, system);
+    game.ship.fuel_capacity = data_ship.fuel_capacity;
+    game.ship.fuel = game.ship.fuel_capacity;
 
     // Zoom for the outer giant
     game.camera = Camera::new();
@@ -123,17 +125,15 @@ pub fn build_jovian_moons_scenario() -> Game {
 
 /// Build the Binary Chaos scenario.
 pub fn build_binary_chaos_scenario() -> Game {
-    let (system, ship) = build_binary_from_data();
+    let (system, data_ship) = build_binary_from_data();
 
-    let ship_config = ShipConfig {
-        fuel_fraction: ship.fuel / ship.fuel_capacity,
-        engine_level: 3,
-        fuel_tank_level: 3,
-    };
+    let ship_config = ShipConfig { fuel_fraction: 1.0, engine_level: 3, fuel_tank_level: 3 };
 
     let config = GameConfig { seed: 996, world: WorldConfig::default(), ship: ship_config };
 
     let mut game = Game::new_scenario(config, system);
+    game.ship.fuel_capacity = data_ship.fuel_capacity;
+    game.ship.fuel = game.ship.fuel_capacity;
 
     // Wide zoom for outer planets (25+ AU extent)
     game.camera = Camera::new();
@@ -145,17 +145,15 @@ pub fn build_binary_chaos_scenario() -> Game {
 
 /// Build the Oberth Effect scenario.
 pub fn build_oberth_scenario() -> Game {
-    let (system, ship) = build_oberth_from_data();
+    let (system, data_ship) = build_oberth_from_data();
 
-    let ship_config = ShipConfig {
-        fuel_fraction: ship.fuel / ship.fuel_capacity,
-        engine_level: 2,
-        fuel_tank_level: 1,
-    };
+    let ship_config = ShipConfig { fuel_fraction: 1.0, engine_level: 2, fuel_tank_level: 1 };
 
     let config = GameConfig { seed: 995, world: WorldConfig::default(), ship: ship_config };
 
     let mut game = Game::new_scenario(config, system);
+    game.ship.fuel_capacity = data_ship.fuel_capacity;
+    game.ship.fuel = game.ship.fuel_capacity;
 
     // Wide zoom for the outer destination (~12-20 AU)
     game.camera = Camera::new();
@@ -176,6 +174,20 @@ mod tests {
             assert!(game.docked_at.is_some());
             assert!(!game.system.bodies.is_empty());
             assert!(!game.system.inhabited_indices().is_empty());
+        }
+    }
+
+    #[test]
+    fn test_all_scenarios_start_with_full_fuel() {
+        for scenario in scenarios() {
+            let game = (scenario.build)();
+            assert!(
+                (game.ship.fuel - game.ship.fuel_capacity).abs() < 1e-6,
+                "scenario '{}' starts with {:.0}/{:.0} fuel",
+                scenario.id,
+                game.ship.fuel,
+                game.ship.fuel_capacity,
+            );
         }
     }
 

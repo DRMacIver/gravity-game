@@ -154,13 +154,17 @@ fn identify_flyby_candidates_analytical(
         .iter()
         .enumerate()
         .filter(|(i, b)| {
-            *i != 0
-                && *i != from_idx
+            *i != from_idx
                 && *i != to_idx
-                && matches!(b.body_type, BodyType::GasGiant | BodyType::IceGiant)
-                && {
-                    let r = system.approx_star_distance(*i).max(1.0);
-                    r >= r_min && r <= r_max
+                && match b.body_type {
+                    // Star is always a flyby candidate (solar Oberth maneuver).
+                    BodyType::Star => true,
+                    // Gas/ice giants within the travel band.
+                    BodyType::GasGiant | BodyType::IceGiant => {
+                        let r = system.approx_star_distance(*i).max(1.0);
+                        r >= r_min && r <= r_max
+                    }
+                    _ => false,
                 }
         })
         .map(|(i, _)| i)
@@ -424,8 +428,22 @@ fn sample_single_flyby_transfers(
 
             let ship_pos = system.body_position(from_idx, t_depart);
             let ship_vel = departure_velocity(system, from_idx, t_depart);
-            let flyby_pos = system.body_position(via_idx, t_flyby);
             let target_pos = system.body_position(to_idx, t_arrive);
+
+            // For the star, the Lambert solver can't target the origin (it's the
+            // focus of all orbits). Instead, sample a perihelion point at a small
+            // radius from the origin in a quasi-random direction.
+            let (flyby_pos, flyby_state_vel) = if via_body.body_type == crate::world::BodyType::Star
+            {
+                let s3 = (sample as f64 * phi.powi(4)).fract();
+                let angle = s3 * std::f64::consts::TAU;
+                let r_peri = via_body.radius * 3.0;
+                (DVec2::new(r_peri * angle.cos(), r_peri * angle.sin()), DVec2::ZERO)
+            } else {
+                let pos = system.body_position(via_idx, t_flyby);
+                let vel = departure_velocity(system, via_idx, t_flyby);
+                (pos, vel)
+            };
 
             // Leg 1: ship → flyby (UV solver)
             let (v1_dep, v1_arr) = solve_lambert_fast(system.star_mass, ship_pos, flyby_pos, tof1)?;
@@ -435,7 +453,6 @@ fn sample_single_flyby_transfers(
                 solve_lambert_fast(system.star_mass, flyby_pos, target_pos, tof2)?;
 
             // Flyby feasibility: V-infinity conservation + bending angle
-            let flyby_state_vel = departure_velocity(system, via_idx, t_flyby);
             let v_inf_in = v1_arr - flyby_state_vel;
             let v_inf_out = v2_dep - flyby_state_vel;
             let v_inf_in_mag = v_inf_in.length();
@@ -2153,5 +2170,90 @@ mod tests {
         assign_labels(&mut options2, &system, &labels);
         assert!(!options2[0].label.contains("(Oberth)"));
         assert!(options2[0].label.contains("Giant"));
+    }
+
+    #[test]
+    fn test_star_is_flyby_candidate() {
+        let system = flyby_system();
+        let config = coverage_config();
+        // Transfer from Origin (1) to Dest (3): star should be among candidates
+        let candidates = identify_flyby_candidates_analytical(&system, 1, 3, &config);
+        assert!(candidates.contains(&0), "star should be a flyby candidate");
+        // Giant (2) should also be a candidate
+        assert!(candidates.contains(&2));
+    }
+
+    #[test]
+    fn test_star_flyby_sampling_produces_candidates() {
+        // System with just Star + 2 planets (no gas giant). The star is the
+        // only flyby candidate, exercising the solar Oberth code path.
+        use crate::orbit::OrbitalElements;
+        use crate::world::{Body, BodyType};
+
+        let star_mass = 1.989e30;
+        let bodies = vec![
+            Body {
+                name: "Star".into(),
+                mass: star_mass,
+                radius: 7e8,
+                body_type: BodyType::Star,
+                parent: None,
+                orbit: None,
+                inhabited: false,
+                settlement: None,
+            },
+            Body {
+                name: "Home".into(),
+                mass: 6e24,
+                radius: 6e6,
+                body_type: BodyType::Rocky,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(AU, 0.0, star_mass)),
+                inhabited: true,
+                settlement: None,
+            },
+            Body {
+                name: "Far".into(),
+                mass: 6e24,
+                radius: 6e6,
+                body_type: BodyType::Rocky,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(14.0 * AU, 0.0, star_mass)),
+                inhabited: true,
+                settlement: None,
+            },
+        ];
+        let system = SolarSystem { bodies, star_mass };
+        let mut ship = well_fueled_ship();
+        ship.exhaust_velocity = 500_000.0;
+
+        let config = PlannerConfig {
+            n_single_flyby: 500,
+            min_tof: 3600.0,
+            horizon: 86_400.0 * 365.0 * 15.0,
+            propagation_dt: 3600.0,
+            ephemeris_dt: 3600.0,
+            ..coverage_config()
+        };
+
+        let candidates = identify_flyby_candidates_analytical(&system, 1, 2, &config);
+        assert_eq!(candidates, vec![0], "only the star should be a candidate");
+
+        let mut frontier = ParetoFrontier::new();
+        let flyby_candidates = sample_single_flyby_transfers(
+            &system,
+            &ship,
+            1,
+            2,
+            0,
+            0.0,
+            config.horizon,
+            &mut frontier,
+            &config,
+        );
+        assert!(
+            !flyby_candidates.is_empty(),
+            "solar flyby should produce at least some candidates"
+        );
     }
 }

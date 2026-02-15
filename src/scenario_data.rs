@@ -178,11 +178,15 @@ pub fn build_system_from_params(params: &ScenarioParams) -> (SolarSystem, Ship) 
     ];
 
     let system = SolarSystem { bodies, star_mass: STAR_MASS };
-    let ship = Ship::new_from_config(&ShipConfig {
-        fuel_fraction: params.fuel_fraction,
+    let mut ship = Ship::new_from_config(&ShipConfig {
+        fuel_fraction: 1.0,
         engine_level: 2,
         fuel_tank_level: 1,
     });
+    // Scale capacity by fuel_fraction — the optimizer tunes this to control
+    // affordability thresholds. Ship always starts full (fuel == capacity).
+    ship.fuel_capacity *= params.fuel_fraction;
+    ship.fuel = ship.fuel_capacity;
 
     (system, ship)
 }
@@ -734,8 +738,13 @@ fn build_grand_tour_system(v: &[f64]) -> (SolarSystem, Ship) {
     }
 
     let system = SolarSystem { bodies, star_mass: STAR_MASS };
-    let ship =
-        Ship::new_from_config(&ShipConfig { fuel_fraction, engine_level: 2, fuel_tank_level: 2 });
+    let mut ship = Ship::new_from_config(&ShipConfig {
+        fuel_fraction: 1.0,
+        engine_level: 2,
+        fuel_tank_level: 2,
+    });
+    ship.fuel_capacity *= fuel_fraction;
+    ship.fuel = ship.fuel_capacity;
 
     (system, ship)
 }
@@ -1055,11 +1064,13 @@ fn build_jovian_system(v: &[f64]) -> (SolarSystem, Ship) {
     ];
 
     let system = SolarSystem { bodies, star_mass: STAR_MASS };
-    let ship = Ship::new_from_config(&ShipConfig {
-        fuel_fraction: fuel_frac,
+    let mut ship = Ship::new_from_config(&ShipConfig {
+        fuel_fraction: 1.0,
         engine_level: 3,
         fuel_tank_level: 3,
     });
+    ship.fuel_capacity *= fuel_frac;
+    ship.fuel = ship.fuel_capacity;
 
     (system, ship)
 }
@@ -1353,11 +1364,13 @@ fn build_binary_system(v: &[f64]) -> (SolarSystem, Ship) {
     }
 
     let system = SolarSystem { bodies, star_mass: STAR_MASS };
-    let ship = Ship::new_from_config(&ShipConfig {
-        fuel_fraction: fuel_frac,
+    let mut ship = Ship::new_from_config(&ShipConfig {
+        fuel_fraction: 1.0,
         engine_level: 3,
         fuel_tank_level: 3,
     });
+    ship.fuel_capacity *= fuel_frac;
+    ship.fuel = ship.fuel_capacity;
 
     (system, ship)
 }
@@ -1589,11 +1602,11 @@ const OBERTH_N_PARAMS: usize = 7;
 /// Parameter bounds for Oberth Effect.
 fn oberth_bounds() -> Vec<(f64, f64)> {
     vec![
-        (0.05, 0.5),                  // jove_r: Hot Jupiter orbital radius (AU) — close to star
-        (8.0, 20.0),                  // dest_r: destination orbital radius (AU) — far out
-        (0.0, std::f64::consts::TAU), // jove_a: Hot Jupiter anomaly
+        (1.5, 5.0),                   // jove_r: gas giant orbital radius (AU)
+        (8.0, 20.0),                  // dest_r: destination orbital radius (AU)
+        (0.0, std::f64::consts::TAU), // jove_a: gas giant anomaly
         (0.0, std::f64::consts::TAU), // dest_a: destination anomaly
-        (2.0, 10.0),                  // jove_m: Hot Jupiter mass (Jupiter masses)
+        (2.0, 10.0),                  // jove_m: gas giant mass (Jupiter masses)
         (0.3, 0.95),                  // fuel_frac: ship fuel fraction
         (0.7, 2.0),                   // home_r: home planet orbital radius (AU)
     ]
@@ -1604,7 +1617,10 @@ const OBERTH_CONSTRAINT_NAMES: [&str; 2] = ["oberth_affordable", "direct_unaffor
 
 /// Build an Oberth Effect system from parameters.
 ///
-/// System: Star + Home (rocky, inhabited) + Hot Jupiter (gas giant) + Far Destination (rocky, inhabited).
+/// System: Star + Home (rocky, inhabited) + Gas Giant + Far Destination (rocky, inhabited).
+/// The ship uses a powered flyby at the gas giant's periapsis to reach the
+/// outer system — direct transfer costs too much fuel, but an Oberth burn
+/// at periapsis makes it affordable.
 fn build_oberth_system(v: &[f64]) -> (SolarSystem, Ship) {
     let jove_r = v[0];
     let dest_r = v[1];
@@ -1636,7 +1652,7 @@ fn build_oberth_system(v: &[f64]) -> (SolarSystem, Ship) {
             settlement: Some(SettlementType::Colony),
         },
         Body {
-            name: "Inferno".to_string(),
+            name: "Titan".to_string(),
             mass: JUPITER_MASS * jove_m.max(0.1),
             radius: 7e7,
             body_type: BodyType::GasGiant,
@@ -1658,21 +1674,23 @@ fn build_oberth_system(v: &[f64]) -> (SolarSystem, Ship) {
     ];
 
     let system = SolarSystem { bodies, star_mass: STAR_MASS };
-    let ship = Ship::new_from_config(&ShipConfig {
-        fuel_fraction: fuel_frac,
+    let mut ship = Ship::new_from_config(&ShipConfig {
+        fuel_fraction: 1.0,
         engine_level: 2,
         fuel_tank_level: 1,
     });
+    ship.fuel_capacity *= fuel_frac;
+    ship.fuel = ship.fuel_capacity;
 
     (system, ship)
 }
 
 /// Evaluate the Oberth Effect scenario.
 ///
-/// Objective: fuel savings `(direct_fuel - sling_fuel) / ship_fuel` (maximize).
+/// Objective: fuel savings `(direct_fuel - solar_sling_fuel) / ship_fuel` (maximize).
 ///
 /// Constraints (g >= 0):
-///   0. `oberth_affordable`: slingshot via Hot Jupiter is affordable
+///   0. `oberth_affordable`: solar slingshot is affordable
 ///   1. `direct_unaffordable`: direct transfer costs more than ship fuel
 fn oberth_eval_with_cache(
     system: &SolarSystem,
@@ -1700,7 +1718,7 @@ fn oberth_eval_with_cache(
     ScoreResult {
         objective: (d - s) / ship.fuel,
         constraints: vec![
-            ship.fuel - s, // oberth_affordable: slingshot is cheaper than ship fuel
+            ship.fuel - s, // oberth_affordable: solar slingshot is cheaper than ship fuel
             d - ship.fuel, // direct_unaffordable: direct costs more than ship fuel
         ],
     }
@@ -2541,7 +2559,7 @@ mod tests {
     fn test_oberth_build_system() {
         let params = load_oberth_params();
         let (system, ship) = build_oberth_system(&params);
-        // 1 star + 1 home + 1 hot jupiter + 1 destination = 4 bodies
+        // 1 star + 1 home + 1 gas giant + 1 destination = 4 bodies
         assert_eq!(system.bodies.len(), 4);
         assert_eq!(system.bodies[0].body_type, BodyType::Star);
         assert_eq!(system.bodies[2].body_type, BodyType::GasGiant);
@@ -2577,5 +2595,74 @@ mod tests {
         assert_eq!(report.scenario_name, "oberth_effect");
         assert_eq!(report.bodies.len(), 4);
         assert_eq!(report.constraint_status.len(), 2);
+    }
+
+    // --- Constraint verification tests ---
+    // These verify that optimized scenario parameters produce feasible results.
+    // No hardcoded parameters — everything comes from scenario code and data files.
+
+    #[test]
+    fn test_slingshot_constraints_feasible() {
+        let params = load_slingshot_params();
+        let (_, ship) = build_system_from_params(&params);
+        // Ship must start with full fuel
+        assert!((ship.fuel - ship.fuel_capacity).abs() < 1e-6);
+        let result = slingshot_eval(&params.to_vec());
+        for (i, (c, &val)) in
+            SLINGSHOT_CONSTRAINTS.iter().zip(result.constraints.iter()).enumerate()
+        {
+            assert!(val >= 0.0, "slingshot constraint '{}' (#{i}) violated: {val:.1}", c.name);
+        }
+    }
+
+    #[test]
+    fn test_grand_tour_constraints_feasible() {
+        let params = load_grand_tour_params();
+        let (_, ship) = build_grand_tour_system(&params);
+        assert!((ship.fuel - ship.fuel_capacity).abs() < 1e-6);
+        let result = grand_tour_eval(&params);
+        let cs = grand_tour_constraints();
+        for (i, (c, &val)) in cs.iter().zip(result.constraints.iter()).enumerate() {
+            assert!(val >= 0.0, "grand_tour constraint '{}' (#{i}) violated: {val:.1}", c.name);
+        }
+    }
+
+    #[test]
+    fn test_jovian_constraints_feasible() {
+        let params = load_jovian_params();
+        let (_, ship) = build_jovian_system(&params);
+        assert!((ship.fuel - ship.fuel_capacity).abs() < 1e-6);
+        let result = jovian_eval(&params);
+        for (i, (&name, &val)) in
+            JOVIAN_CONSTRAINT_NAMES.iter().zip(result.constraints.iter()).enumerate()
+        {
+            assert!(val >= 0.0, "jovian constraint '{name}' (#{i}) violated: {val:.1}");
+        }
+    }
+
+    #[test]
+    fn test_binary_constraints_feasible() {
+        let params = load_binary_params();
+        let (_, ship) = build_binary_system(&params);
+        assert!((ship.fuel - ship.fuel_capacity).abs() < 1e-6);
+        let result = binary_eval(&params);
+        for (i, (&name, &val)) in
+            BINARY_CONSTRAINT_NAMES.iter().zip(result.constraints.iter()).enumerate()
+        {
+            assert!(val >= 0.0, "binary constraint '{name}' (#{i}) violated: {val:.1}");
+        }
+    }
+
+    #[test]
+    fn test_oberth_constraints_feasible() {
+        let params = load_oberth_params();
+        let (_, ship) = build_oberth_system(&params);
+        assert!((ship.fuel - ship.fuel_capacity).abs() < 1e-6);
+        let result = oberth_eval(&params);
+        for (i, (&name, &val)) in
+            OBERTH_CONSTRAINT_NAMES.iter().zip(result.constraints.iter()).enumerate()
+        {
+            assert!(val >= 0.0, "oberth constraint '{name}' (#{i}) violated: {val:.1}");
+        }
     }
 }
