@@ -828,6 +828,9 @@ impl Game {
         if matches!(self.state, GameState::TransferSelect { .. }) {
             self.state = GameState::Docked;
             self.clear_highlight();
+            self.planned_route = None;
+            self.fastest_route = None;
+            self.cheapest_route = None;
         }
     }
 
@@ -1772,8 +1775,15 @@ mod tests {
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
         setup_game_in_transfer_select(&mut g, dest);
+        // Simulate having a planned route (as happens when no affordable direct option)
+        g.planned_route = Some(Route::from_remaining(vec![]));
+        g.fastest_route = Some(Route::from_remaining(vec![]));
+        g.cheapest_route = Some(Route::from_remaining(vec![]));
         g.cancel_transfer();
         assert!(matches!(g.state, GameState::Docked));
+        assert!(g.planned_route.is_none());
+        assert!(g.fastest_route.is_none());
+        assert!(g.cheapest_route.is_none());
     }
 
     #[test]
