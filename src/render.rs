@@ -589,9 +589,6 @@ fn handle_body_click(game: &mut Game, closest_idx: Option<usize>) {
 
 struct LabelPlacement {
     body_idx: usize,
-    body_x: f32,
-    body_y: f32,
-    body_radius: f32,
     text: String,
     text_w: f32,
     text_h: f32,
@@ -719,9 +716,6 @@ fn draw_system_map(game: &mut Game) {
             let dims = measure_text(&body.name, game_font(), FONT_INTRO_BODY as u16, 1.0);
             labels.push(LabelPlacement {
                 body_idx: i,
-                body_x: bx,
-                body_y: by,
-                body_radius: size,
                 text: body.name.clone(),
                 text_w: dims.width,
                 text_h: dims.height,
@@ -732,37 +726,10 @@ fn draw_system_map(game: &mut Game) {
         }
     }
 
-    // De-overlap labels: sort by y, push overlapping labels down
-    labels.sort_by(|a, b| a.label_y.partial_cmp(&b.label_y).unwrap_or(std::cmp::Ordering::Equal));
-    for i in 1..labels.len() {
-        for j in 0..i {
-            let gap = 2.0;
-            let overlap = (labels[j].label_y + labels[j].text_h + gap) - labels[i].label_y;
-            let x_overlap = labels[i].label_x < labels[j].label_x + labels[j].text_w + 4.0
-                && labels[j].label_x < labels[i].label_x + labels[i].text_w + 4.0;
-            if overlap > 0.0 && x_overlap {
-                labels[i].label_y += overlap;
-            }
-        }
-    }
-
-    // Draw labels with leader lines and store rects for click detection
+    // Draw labels (no de-overlap — labels smoothly track their body)
     game.label_rects.clear();
     for label in &labels {
         bold_text(&label.text, label.label_x, label.label_y, FONT_INTRO_BODY, label.color);
-        // Leader line from label to body if displaced significantly
-        let displacement = (label.label_y - (label.body_y + 4.0)).abs();
-        if displacement > 10.0 {
-            let line_color = Color::new(label.color.r, label.color.g, label.color.b, 0.4);
-            draw_line(
-                label.label_x - 2.0,
-                label.text_h.mul_add(-0.5, label.label_y),
-                label.body_x + label.body_radius + 2.0,
-                label.body_y,
-                1.0,
-                line_color,
-            );
-        }
         game.label_rects.push((
             label.body_idx,
             label.label_x,
