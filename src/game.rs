@@ -325,7 +325,6 @@ pub struct Game {
     pub docked_at: Option<usize>,
     pub selected_body: Option<usize>,
     pub notifications: Vec<Notification>,
-    pub arrival_timer: f64,
     pub rng: Rng,
     /// Currently open modal window (rendered over the map).
     pub active_modal: Option<Modal>,
@@ -354,6 +353,41 @@ pub struct Game {
     /// Camera follow target. None = free roam, Some = locked to body/ship.
     /// Automatically cleared on pan (WASD, mouse drag).
     pub camera_follow: Option<CameraFollow>,
+}
+
+/// Pick a sensible time warp so the transit takes 10–90 real-time seconds.
+///
+/// Rounds the warp factor to a "nice" number (1, 2, 5, 10, 20, 50, …).
+fn transit_time_warp(travel_time: f64) -> f64 {
+    // Target: transit lasts between 10 and 90 real seconds
+    let ideal_seconds = travel_time / 30.0; // aim for ~30s real-time
+    let warp = if ideal_seconds < 10.0 {
+        travel_time / 10.0 // at least 10 real-time seconds
+    } else if ideal_seconds > 90.0 {
+        travel_time / 90.0 // at most 90 real-time seconds
+    } else {
+        travel_time / 30.0
+    };
+    round_to_nice(warp).max(1.0)
+}
+
+/// Round to the nearest "nice" number: 1, 2, 5, 10, 20, 50, 100, …
+fn round_to_nice(x: f64) -> f64 {
+    if x <= 1.0 {
+        return 1.0;
+    }
+    let magnitude = 10_f64.powf(x.log10().floor());
+    let residual = x / magnitude;
+    let nice = if residual < 1.5 {
+        1.0
+    } else if residual < 3.5 {
+        2.0
+    } else if residual < 7.5 {
+        5.0
+    } else {
+        10.0
+    };
+    nice * magnitude
 }
 
 #[allow(missing_docs)]
@@ -398,7 +432,7 @@ impl Game {
             docked_at: Some(start),
             selected_body: None,
             notifications: Vec::new(),
-            arrival_timer: 0.0,
+
             rng,
             active_modal: None,
             drag: DragState::new(),
@@ -453,7 +487,7 @@ impl Game {
             docked_at: Some(start),
             selected_body: None,
             notifications: Vec::new(),
-            arrival_timer: 0.0,
+
             rng,
             active_modal: None,
             drag: DragState::new(),
@@ -499,11 +533,6 @@ impl Game {
         self.notifications.retain(|n| n.remaining > 0.0);
         for n in &mut self.notifications {
             n.remaining -= dt;
-        }
-
-        // Tick arrival timer
-        if self.arrival_timer > 0.0 {
-            self.arrival_timer -= dt;
         }
 
         if self.paused {
@@ -623,7 +652,6 @@ impl Game {
                 self.time_warp = self.default_time_warp();
                 let name = self.system.bodies[dest].name.clone();
                 self.notify(format!("Arrived at {name}"), NotificationLevel::Success, 5.0);
-                self.arrival_timer = 2.0;
                 let is_new = self.stats.bodies_visited.insert(dest);
                 if is_new {
                     self.notify(format!("Discovered {name}!"), NotificationLevel::Info, 4.0);
@@ -866,8 +894,7 @@ impl Game {
                     self.docked_at = None;
                     self.paused = false;
                     self.camera_follow = Some(CameraFollow::Ship);
-                    let min_warp = travel_time / 60.0;
-                    self.time_warp = self.time_warp.max(min_warp);
+                    self.time_warp = transit_time_warp(travel_time);
                     self.clear_highlight();
                     self.notify(format!("Departing for {dest_name}"), NotificationLevel::Info, 3.0);
                 }
@@ -1482,6 +1509,59 @@ mod tests {
         assert!(g.default_time_warp() > 0.0);
     }
 
+    // === transit_time_warp / round_to_nice ===
+
+    #[test]
+    fn round_to_nice_values() {
+        assert!((round_to_nice(0.5) - 1.0).abs() < f64::EPSILON);
+        assert!((round_to_nice(1.0) - 1.0).abs() < f64::EPSILON);
+        assert!((round_to_nice(1.4) - 1.0).abs() < f64::EPSILON);
+        assert!((round_to_nice(1.6) - 2.0).abs() < f64::EPSILON);
+        assert!((round_to_nice(3.0) - 2.0).abs() < f64::EPSILON);
+        assert!((round_to_nice(4.0) - 5.0).abs() < f64::EPSILON);
+        assert!((round_to_nice(7.0) - 5.0).abs() < f64::EPSILON);
+        assert!((round_to_nice(8.0) - 10.0).abs() < f64::EPSILON);
+        assert!((round_to_nice(12.0) - 10.0).abs() < f64::EPSILON);
+        assert!((round_to_nice(15.0) - 20.0).abs() < f64::EPSILON);
+        assert!((round_to_nice(35.0) - 50.0).abs() < f64::EPSILON);
+        assert!((round_to_nice(80.0) - 100.0).abs() < f64::EPSILON);
+        assert!((round_to_nice(500.0) - 500.0).abs() < f64::EPSILON);
+        assert!((round_to_nice(3500.0) - 5000.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn transit_time_warp_short_trip() {
+        // 30 seconds travel → warp should be small, trip takes ~10s
+        let warp = transit_time_warp(30.0);
+        let real_seconds = 30.0 / warp;
+        assert!(real_seconds >= 9.0);
+        assert!(real_seconds <= 31.0);
+    }
+
+    #[test]
+    fn transit_time_warp_medium_trip() {
+        // 1 hour = 3600s → should take ~30s
+        let warp = transit_time_warp(3600.0);
+        let real_seconds = 3600.0 / warp;
+        assert!(real_seconds >= 9.0);
+        assert!(real_seconds <= 91.0);
+    }
+
+    #[test]
+    fn transit_time_warp_long_trip() {
+        // 1 year = ~31.5M seconds → should take ≤90s
+        let warp = transit_time_warp(365.25 * 86_400.0);
+        let real_seconds = 365.25 * 86_400.0 / warp;
+        assert!(real_seconds <= 91.0);
+        assert!(real_seconds >= 9.0);
+    }
+
+    #[test]
+    fn transit_time_warp_is_at_least_one() {
+        // Very short trip (1 second) → warp should be 1.0
+        assert!((transit_time_warp(1.0) - 1.0).abs() < f64::EPSILON);
+    }
+
     // === update() ===
 
     #[test]
@@ -1516,14 +1596,6 @@ mod tests {
     }
 
     #[test]
-    fn update_arrival_timer() {
-        let mut g = Game::new(42);
-        g.arrival_timer = 3.0;
-        g.update(1.0);
-        assert!(g.arrival_timer < 3.0);
-    }
-
-    #[test]
     fn update_ages_player() {
         let mut g = Game::new(42);
         g.paused = false;
@@ -1544,7 +1616,6 @@ mod tests {
         assert!(matches!(g.state, GameState::Docked));
         assert_eq!(g.docked_at, Some(to));
         assert!(g.paused);
-        assert!(g.arrival_timer > 0.0);
     }
 
     #[test]

@@ -809,7 +809,6 @@ async fn phase_arrival(screenshots: &mut Vec<Snapshot>) {
     // Simulate arrival by setting state directly (no physics needed)
     game.docked_at = Some(dest);
     game.state = GameState::Docked;
-    game.arrival_timer = 2.0;
     game.notify("Arrived at destination", NotificationLevel::Success, 5.0);
 
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
@@ -1708,15 +1707,6 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &cancel_input);
     capture_screenshot(screenshots, "u_transfer_cancel");
-    next_frame().await;
-
-    // (m) Arrival summary with docked_at=None and arrival_timer > 0
-    game.state = GameState::Docked;
-    game.docked_at = None;
-    game.arrival_timer = 2.0;
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &InputState::empty(0.016));
-    capture_screenshot(screenshots, "u_arrival_no_dock");
     next_frame().await;
 
     // Restore dock

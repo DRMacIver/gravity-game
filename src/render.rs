@@ -1973,49 +1973,6 @@ fn draw_hud(game: &Game) {
     bold_text("[O] Options  [Esc] Menu", help_x, 68.0, FONT_BODY, DIM_TEXT);
 }
 
-fn draw_arrival_summary(game: &Game) {
-    if game.arrival_timer <= 0.0 {
-        return;
-    }
-    let Some(body_idx) = game.docked_at else {
-        return;
-    };
-    let body = &game.system.bodies[body_idx];
-    let alpha = game.arrival_timer.clamp(0.0, 1.0) as f32;
-
-    let cx = screen_width() / 2.0;
-    let cy = screen_height() / 2.0 - 40.0;
-    let bw = 320.0;
-    let bh = 100.0;
-    draw_rectangle(cx - bw / 2.0, cy - bh / 2.0, bw, bh, Color::new(0.0, 0.05, 0.1, 0.9 * alpha));
-    draw_rectangle_lines(
-        cx - bw / 2.0,
-        cy - bh / 2.0,
-        bw,
-        bh,
-        1.0,
-        Color::new(0.2, 0.5, 0.8, alpha),
-    );
-
-    bold_text(
-        &body.name,
-        cx - bw / 2.0 + 12.0,
-        cy - bh / 2.0 + 24.0,
-        FONT_HEADING,
-        Color::new(1.0, 1.0, 1.0, alpha),
-    );
-
-    if let Some(settlement) = &body.settlement {
-        bold_text(
-            &format!("{settlement:?}"),
-            cx - bw / 2.0 + 12.0,
-            cy - bh / 2.0 + 48.0,
-            FONT_DATA,
-            Color::new(0.7, 0.7, 0.7, alpha),
-        );
-    }
-}
-
 /// Draw the scenario selection screen.
 pub fn draw_scenario_list(input: &InputState) -> ScenarioListResult {
     let sw = screen_width();
@@ -2111,7 +2068,6 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     draw_suggestions_panel(game);
     draw_route_panel(game, input);
     draw_notifications(game);
-    draw_arrival_summary(game);
     draw_hud(game);
 
     FrameResult::Continue
