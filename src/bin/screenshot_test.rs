@@ -768,13 +768,21 @@ async fn phase_navigation(screenshots: &mut Vec<Snapshot>) {
     capture_screenshot(screenshots, "game_transfer_select");
     next_frame().await;
 
-    // Launch transfer
+    // Launch transfer with a wait time to cover WAITING UI
+    if let GameState::TransferSelect { ref mut options, .. } = game.state {
+        options[0].wait_time = 10_000.0;
+    }
     game.launch_transfer();
     assert!(matches!(game.state, GameState::InTransit { .. }));
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_in_transit_early");
     next_frame().await;
+
+    // Advance past wait into transit
+    if let GameState::InTransit { ref mut elapsed, .. } = game.state {
+        *elapsed = 0.0;
+    }
 
     // Advance transit to 50%
     if let GameState::InTransit { ref transfer, ref mut elapsed, .. } = game.state {

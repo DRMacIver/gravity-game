@@ -9,11 +9,12 @@ use proptest::prelude::*;
 
 /// Simulate a complete transit by running `update()` once with high time warp.
 fn fly_to_arrival(game: &mut Game) {
-    let GameState::InTransit { ref transfer, .. } = game.state else {
+    let GameState::InTransit { ref transfer, elapsed, .. } = game.state else {
         panic!("fly_to_arrival called but not in transit");
     };
-    let travel_time = transfer.travel_time;
-    game.time_warp = travel_time;
+    // Account for wait time (negative elapsed) + actual travel
+    let total = transfer.travel_time - elapsed;
+    game.time_warp = total;
     game.update(1.001);
     assert!(matches!(game.state, GameState::Docked), "ship did not arrive after update");
 }

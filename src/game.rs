@@ -607,8 +607,18 @@ impl Game {
         {
             *elapsed += game_dt;
 
+            // During wait phase (elapsed < 0), no burns fire.
+            // Rebuild orrery once at departure to ensure clean N-body state.
+            if *elapsed >= 0.0 && *elapsed - game_dt < 0.0 {
+                self.orrery = Orrery::new(&self.system, self.time);
+            }
+
             // Fire scheduled burns as their time fraction is reached
-            let progress = (*elapsed / transfer.travel_time).clamp(0.0, 1.0);
+            let progress = if *elapsed < 0.0 {
+                -1.0
+            } else {
+                (*elapsed / transfer.travel_time).clamp(0.0, 1.0)
+            };
             while *burns_completed < transfer.burn_fractions.len() {
                 let next_frac = transfer.burn_fractions[*burns_completed];
                 if progress < next_frac {
@@ -849,38 +859,27 @@ impl Game {
         if let GameState::TransferSelect { to, ref options, selected, .. } = self.state {
             let option = &options[selected];
             if option.affordable {
-                // Burn only the departure fuel (first burn), not all fuel at once
-                let departure_fuel = option.fuel_per_burn.first().copied().unwrap_or(0.0);
-                let has_fuel = departure_fuel <= self.ship.fuel;
-                if has_fuel {
-                    self.ship.fuel -= departure_fuel;
-                    let from = self.docked_at.unwrap_or(0);
-                    let dest_name = self.system.bodies[to].name.clone();
-                    self.stats.fuel_consumed += departure_fuel;
-                    let travel_time = option.travel_time;
-                    // Advance time by wait period (instant skip).
-                    // Always rebuild orrery from Keplerian to avoid accumulated
-                    // N-body drift and ensure a clean departure state.
-                    self.time += option.wait_time;
-                    self.orrery = Orrery::new(&self.system, self.time);
-                    debug!("Launching transfer to {dest_name}");
+                let from = self.docked_at.unwrap_or(0);
+                let dest_name = self.system.bodies[to].name.clone();
+                let travel_time = option.travel_time;
+                let wait_time = option.wait_time;
+                debug!("Launching transfer to {dest_name} (wait {wait_time:.0}s)");
 
-                    // First burn already completed at launch
-                    let burns_done = usize::from(!option.burn_fractions.is_empty());
-                    self.state = GameState::InTransit {
-                        from,
-                        to,
-                        transfer: Box::new(option.clone()),
-                        elapsed: 0.0,
-                        burns_completed: burns_done,
-                    };
-                    self.docked_at = None;
-                    self.paused = false;
-                    self.camera_follow = Some(CameraFollow::Ship);
-                    self.time_warp = transit_time_warp(travel_time);
-                    self.clear_highlight();
-                    self.notify(format!("Departing for {dest_name}"), NotificationLevel::Info, 3.0);
-                }
+                // Start with negative elapsed to represent the wait period.
+                // The departure burn fires when elapsed crosses zero.
+                self.state = GameState::InTransit {
+                    from,
+                    to,
+                    transfer: Box::new(option.clone()),
+                    elapsed: -wait_time,
+                    burns_completed: 0,
+                };
+                self.docked_at = None;
+                self.paused = false;
+                self.camera_follow = Some(CameraFollow::Ship);
+                self.time_warp = transit_time_warp(wait_time + travel_time);
+                self.clear_highlight();
+                self.notify(format!("Departing for {dest_name}"), NotificationLevel::Info, 3.0);
             }
         }
     }
@@ -894,7 +893,11 @@ impl Game {
     pub fn transit_progress(&self) -> f64 {
         match &self.state {
             GameState::InTransit { ref transfer, elapsed, .. } => {
-                (*elapsed / transfer.travel_time).clamp(0.0, 1.0)
+                if *elapsed < 0.0 {
+                    0.0
+                } else {
+                    (*elapsed / transfer.travel_time).clamp(0.0, 1.0)
+                }
             }
             _ => 0.0,
         }
@@ -916,9 +919,14 @@ impl Game {
     /// There is no other way for the ship to have a position.
     pub fn ship_position(&self) -> DVec2 {
         match &self.state {
-            GameState::InTransit { ref transfer, elapsed, .. } => {
-                let frac = (*elapsed / transfer.travel_time).clamp(0.0, 1.0);
-                transfer.trajectory.position_at(frac)
+            GameState::InTransit { from, ref transfer, elapsed, .. } => {
+                if *elapsed < 0.0 {
+                    // Waiting to depart: ship is still at departure body
+                    self.timeline.body_position(*from, self.time)
+                } else {
+                    let frac = (*elapsed / transfer.travel_time).clamp(0.0, 1.0);
+                    transfer.trajectory.position_at(frac)
+                }
             }
             _ => self
                 .docked_at
@@ -1177,9 +1185,10 @@ mod tests {
     /// The ship actually flies through the physics simulation and the arrival
     /// assertion checks the real ship position against the real destination.
     fn simulate_transit_to_arrival(game: &mut Game) {
-        let GameState::InTransit { ref transfer, .. } = game.state else { unreachable!() };
-        let travel_time = transfer.travel_time;
-        game.time_warp = travel_time;
+        let GameState::InTransit { ref transfer, elapsed, .. } = game.state else { unreachable!() };
+        // Account for wait time (negative elapsed) + actual travel
+        let total = transfer.travel_time - elapsed;
+        game.time_warp = total;
         game.update(1.001);
     }
 
@@ -1874,9 +1883,11 @@ mod tests {
                 options[0].wait_time = 5000.0;
             }
         }
-        let old_time = g.time;
         g.launch_transfer();
-        assert!(g.time > old_time);
+        // Wait time is now embedded as negative elapsed
+        let GameState::InTransit { elapsed, .. } = g.state else { unreachable!() };
+        assert!(elapsed < 0.0);
+        assert!((elapsed + 5000.0).abs() < 0.01);
     }
 
     // === is_in_transit / transit_progress ===
@@ -1905,6 +1916,40 @@ mod tests {
         let p = g.transit_progress();
         assert!(p > 0.4);
         assert!(p < 0.6);
+    }
+
+    #[test]
+    fn transit_wait_phase() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        setup_game_in_transfer_select(&mut g, dest);
+        // Set wait time
+        if let GameState::TransferSelect { ref mut options, .. } = g.state {
+            options[0].wait_time = 5000.0;
+        }
+        g.launch_transfer();
+        // During wait phase, progress is 0 and ship is at departure body
+        assert!(g.transit_progress().abs() < 0.01);
+        let ship_pos = g.ship_position();
+        let body_pos = g.timeline.body_position(from, g.time);
+        assert!((ship_pos - body_pos).length() < 1.0);
+
+        // Advance through the wait phase
+        g.time_warp = 5000.0;
+        g.update(0.5); // Advance 2500s, still in wait phase
+        let GameState::InTransit { elapsed, .. } = g.state else { unreachable!() };
+        assert!(elapsed < 0.0);
+        assert!(g.transit_progress().abs() < 0.01);
+
+        // Complete the wait + full transit
+        let GameState::InTransit { ref transfer, elapsed, .. } = g.state else { unreachable!() };
+        let remaining = transfer.travel_time - elapsed;
+        g.time_warp = remaining;
+        g.update(1.001);
+        assert!(matches!(g.state, GameState::Docked));
+        assert_eq!(g.docked_at, Some(dest));
     }
 
     // === refuel ===

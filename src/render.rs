@@ -1864,22 +1864,36 @@ fn draw_transit_ui(game: &Game, px: f32, _sh: f32, _input: &InputState) {
     };
 
     let dest_name = game.system.bodies[to].name.clone();
-    let progress = (elapsed / total_time).clamp(0.0, 1.0);
+    let waiting = elapsed < 0.0;
+    let progress = if waiting { 0.0 } else { (elapsed / total_time).clamp(0.0, 1.0) };
     let remaining = total_time - elapsed;
 
     let mut y = 5.0;
-    draw_panel_bg(px, y, PANEL_W, 200.0, &format!("EN ROUTE: {dest_name}"));
+    let header =
+        if waiting { format!("WAITING: {dest_name}") } else { format!("EN ROUTE: {dest_name}") };
+    draw_panel_bg(px, y, PANEL_W, 200.0, &header);
     y += 34.0;
 
     // Progress bar
     draw_rectangle(px + 8.0, y, PANEL_W - 16.0, 22.0, Color::new(0.0, 0.1, 0.05, 1.0));
     draw_rectangle(px + 8.0, y, (PANEL_W - 16.0) * progress as f32, 22.0, BRIGHT);
+    let progress_text = if waiting {
+        format!("Departs in {}", Game::format_time(-elapsed))
+    } else {
+        format!("{:.0}%", progress * 100.0)
+    };
     bold_text(
-        &format!("{:.0}%", progress * 100.0),
+        &progress_text,
         px + PANEL_W / 2.0 - 15.0,
         y + 18.0,
         FONT_SUBHEAD,
-        if progress > 0.4 { BG } else { TEXT },
+        if waiting {
+            DIM_TEXT
+        } else if progress > 0.4 {
+            BG
+        } else {
+            TEXT
+        },
     );
     y += 26.0;
 
