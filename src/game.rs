@@ -339,7 +339,9 @@ impl Game {
         let orrery = Orrery::new(&system, 0.0);
         // 2-year horizon, dt=3600 (1-hour samples). Only massive bodies are
         // REBOUND-integrated; passive bodies use analytical Keplerian orbits.
-        let timeline = WorldTimeline::new(&system, 0.0, 86_400.0 * 365.0 * 2.0, 3600.0);
+        let mut timeline = WorldTimeline::new(&system, 0.0, 86_400.0 * 365.0 * 2.0, 3600.0);
+        // Extend with daily sampling so orbit rendering covers full periods.
+        timeline.ensure_orbit_coverage_at(0.0);
 
         let mut game = Self {
             seed,
@@ -384,7 +386,8 @@ impl Game {
         let start = system.first_inhabited().unwrap_or(1);
         let rng = Rng::new(100);
         let orrery = Orrery::new(&system, 0.0);
-        let timeline = WorldTimeline::new(&system, 0.0, 86_400.0 * 365.0 * 2.0, 3600.0);
+        let mut timeline = WorldTimeline::new(&system, 0.0, 86_400.0 * 365.0 * 2.0, 3600.0);
+        timeline.ensure_orbit_coverage_at(0.0);
 
         let mut ship = Ship::new_starter();
         ship.fuel = ship.fuel_capacity; // Start with full fuel
@@ -470,12 +473,20 @@ impl Game {
         // Age the player
         self.player_age.advance(game_dt, 1.0);
 
-        // Extend timeline when within 50% of remaining buffer
+        // Extend timeline: hourly for physics, daily for orbit rendering.
         let remaining = self.timeline.end_time() - self.time;
         let year = 86_400.0 * 365.0;
         if remaining < year {
             self.timeline.extend(year);
         }
+        // Maintain orbit rendering coverage (daily sampling for far future).
+        // During transit, also ensure buffer extends past arrival.
+        let mut coverage_time = self.time;
+        if let GameState::InTransit { ref transfer, elapsed, .. } = self.state {
+            let arrival = self.time + transfer.travel_time - elapsed;
+            coverage_time = coverage_time.max(arrival);
+        }
+        self.timeline.ensure_orbit_coverage_at(coverage_time);
 
         // Recompute transfers if time has drifted significantly.
         // Threshold is generous (5% of shortest travel time, min 10 days)
