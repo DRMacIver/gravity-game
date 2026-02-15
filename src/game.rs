@@ -602,7 +602,17 @@ impl Game {
                 let arrival_error = trajectory_end.distance(body_pos);
                 let body_r = body_pos.length().max(1.0);
                 let error_ratio = arrival_error / body_r;
-                assert!(error_ratio < 0.15);
+                if error_ratio >= 0.15 {
+                    self.crash_dump(&format!(
+                        "Arrival error too large: ratio={error_ratio:.6}, \
+                         error={arrival_error:.6e}m, body_r={body_r:.6e}m, \
+                         endpoint={trajectory_end:?}, body_pos={body_pos:?}"
+                    ));
+                    panic!(
+                        "Arrival error_ratio={error_ratio:.6} >= 0.15 \
+                         (see crash dump file for full state)"
+                    );
+                }
 
                 debug!("Arrived at body {to}");
                 let dest = to;
@@ -903,6 +913,114 @@ impl Game {
         }
     }
 
+    /// Write detailed game state to a crash dump file and return the path.
+    /// Called before panicking to help diagnose trajectory/arrival bugs.
+    pub fn crash_dump(&self, reason: &str) -> String {
+        use std::fmt::Write;
+        let mut s = String::with_capacity(4096);
+        let _ = writeln!(s, "=== GRAVITY-GAME CRASH DUMP ===");
+        let _ = writeln!(s, "Reason: {reason}");
+        let _ = writeln!(s, "Seed: {}", self.seed);
+        let _ = writeln!(
+            s,
+            "Game time: {:.2}s ({:.4} years)",
+            self.time,
+            self.time / 86_400.0 / 365.25
+        );
+        let _ = writeln!(s, "Time warp: {:.1}x", self.time_warp);
+        let _ = writeln!(s, "Paused: {}", self.paused);
+        let _ = writeln!(s, "Ship position: {:?}", self.ship_position());
+        let _ = writeln!(s, "Ship fuel: {:.1}/{:.1} kg", self.ship.fuel, self.ship.fuel_capacity);
+        let _ = writeln!(
+            s,
+            "Ship exhaust vel: {:.1} m/s, dry mass: {:.1} kg",
+            self.ship.exhaust_velocity, self.ship.dry_mass
+        );
+        let _ = writeln!(s, "Docked at: {:?}", self.docked_at);
+        if let Some(idx) = self.docked_at {
+            let body = &self.system.bodies[idx];
+            let _ = writeln!(s, "  Docked body: {} (idx {idx})", body.name);
+        }
+
+        match &self.state {
+            GameState::Docked => {
+                let _ = writeln!(s, "State: Docked");
+            }
+            GameState::TransferSelect { to, options, selected, computed_at } => {
+                let _ = writeln!(s, "State: TransferSelect");
+                let _ = writeln!(s, "  To: {} (idx {to})", self.system.bodies[*to].name);
+                let _ = writeln!(s, "  Options: {}", options.len());
+                let _ = writeln!(s, "  Selected: {selected}");
+                let _ = writeln!(s, "  Computed at: {computed_at:.2}s");
+                for (i, opt) in options.iter().enumerate() {
+                    let _ = writeln!(s, "  Option {i}: {}", opt.label);
+                    let _ = writeln!(
+                        s,
+                        "    dv={:.1} travel={:.1}s wait={:.1}s fuel={:.1} affordable={}",
+                        opt.delta_v,
+                        opt.travel_time,
+                        opt.wait_time,
+                        opt.fuel_required,
+                        opt.affordable
+                    );
+                    let _ = writeln!(s, "    arrival_pos={:?}", opt.arrival_pos);
+                    let _ = writeln!(s, "    trajectory endpoint={:?}", opt.trajectory.endpoint());
+                    let _ = writeln!(s, "    via_body={:?}", opt.via_body);
+                }
+            }
+            GameState::InTransit { from, to, transfer, elapsed, burns_completed } => {
+                let _ = writeln!(s, "State: InTransit");
+                let _ = writeln!(s, "  From: {} (idx {from})", self.system.bodies[*from].name);
+                let _ = writeln!(s, "  To: {} (idx {to})", self.system.bodies[*to].name);
+                let _ = writeln!(s, "  Elapsed: {elapsed:.2}s / {:.2}s", transfer.travel_time);
+                let _ = writeln!(
+                    s,
+                    "  Burns completed: {burns_completed}/{}",
+                    transfer.burn_fractions.len()
+                );
+                let _ = writeln!(s, "  Transfer: {}", transfer.label);
+                let _ = writeln!(
+                    s,
+                    "    dv={:.1} fuel={:.1} affordable={}",
+                    transfer.delta_v, transfer.fuel_required, transfer.affordable
+                );
+                let _ = writeln!(s, "    trajectory endpoint={:?}", transfer.trajectory.endpoint());
+                let _ = writeln!(s, "    arrival_pos={:?}", transfer.arrival_pos);
+                let _ = writeln!(s, "    departure_vel={:?}", transfer.departure_vel);
+                let _ = writeln!(s, "    orbital_vel={:?}", transfer.orbital_vel);
+                let body_pos = self.timeline.body_position(*to, self.time);
+                let _ = writeln!(s, "    dest body actual pos={body_pos:?}");
+                let error = transfer.trajectory.endpoint().distance(body_pos);
+                let ratio = error / body_pos.length().max(1.0);
+                let _ = writeln!(s, "    arrival error={error:.6e}  ratio={ratio:.6}");
+            }
+        }
+
+        let _ = writeln!(s, "\n--- Body Positions at game time ---");
+        for (i, body) in self.system.bodies.iter().enumerate() {
+            if body.orbit.is_some() {
+                let pos = self.timeline.body_position(i, self.time);
+                let _ = writeln!(s, "  [{i:3}] {} pos={pos:?}", body.name);
+            }
+        }
+
+        let _ = writeln!(s, "\n--- Timeline ---");
+        let _ = writeln!(s, "  Buffer end: {:.2}s", self.timeline.end_time());
+
+        let wall_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let path = format!("crash_dump_{wall_ms}.txt");
+        if let Err(e) = std::fs::write(&path, &s) {
+            eprintln!("Failed to write crash dump to {path}: {e}");
+            eprint!("{s}");
+        } else {
+            eprintln!("Crash dump written to {path}");
+        }
+        eprintln!("{s}");
+        path
+    }
+
     /// Compute suggested transfer destinations from current location.
     pub fn compute_suggestions(&mut self) {
         self.suggested_transfers.clear();
@@ -1123,6 +1241,46 @@ mod tests {
         g.launch_transfer();
         simulate_transit_to_arrival(&mut g);
         assert_eq!(g.camera_follow, Some(CameraFollow::Body(dest)));
+    }
+
+    // === crash_dump ===
+
+    #[test]
+    fn crash_dump_docked() {
+        let g = Game::new(42);
+        let path = g.crash_dump("test dump");
+        let contents = std::fs::read_to_string(&path).unwrap();
+        assert!(contents.contains("test dump"));
+        assert!(contents.contains("State: Docked"));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn crash_dump_in_transit() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        setup_game_in_transfer_select(&mut g, dest);
+        g.launch_transfer();
+        let path = g.crash_dump("transit test");
+        let contents = std::fs::read_to_string(&path).unwrap();
+        assert!(contents.contains("State: InTransit"));
+        assert!(contents.contains("transit test"));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn crash_dump_transfer_select() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        setup_game_in_transfer_select(&mut g, dest);
+        let path = g.crash_dump("select test");
+        let contents = std::fs::read_to_string(&path).unwrap();
+        assert!(contents.contains("State: TransferSelect"));
+        std::fs::remove_file(&path).unwrap();
     }
 
     // === Camera ===

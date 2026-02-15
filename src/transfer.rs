@@ -89,6 +89,11 @@ impl Trajectory {
         self.waypoints.last().copied().unwrap_or(DVec2::ZERO)
     }
 
+    /// Number of waypoints in the trajectory.
+    pub fn n_waypoints(&self) -> usize {
+        self.waypoints.len()
+    }
+
     /// Create a trajectory from raw waypoints.
     ///
     /// Used by the planner for placeholder trajectories before final simulation,
@@ -1168,6 +1173,17 @@ mod tests {
     fn test_trajectory_endpoint_empty() {
         let traj = Trajectory::from_waypoints(vec![], 0.0);
         assert_eq!(traj.endpoint(), DVec2::ZERO);
+    }
+
+    #[test]
+    fn test_trajectory_n_waypoints() {
+        let traj = Trajectory::from_waypoints(
+            vec![DVec2::new(1.0, 2.0), DVec2::new(3.0, 4.0), DVec2::new(5.0, 6.0)],
+            1.0,
+        );
+        assert_eq!(traj.n_waypoints(), 3);
+        let empty = Trajectory::from_waypoints(vec![], 0.0);
+        assert_eq!(empty.n_waypoints(), 0);
     }
 
     #[test]
