@@ -1579,6 +1579,275 @@ fn inspect_binary() -> ScenarioReport {
 }
 
 // ---------------------------------------------------------------------------
+// Oberth Effect scenario — Hot Jupiter powered flyby
+// ---------------------------------------------------------------------------
+
+/// Number of parameters for the Oberth Effect scenario.
+/// Layout: `[jove_r, dest_r, jove_a, dest_a, jove_m, fuel_frac, home_r]`
+const OBERTH_N_PARAMS: usize = 7;
+
+/// Parameter bounds for Oberth Effect.
+fn oberth_bounds() -> Vec<(f64, f64)> {
+    vec![
+        (0.05, 0.5),                  // jove_r: Hot Jupiter orbital radius (AU) — close to star
+        (8.0, 20.0),                  // dest_r: destination orbital radius (AU) — far out
+        (0.0, std::f64::consts::TAU), // jove_a: Hot Jupiter anomaly
+        (0.0, std::f64::consts::TAU), // dest_a: destination anomaly
+        (2.0, 10.0),                  // jove_m: Hot Jupiter mass (Jupiter masses)
+        (0.3, 0.95),                  // fuel_frac: ship fuel fraction
+        (0.7, 2.0),                   // home_r: home planet orbital radius (AU)
+    ]
+}
+
+/// Oberth Effect constraint names.
+const OBERTH_CONSTRAINT_NAMES: [&str; 2] = ["oberth_affordable", "direct_unaffordable"];
+
+/// Build an Oberth Effect system from parameters.
+///
+/// System: Star + Home (rocky, inhabited) + Hot Jupiter (gas giant) + Far Destination (rocky, inhabited).
+fn build_oberth_system(v: &[f64]) -> (SolarSystem, Ship) {
+    let jove_r = v[0];
+    let dest_r = v[1];
+    let jove_a = v[2];
+    let dest_a = v[3];
+    let jove_m = v[4];
+    let fuel_frac = v[5].clamp(0.3, 0.95);
+    let home_r = v[6];
+
+    let bodies = vec![
+        Body {
+            name: "Sol".to_string(),
+            mass: STAR_MASS,
+            radius: 7e8,
+            body_type: BodyType::Star,
+            parent: None,
+            orbit: None,
+            inhabited: false,
+            settlement: None,
+        },
+        Body {
+            name: "Haven".to_string(),
+            mass: 6e24,
+            radius: 6e6,
+            body_type: BodyType::Rocky,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(home_r * AU, 0.0, STAR_MASS)),
+            inhabited: true,
+            settlement: Some(SettlementType::Colony),
+        },
+        Body {
+            name: "Inferno".to_string(),
+            mass: JUPITER_MASS * jove_m.max(0.1),
+            radius: 7e7,
+            body_type: BodyType::GasGiant,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(jove_r * AU, jove_a, STAR_MASS)),
+            inhabited: false,
+            settlement: None,
+        },
+        Body {
+            name: "Far Reach".to_string(),
+            mass: 6e24,
+            radius: 6e6,
+            body_type: BodyType::Rocky,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(dest_r * AU, dest_a, STAR_MASS)),
+            inhabited: true,
+            settlement: Some(SettlementType::TechHub),
+        },
+    ];
+
+    let system = SolarSystem { bodies, star_mass: STAR_MASS };
+    let ship = Ship::new_from_config(&ShipConfig {
+        fuel_fraction: fuel_frac,
+        engine_level: 2,
+        fuel_tank_level: 1,
+    });
+
+    (system, ship)
+}
+
+/// Evaluate the Oberth Effect scenario.
+///
+/// Objective: fuel savings `(direct_fuel - sling_fuel) / ship_fuel` (maximize).
+///
+/// Constraints (g >= 0):
+///   0. `oberth_affordable`: slingshot via Hot Jupiter is affordable
+///   1. `direct_unaffordable`: direct transfer costs more than ship fuel
+fn oberth_eval_with_cache(
+    system: &SolarSystem,
+    ship: &Ship,
+    cache: &EphemerisCache,
+) -> ScoreResult {
+    let config = PlannerConfig::default().for_transfer(system, 1, 3);
+    let all = plan_route(system, ship, 1, 3, 0.0, cache, &config);
+
+    let sling_fuel = all
+        .iter()
+        .filter(|o| o.via_body.is_some())
+        .map(|o| o.fuel_required)
+        .fold(f64::INFINITY, f64::min);
+    let direct_fuel = all
+        .iter()
+        .filter(|o| o.via_body.is_none())
+        .map(|o| o.fuel_required)
+        .fold(f64::INFINITY, f64::min);
+
+    let cap = ship.fuel * 5.0;
+    let d = direct_fuel.min(cap);
+    let s = sling_fuel.min(cap);
+
+    ScoreResult {
+        objective: (d - s) / ship.fuel,
+        constraints: vec![
+            ship.fuel - s, // oberth_affordable: slingshot is cheaper than ship fuel
+            d - ship.fuel, // direct_unaffordable: direct costs more than ship fuel
+        ],
+    }
+}
+
+fn oberth_eval(v: &[f64]) -> ScoreResult {
+    let (system, ship) = build_oberth_system(v);
+
+    let config = PlannerConfig::default().for_transfer(&system, 1, 3);
+    let cache = EphemerisCache::precompute(&system, 0.0, config.horizon, config.ephemeris_dt);
+
+    oberth_eval_with_cache(&system, &ship, &cache)
+}
+
+/// Key names for Oberth Effect JSON serialization.
+const OBERTH_KEYS: [&str; 7] =
+    ["jove_r", "dest_r", "jove_a", "dest_a", "jove_m", "fuel_frac", "home_r"];
+
+/// Parse Oberth Effect parameters from JSON.
+fn parse_oberth_params(json: &str) -> Vec<f64> {
+    let mut v = vec![0.0; OBERTH_N_PARAMS];
+    for line in json.lines() {
+        let line = line.trim().trim_end_matches(',');
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim().trim_matches('"');
+        let Ok(value) = val.trim().parse::<f64>() else {
+            continue;
+        };
+        if let Some(i) = OBERTH_KEYS.iter().position(|&k| k == key) {
+            v[i] = value;
+        }
+    }
+    v
+}
+
+/// Serialize Oberth Effect parameters to JSON.
+fn oberth_to_json(v: &[f64]) -> String {
+    use std::fmt::Write;
+    let mut s = String::from("{\n");
+    for (i, &key) in OBERTH_KEYS.iter().enumerate() {
+        let comma = if i + 1 < OBERTH_KEYS.len() { "," } else { "" };
+        let _ = writeln!(s, "  \"{key}\": {:.6}{comma}", v[i]);
+    }
+    s += "}\n";
+    s
+}
+
+/// Load Oberth Effect parameters from the embedded data file.
+fn load_oberth_params() -> Vec<f64> {
+    parse_oberth_params(include_str!("../data/scenarios/oberth_effect.json"))
+}
+
+/// Build the Oberth Effect system and ship from the embedded data file.
+pub fn build_oberth_from_data() -> (SolarSystem, Ship) {
+    let params = load_oberth_params();
+    build_oberth_system(&params)
+}
+
+fn optimize_oberth_progress(
+    initial: &[f64],
+    max_evals: usize,
+    on_progress: &mut dyn FnMut(&str, &ScoreResult),
+) -> (Vec<f64>, ScoreResult) {
+    let bounds = oberth_bounds();
+    let constraints = OBERTH_CONSTRAINT_NAMES.map(|name| Constraint { name });
+    let problem =
+        ConstrainedProblem { bounds: &bounds, constraints: &constraints, scorer: &oberth_eval };
+    let config = ConstrainedConfig {
+        sweep_param: Some(5), // fuel_frac
+        ..ConstrainedConfig::default()
+    };
+    let mut progress_cb = |v: &[f64], r: &ScoreResult| {
+        let json = oberth_to_json(v);
+        on_progress(&json, r);
+    };
+    constrained_optimize_with_progress(initial, &problem, max_evals, &config, &mut progress_cb)
+}
+
+/// Build an inspection report for the Oberth Effect scenario.
+fn inspect_oberth() -> ScenarioReport {
+    let params = load_oberth_params();
+    let (system, ship) = build_oberth_system(&params);
+
+    let bodies: Vec<BodySummary> = system
+        .bodies
+        .iter()
+        .enumerate()
+        .map(|(i, b)| BodySummary {
+            index: i,
+            name: b.name.clone(),
+            body_type: format!("{:?}", b.body_type),
+            orbit_radius_au: b.orbit.as_ref().map_or(0.0, |o| o.semi_major_axis / AU),
+            mass: b.mass,
+            inhabited: b.inhabited,
+        })
+        .collect();
+
+    let inhabited = system.inhabited_indices();
+    let mut horizon: f64 = 86_400.0 * 365.0 * 3.0;
+    for &from in &inhabited {
+        for &to in &inhabited {
+            if from != to {
+                let cfg = PlannerConfig::default().for_transfer(&system, from, to);
+                horizon = horizon.max(cfg.horizon);
+            }
+        }
+    }
+    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
+
+    let mut routes = Vec::new();
+    for &from in &inhabited {
+        for &to in &inhabited {
+            if from == to {
+                continue;
+            }
+            if let Some((time, fuel, affordable)) =
+                quick_transfer_cost(&cache, &system, &ship, from, to, 0.0)
+            {
+                routes.push(HopCost { from, to, total_time_s: time, fuel_kg: fuel, affordable });
+            }
+        }
+    }
+
+    let result = oberth_eval_with_cache(&system, &ship, &cache);
+    let constraint_status: Vec<ConstraintStatus> = OBERTH_CONSTRAINT_NAMES
+        .iter()
+        .zip(result.constraints.iter())
+        .map(|(&name, &v)| ConstraintStatus {
+            name: name.to_string(),
+            value: v,
+            satisfied: v >= 0.0,
+        })
+        .collect();
+
+    ScenarioReport {
+        scenario_name: "oberth_effect".to_string(),
+        bodies,
+        routes,
+        constraint_status,
+        objective: result.objective,
+        feasible: result.is_feasible(),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Scenario registry
 // ---------------------------------------------------------------------------
 
@@ -1626,6 +1895,11 @@ pub fn optimize_scenario_with_progress(
             let (optimized, result) = optimize_binary_progress(&initial, max_evals, on_progress);
             (binary_to_json(&optimized), result)
         }
+        "oberth_effect" => {
+            let initial = load_oberth_params();
+            let (optimized, result) = optimize_oberth_progress(&initial, max_evals, on_progress);
+            (oberth_to_json(&optimized), result)
+        }
         _ => panic!("unknown scenario: {name}"),
     }
 }
@@ -1641,13 +1915,14 @@ pub fn inspect_scenario(name: &str) -> ScenarioReport {
         "grand_tour" => inspect_grand_tour(),
         "jovian_moons" => inspect_jovian(),
         "binary_chaos" => inspect_binary(),
+        "oberth_effect" => inspect_oberth(),
         _ => panic!("unknown scenario: {name}"),
     }
 }
 
 /// List all registered scenario names.
 pub fn registered_scenarios() -> Vec<&'static str> {
-    vec!["slingshot", "grand_tour", "jovian_moons", "binary_chaos"]
+    vec!["slingshot", "grand_tour", "jovian_moons", "binary_chaos", "oberth_effect"]
 }
 
 /// Generic gradient ascent using forward finite-difference gradients.
@@ -2247,6 +2522,60 @@ mod tests {
     fn test_registered_scenarios_includes_binary() {
         let all = registered_scenarios();
         assert!(all.contains(&"binary_chaos"));
-        assert_eq!(all.len(), 4);
+        assert!(all.contains(&"oberth_effect"));
+        assert_eq!(all.len(), 5);
+    }
+
+    // --- Oberth Effect tests ---
+
+    #[test]
+    fn test_oberth_bounds() {
+        let bounds = oberth_bounds();
+        assert_eq!(bounds.len(), OBERTH_N_PARAMS);
+        for (lo, hi) in &bounds {
+            assert!(lo < hi);
+        }
+    }
+
+    #[test]
+    fn test_oberth_build_system() {
+        let params = load_oberth_params();
+        let (system, ship) = build_oberth_system(&params);
+        // 1 star + 1 home + 1 hot jupiter + 1 destination = 4 bodies
+        assert_eq!(system.bodies.len(), 4);
+        assert_eq!(system.bodies[0].body_type, BodyType::Star);
+        assert_eq!(system.bodies[2].body_type, BodyType::GasGiant);
+        assert!(ship.fuel > 0.0);
+        // 2 inhabited bodies
+        assert_eq!(system.inhabited_indices().len(), 2);
+    }
+
+    #[test]
+    fn test_oberth_eval_returns_correct_structure() {
+        let params = load_oberth_params();
+        let result = oberth_eval(&params);
+        assert_eq!(result.constraints.len(), 2);
+        assert!(result.objective.is_finite());
+    }
+
+    #[test]
+    fn test_oberth_json_roundtrip() {
+        let mut v = vec![0.0; OBERTH_N_PARAMS];
+        for (i, val) in v.iter_mut().enumerate() {
+            *val = (i as f64).mul_add(0.5, 1.0);
+        }
+        let json = oberth_to_json(&v);
+        let parsed = parse_oberth_params(&json);
+        for (a, b) in v.iter().zip(parsed.iter()) {
+            assert!((a - b).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn test_oberth_inspect() {
+        let report = inspect_oberth();
+        assert_eq!(report.scenario_name, "oberth_effect");
+        assert_eq!(report.bodies.len(), 4);
+        assert_eq!(report.constraint_status.len(), 2);
     }
 }

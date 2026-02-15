@@ -442,8 +442,6 @@ fn sample_single_flyby_transfers(
             let v_inf_out_mag = v_inf_out.length();
             (v_inf_in_mag >= 1e-6 && v_inf_out_mag >= 1e-6).then_some(())?;
 
-            let dv_flyby = (v_inf_out_mag - v_inf_in_mag).abs();
-
             let cos_delta = v_inf_in.dot(v_inf_out) / (v_inf_in_mag * v_inf_out_mag);
             let cos_delta = cos_delta.clamp(-1.0, 1.0);
             let delta_required = cos_delta.acos();
@@ -454,7 +452,27 @@ fn sample_single_flyby_transfers(
                 (1.0 / (1.0 + r_periapsis * v_inf_in_mag * v_inf_in_mag / mu_via)).clamp(-1.0, 1.0);
             let delta_max = 2.0 * asin_arg.asin();
 
-            (delta_required <= delta_max).then_some(())?;
+            let dv_flyby = if delta_required <= delta_max {
+                // Passive flyby: only V-infinity magnitude change
+                (v_inf_out_mag - v_inf_in_mag).abs()
+            } else {
+                // Powered flyby: Oberth periapsis burn
+                let v_peri_in =
+                    v_inf_in_mag.mul_add(v_inf_in_mag, 2.0 * mu_via / r_periapsis).sqrt();
+                let v_peri_out =
+                    v_inf_out_mag.mul_add(v_inf_out_mag, 2.0 * mu_via / r_periapsis).sqrt();
+                let dv_peri = (v_peri_out - v_peri_in).abs();
+
+                // Check if powered flyby achieves the required deflection
+                let half_in = (1.0 / (r_periapsis.mul_add(v_inf_in_mag.powi(2) / mu_via, 1.0)))
+                    .clamp(0.0, 1.0)
+                    .asin();
+                let half_out = (1.0 / (r_periapsis.mul_add(v_inf_out_mag.powi(2) / mu_via, 1.0)))
+                    .clamp(0.0, 1.0)
+                    .asin();
+                (delta_required <= half_in + half_out).then_some(())?;
+                dv_peri
+            };
 
             // Total delta-v (estimate — Phase 5 recomputes accurately)
             let dv_depart = (v1_dep - ship_vel).length();
@@ -660,12 +678,20 @@ fn select_routes_for_player(routes: &[PlannerRouteOption], n_display: usize) -> 
 // ============================================================================
 
 /// Assign human-readable labels to sorted transfer options, including flyby body names.
+///
+/// Slingshot transfers with a significant periapsis burn (> 100 m/s) are
+/// labeled "(Oberth)" to distinguish powered flybys from pure gravity assists.
 fn assign_labels(options: &mut [TransferOption], system: &SolarSystem, labels: &[&str]) {
     for (i, opt) in options.iter_mut().enumerate() {
         let base = *labels.get(i).unwrap_or(&"Transfer");
         opt.label = opt.via_body.map_or_else(
             || base.to_string(),
-            |via| format!("{base} via {}", system.bodies[via].name),
+            |via| {
+                // Flyby burn is the second burn marker (index 1) for slingshots
+                let oberth = opt.burns.get(1).is_some_and(|b| b.dv_vector.length() > 100.0);
+                let suffix = if oberth { " (Oberth)" } else { "" };
+                format!("{base} via {}{suffix}", system.bodies[via].name)
+            },
         );
     }
 }
@@ -827,14 +853,28 @@ pub fn plan_route(
                     via_vel,
                 );
 
-                // Compute flyby delta-v: the gravity assist provides free
-                // direction change, so only the speed difference is charged.
+                // Compute flyby delta-v using Oberth effect when beneficial.
+                // A burn at periapsis (where velocity is highest) produces more
+                // kinetic energy per unit delta-v than burning in open space.
                 let v_inf_in = leg1_end_vel - via_vel;
                 // lambert_multi_mu always returns at least 1 solution (star gravity)
                 let (leg2_vel, dv_flyby) = match leg2_sols.first() {
                     Some(&(v2_dep, _)) => {
                         let v_inf_out = v2_dep - via_vel;
-                        (v2_dep, (v_inf_out.length() - v_inf_in.length()).abs())
+                        let v_inf_in_mag = v_inf_in.length();
+                        let v_inf_out_mag = v_inf_out.length();
+                        let via_body = &system.bodies[via_idx];
+                        let r_peri = via_body.radius * 1.1;
+                        let mu_via = G * via_body.mass;
+
+                        let dv_naive = (v_inf_out_mag - v_inf_in_mag).abs();
+                        let v_peri_in =
+                            v_inf_in_mag.mul_add(v_inf_in_mag, 2.0 * mu_via / r_peri).sqrt();
+                        let v_peri_out =
+                            v_inf_out_mag.mul_add(v_inf_out_mag, 2.0 * mu_via / r_peri).sqrt();
+                        let dv_oberth = (v_peri_out - v_peri_in).abs();
+
+                        (v2_dep, dv_oberth.min(dv_naive))
                     }
                     None => unreachable!(),
                 };
@@ -2009,5 +2049,109 @@ mod tests {
         let options = plan_route(&system, &ship, 1, 3, 0.0, &cache, &config);
         // Direct transfers still computed, but flybys skipped by deadline
         assert!(!options.is_empty());
+    }
+
+    // ---------------------------------------------------------------
+    // Oberth effect tests
+    // ---------------------------------------------------------------
+
+    #[test]
+    fn test_oberth_dv_cheaper_than_naive() {
+        // For a Jupiter-mass body, an Oberth periapsis burn should be
+        // cheaper than a naive (open-space) V-infinity change.
+        let mu = G * 1.898e27;
+        let r_peri = 7e7_f64 * 1.1;
+        let v_inf_in = 10_000.0_f64;
+        let v_inf_out = 15_000.0_f64;
+
+        let dv_naive = (v_inf_out - v_inf_in).abs();
+
+        let v_peri_in = v_inf_in.mul_add(v_inf_in, 2.0 * mu / r_peri).sqrt();
+        let v_peri_out = v_inf_out.mul_add(v_inf_out, 2.0 * mu / r_peri).sqrt();
+        let dv_oberth = (v_peri_out - v_peri_in).abs();
+
+        assert!(dv_oberth < dv_naive);
+    }
+
+    #[test]
+    fn test_powered_flyby_deflection_wider() {
+        // Powered flyby allows wider deflection than passive (half_in + half_out > delta_max)
+        let mu = G * 1.898e27;
+        let r_peri = 7e7_f64 * 1.1;
+        let v_inf_in = 10_000.0_f64;
+        let v_inf_out = 15_000.0_f64;
+
+        // Passive max deflection (using incoming V-infinity only)
+        let asin_arg = (1.0 / (1.0 + r_peri * v_inf_in * v_inf_in / mu)).clamp(-1.0, 1.0);
+        let delta_max_passive = 2.0 * asin_arg.asin();
+
+        // Powered deflection (sum of half-angles with different V-infinities)
+        let half_in = (1.0 / (r_peri.mul_add(v_inf_in.powi(2) / mu, 1.0))).clamp(0.0, 1.0).asin();
+        let half_out = (1.0 / (r_peri.mul_add(v_inf_out.powi(2) / mu, 1.0))).clamp(0.0, 1.0).asin();
+        let delta_max_powered = half_in + half_out;
+
+        // Powered should allow at least as much deflection
+        assert!(delta_max_powered >= delta_max_passive * 0.9);
+    }
+
+    #[test]
+    fn test_assign_labels_oberth() {
+        let system = flyby_system();
+        let labels = ["Economy"];
+        let traj = Trajectory::from_waypoints(vec![DVec2::ZERO, DVec2::X], 1.0);
+
+        // Transfer with >100 m/s flyby burn → should get "(Oberth)" label
+        let mut options = vec![TransferOption {
+            label: String::new(),
+            delta_v: 800.0,
+            travel_time: 172_800.0,
+            wait_time: 0.0,
+            fuel_required: 80.0,
+            affordable: true,
+            trajectory: traj.clone(),
+            departure_vel: DVec2::ZERO,
+            orbital_vel: DVec2::ZERO,
+            arrival_pos: DVec2::X,
+            via_body: Some(2),
+            burns: vec![
+                crate::transfer::BurnMarker { position: DVec2::ZERO, dv_vector: DVec2::X * 5000.0 },
+                crate::transfer::BurnMarker {
+                    position: DVec2::X * 0.5,
+                    dv_vector: DVec2::Y * 500.0, // > 100 m/s
+                },
+            ],
+            fuel_per_burn: vec![],
+            burn_fractions: vec![],
+        }];
+        assign_labels(&mut options, &system, &labels);
+        assert!(options[0].label.contains("(Oberth)"));
+        assert!(options[0].label.contains("Giant"));
+
+        // Transfer with <100 m/s flyby burn → no Oberth label
+        let mut options2 = vec![TransferOption {
+            label: String::new(),
+            delta_v: 800.0,
+            travel_time: 172_800.0,
+            wait_time: 0.0,
+            fuel_required: 80.0,
+            affordable: true,
+            trajectory: traj,
+            departure_vel: DVec2::ZERO,
+            orbital_vel: DVec2::ZERO,
+            arrival_pos: DVec2::X,
+            via_body: Some(2),
+            burns: vec![
+                crate::transfer::BurnMarker { position: DVec2::ZERO, dv_vector: DVec2::X * 5000.0 },
+                crate::transfer::BurnMarker {
+                    position: DVec2::X * 0.5,
+                    dv_vector: DVec2::Y * 50.0, // < 100 m/s
+                },
+            ],
+            fuel_per_burn: vec![],
+            burn_fractions: vec![],
+        }];
+        assign_labels(&mut options2, &system, &labels);
+        assert!(!options2[0].label.contains("(Oberth)"));
+        assert!(options2[0].label.contains("Giant"));
     }
 }

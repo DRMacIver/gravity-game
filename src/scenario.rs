@@ -2,7 +2,7 @@ use crate::game::{Camera, Game, GameConfig};
 use crate::orbit::AU;
 use crate::scenario_data::{
     build_binary_from_data, build_grand_tour_from_data, build_jovian_from_data,
-    build_system_from_params, load_slingshot_params,
+    build_oberth_from_data, build_system_from_params, load_slingshot_params,
 };
 use crate::ship::ShipConfig;
 use crate::world::WorldConfig;
@@ -46,6 +46,14 @@ pub fn scenarios() -> Vec<Scenario> {
             description: "Three massive gas giants perturb the orbits of three inhabited planets. \
                            Gravitational chaos creates varied transfer windows — timing matters.",
             build: build_binary_chaos_scenario,
+        },
+        Scenario {
+            id: "oberth_effect",
+            name: "Oberth Effect",
+            description: "A hot Jupiter close to the star provides a deep gravity well. \
+                           Use a powered flyby to reach the outer system — direct transfer \
+                           is too expensive, but an Oberth burn at periapsis makes it affordable.",
+            build: build_oberth_scenario,
         },
     ]
 }
@@ -135,6 +143,28 @@ pub fn build_binary_chaos_scenario() -> Game {
     game
 }
 
+/// Build the Oberth Effect scenario.
+pub fn build_oberth_scenario() -> Game {
+    let (system, ship) = build_oberth_from_data();
+
+    let ship_config = ShipConfig {
+        fuel_fraction: ship.fuel / ship.fuel_capacity,
+        engine_level: 2,
+        fuel_tank_level: 1,
+    };
+
+    let config = GameConfig { seed: 995, world: WorldConfig::default(), ship: ship_config };
+
+    let mut game = Game::new_scenario(config, system);
+
+    // Wide zoom for the outer destination (~12-20 AU)
+    game.camera = Camera::new();
+    game.camera.zoom = AU * 25.0 / 600.0;
+    game.camera.target_zoom = game.camera.zoom;
+
+    game
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,7 +182,7 @@ mod tests {
     #[test]
     fn test_scenario_count() {
         let all = scenarios();
-        assert!(all.len() >= 4);
+        assert!(all.len() >= 5);
         for s in &all {
             assert!(!s.id.is_empty());
             assert!(!s.name.is_empty());
