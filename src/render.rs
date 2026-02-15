@@ -4,7 +4,7 @@ use std::sync::{Mutex, OnceLock};
 use macroquad::prelude::*;
 use macroquad::text::{draw_text_ex, TextParams};
 
-use crate::game::{Game, GameConfig, GameState, Modal, NewGameSettings};
+use crate::game::{CameraFollow, Game, GameConfig, GameState, Modal, NewGameSettings};
 use crate::input_state::InputState;
 use crate::orbit::AU;
 use crate::transfer::BurnMarker;
@@ -406,19 +406,29 @@ fn handle_input(game: &mut Game, input: &InputState) {
         return;
     }
 
-    // Zoom with scroll wheel — zoom toward mouse cursor
+    // Zoom with scroll wheel — zoom toward followed object or mouse cursor
     let scroll = input.mouse_wheel_y();
     if scroll != 0.0 {
         let factor = if scroll > 0.0 { 0.9 } else { 1.0 / 0.9 };
-        game.camera.set_zoom_anchor(mx, my, sw, sh);
+        if let Some(follow) = game.camera_follow {
+            let follow_pos = match follow {
+                CameraFollow::Body(idx) => game.timeline.body_position(idx, game.time),
+                CameraFollow::Ship => game.ship_position(),
+            };
+            let (fx, fy) = game.camera.world_to_screen(follow_pos, sw, sh);
+            game.camera.set_zoom_anchor(fx, fy, sw, sh);
+        } else {
+            game.camera.set_zoom_anchor(mx, my, sw, sh);
+        }
         game.camera.target_zoom *= factor;
         game.camera.target_zoom =
             game.camera.target_zoom.clamp(AU * 0.0001 / 600.0, AU * 100.0 / 600.0);
     }
 
-    // Pan with right mouse button or WASD — clears zoom anchor to avoid conflict
+    // Pan with right mouse button or WASD — clears zoom anchor and camera follow
     if input.is_mouse_button_down(MouseButton::Right) {
         game.camera.clear_zoom_anchor();
+        game.camera_follow = None;
         game.camera.center.x -= f64::from(pixel_delta.0) * game.camera.zoom;
         game.camera.center.y += f64::from(pixel_delta.1) * game.camera.zoom;
     }
@@ -428,18 +438,22 @@ fn handle_input(game: &mut Game, input: &InputState) {
     let in_transfer_select = matches!(game.state, GameState::TransferSelect { .. });
     if input.is_key_down(KeyCode::W) || (!in_transfer_select && input.is_key_down(KeyCode::Up)) {
         game.camera.clear_zoom_anchor();
+        game.camera_follow = None;
         game.camera.center.y += pan_speed * dt;
     }
     if input.is_key_down(KeyCode::S) || (!in_transfer_select && input.is_key_down(KeyCode::Down)) {
         game.camera.clear_zoom_anchor();
+        game.camera_follow = None;
         game.camera.center.y -= pan_speed * dt;
     }
     if input.is_key_down(KeyCode::A) || input.is_key_down(KeyCode::Left) {
         game.camera.clear_zoom_anchor();
+        game.camera_follow = None;
         game.camera.center.x -= pan_speed * dt;
     }
     if input.is_key_down(KeyCode::D) || input.is_key_down(KeyCode::Right) {
         game.camera.clear_zoom_anchor();
+        game.camera_follow = None;
         game.camera.center.x += pan_speed * dt;
     }
 
@@ -491,6 +505,7 @@ fn handle_input(game: &mut Game, input: &InputState) {
             }
             if game.drag.dragging {
                 game.camera.clear_zoom_anchor();
+                game.camera_follow = None;
                 game.camera.center.x -= f64::from(pixel_delta.0) * game.camera.zoom;
                 game.camera.center.y += f64::from(pixel_delta.1) * game.camera.zoom;
             }
@@ -506,7 +521,13 @@ fn handle_input(game: &mut Game, input: &InputState) {
                 let panel_x = sw - PANEL_W - 5.0;
                 let click_on_panel = sx >= panel_x && !matches!(game.state, GameState::Docked);
                 if !click_on_bar && !click_on_panel {
-                    handle_body_click(game, sx, sy, sw, sh);
+                    // Double-click on a body → follow it
+                    let body_idx = body_at_screen_pos(game, sx, sy, sw, sh);
+                    if game.drag.is_double_click((sx, sy)) {
+                        game.camera_follow = body_idx.map(CameraFollow::Body);
+                    }
+                    game.drag.record_click((sx, sy));
+                    handle_body_click(game, body_idx);
                 }
             }
         }
@@ -518,7 +539,8 @@ fn handle_input(game: &mut Game, input: &InputState) {
     game.prev_mouse_pos = Some((mx, my));
 }
 
-fn handle_body_click(game: &mut Game, mx: f32, my: f32, sw: f32, sh: f32) {
+/// Find the body closest to the given screen position, or `None`.
+fn body_at_screen_pos(game: &Game, mx: f32, my: f32, sw: f32, sh: f32) -> Option<usize> {
     let click_world = game.camera.screen_to_world(mx, my, sw, sh);
     let mut closest_idx = None;
     let mut closest_dist = f64::MAX;
@@ -539,12 +561,15 @@ fn handle_body_click(game: &mut Game, mx: f32, my: f32, sw: f32, sh: f32) {
     if closest_idx.is_none() {
         for &(idx, lx, ly, lw, lh) in &game.label_rects {
             if mx >= lx && mx <= lx + lw && my >= ly && my <= ly + lh {
-                closest_idx = Some(idx);
-                break;
+                return Some(idx);
             }
         }
     }
 
+    closest_idx
+}
+
+fn handle_body_click(game: &mut Game, closest_idx: Option<usize>) {
     if let Some(idx) = closest_idx {
         game.selected_body = Some(idx);
         let body = &game.system.bodies[idx];
@@ -2066,9 +2091,15 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
 
     game.update(f64::from(input.frame_time()));
 
-    // Camera follows ship during transit
-    if matches!(game.state, GameState::InTransit { .. }) {
-        game.camera.center = game.ship_position();
+    // Camera follows the tracked object (body or ship)
+    match game.camera_follow {
+        Some(CameraFollow::Body(idx)) => {
+            game.camera.center = game.timeline.body_position(idx, game.time);
+        }
+        Some(CameraFollow::Ship) => {
+            game.camera.center = game.ship_position();
+        }
+        None => {}
     }
 
     clear_background(BG);

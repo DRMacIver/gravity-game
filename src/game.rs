@@ -20,6 +20,10 @@ use crate::world::{SolarSystem, WorldConfig};
 pub struct DragState {
     pub start: Option<(f32, f32)>,
     pub dragging: bool,
+    /// Number of consecutive clicks at roughly the same position.
+    pub click_streak: u8,
+    /// Position of last click (for double-click detection).
+    pub last_click_pos: (f32, f32),
 }
 
 impl Default for DragState {
@@ -31,8 +35,43 @@ impl Default for DragState {
 #[allow(missing_docs)]
 impl DragState {
     pub const fn new() -> Self {
-        Self { start: None, dragging: false }
+        Self { start: None, dragging: false, click_streak: 0, last_click_pos: (0.0, 0.0) }
     }
+
+    /// Returns true if a click at `pos` is a double-click (second consecutive
+    /// click within 10px of the previous one).
+    pub const fn is_double_click(&self, pos: (f32, f32)) -> bool {
+        // streak >= 1 means there was a prior click at last_click_pos
+        if self.click_streak == 0 {
+            return false;
+        }
+        let (px, py) = self.last_click_pos;
+        let dx = pos.0 - px;
+        let dy = pos.1 - py;
+        // Manual hypot to stay const: dx*dx + dy*dy < 10*10
+        dx * dx + dy * dy < 100.0
+    }
+
+    /// Record a click for double-click detection. Resets the streak if the
+    /// position is far from the previous click.
+    pub fn record_click(&mut self, pos: (f32, f32)) {
+        let (px, py) = self.last_click_pos;
+        if (pos.0 - px).hypot(pos.1 - py) < 10.0 {
+            self.click_streak = self.click_streak.saturating_add(1);
+        } else {
+            self.click_streak = 1;
+        }
+        self.last_click_pos = pos;
+    }
+}
+
+/// What the camera is following (if anything).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraFollow {
+    /// Follow a specific body.
+    Body(usize),
+    /// Follow the ship during transit.
+    Ship,
 }
 
 #[allow(missing_docs)]
@@ -312,6 +351,9 @@ pub struct Game {
     /// Label bounding rects from the last frame: `(body_idx, x, y, w, h)`.
     /// Used for click-on-label detection.
     pub label_rects: Vec<(usize, f32, f32, f32, f32)>,
+    /// Camera follow target. None = free roam, Some = locked to body/ship.
+    /// Automatically cleared on pan (WASD, mouse drag).
+    pub camera_follow: Option<CameraFollow>,
 }
 
 #[allow(missing_docs)]
@@ -374,6 +416,7 @@ impl Game {
             config,
             timeline,
             label_rects: Vec::new(),
+            camera_follow: Some(CameraFollow::Body(start)),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -428,6 +471,7 @@ impl Game {
             config: GameConfig::default(),
             timeline,
             label_rects: Vec::new(),
+            camera_follow: Some(CameraFollow::Body(start)),
         };
         game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
@@ -565,6 +609,7 @@ impl Game {
                 self.docked_at = Some(dest);
                 self.state = GameState::Docked;
                 self.paused = true;
+                self.camera_follow = Some(CameraFollow::Body(dest));
                 self.time_warp = self.default_time_warp();
                 let name = self.system.bodies[dest].name.clone();
                 self.notify(format!("Arrived at {name}"), NotificationLevel::Success, 5.0);
@@ -807,6 +852,7 @@ impl Game {
                     };
                     self.docked_at = None;
                     self.paused = false;
+                    self.camera_follow = Some(CameraFollow::Ship);
                     let min_warp = travel_time / 60.0;
                     self.time_warp = self.time_warp.max(min_warp);
                     self.clear_highlight();
@@ -1020,6 +1066,63 @@ mod tests {
         let drag = DragState::default();
         assert!(drag.start.is_none());
         assert!(!drag.dragging);
+    }
+
+    #[test]
+    fn drag_double_click_detection() {
+        let mut drag = DragState::new();
+        // No previous click → not a double click
+        assert!(!drag.is_double_click((10.0, 10.0)));
+        // Record a click
+        drag.record_click((10.0, 10.0));
+        // Second click at nearby position → double click
+        assert!(drag.is_double_click((12.0, 11.0)));
+        // Far away → not a double click
+        assert!(!drag.is_double_click((100.0, 100.0)));
+    }
+
+    #[test]
+    fn drag_click_streak_resets_on_move() {
+        let mut drag = DragState::new();
+        drag.record_click((10.0, 10.0));
+        // Click far away resets the streak
+        drag.record_click((100.0, 100.0));
+        // A third click at the new position is only the second at that spot
+        assert!(drag.is_double_click((100.0, 100.0)));
+        // But the old position is no longer a double click
+        assert!(!drag.is_double_click((10.0, 10.0)));
+    }
+
+    // === CameraFollow ===
+
+    #[test]
+    fn camera_follow_on_new_game() {
+        let g = Game::new(42);
+        let docked = g.docked_at.unwrap();
+        assert_eq!(g.camera_follow, Some(CameraFollow::Body(docked)));
+    }
+
+    #[test]
+    fn camera_follow_on_launch() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        setup_game_in_transfer_select(&mut g, dest);
+        g.launch_transfer();
+        assert_eq!(g.camera_follow, Some(CameraFollow::Ship));
+    }
+
+    #[test]
+    fn camera_follow_on_arrival() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        setup_game_in_transfer_select(&mut g, dest);
+        g.launch_transfer();
+        simulate_transit_to_arrival(&mut g);
+        assert_eq!(g.camera_follow, Some(CameraFollow::Body(dest)));
     }
 
     // === Camera ===

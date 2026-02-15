@@ -177,8 +177,8 @@ pub mod test_support {
 
     // --- game ---
     pub use crate::game::{
-        Camera, DragState, Game, GameConfig, GameState, Modal, NewGameSettings, NotificationLevel,
-        SuggestedTransfer,
+        Camera, CameraFollow, DragState, Game, GameConfig, GameState, Modal, NewGameSettings,
+        NotificationLevel, SuggestedTransfer,
     };
 
     // --- economy ---
@@ -230,8 +230,8 @@ pub mod test_harness {
     pub use crate::economy::SettlementType;
     pub use crate::ephemeris::EphemerisCache;
     pub use crate::game::{
-        Camera, DragState, Game, GameConfig, GameState, Modal, NewGameSettings, NotificationLevel,
-        SuggestedTransfer,
+        Camera, CameraFollow, DragState, Game, GameConfig, GameState, Modal, NewGameSettings,
+        NotificationLevel, SuggestedTransfer,
     };
     pub use crate::input_state::InputState;
     pub use crate::orbit::AU;

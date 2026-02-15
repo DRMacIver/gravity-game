@@ -8,9 +8,9 @@ use glam::DVec2;
 use gravity_game::test_harness::{
     drain_text_rects, draw_arrowhead, draw_main_menu, draw_new_game_config, gravity_color,
     init_font, menu_button, run_game_frame, set_collect_text_rects, step_app, text_width,
-    window_conf, wrap_text, AppScreen, BodyType, BurnMarker, Camera, DragState, FrameResult, Game,
-    GameConfig, GameState, InputState, MenuChoice, Modal, NewGameConfigResult, NewGameSettings,
-    NotificationLevel, Route, SolarSystem, Trajectory, TransferOption,
+    window_conf, wrap_text, AppScreen, BodyType, BurnMarker, Camera, CameraFollow, DragState,
+    FrameResult, Game, GameConfig, GameState, InputState, MenuChoice, Modal, NewGameConfigResult,
+    NewGameSettings, NotificationLevel, Route, SolarSystem, Trajectory, TransferOption,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -1048,12 +1048,24 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
     let (dx, dy) = game.camera.world_to_screen(dest_pos, sw, sh);
 
     // --- Docked + inhabited click: pre-set drag.start, send released ---
-    game.drag = DragState { start: Some((dx, dy)), dragging: false };
+    game.drag = DragState { start: Some((dx, dy)), dragging: false, ..DragState::new() };
     let release_input =
         InputState::empty(0.016).with_mouse_pos(dx, dy).with_mouse_btn_released(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &release_input);
     capture_screenshot(screenshots, "map_click_select");
+    next_frame().await;
+
+    // --- Double-click on body: sets camera_follow ---
+    // Cancel transfer select so the panel doesn't block the click
+    game.cancel_transfer();
+    game.camera_follow = None;
+    // The first click's record_click set click_streak=1; set start for a second release
+    game.drag.start = Some((dx, dy));
+    game.drag.dragging = false;
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &release_input);
+    assert!(matches!(game.camera_follow, Some(CameraFollow::Body(_))));
     next_frame().await;
 
     // --- InTransit + inhabited click: divert ---
@@ -1062,7 +1074,7 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
     let next_pos = game.timeline.body_position(next_dest, game.time);
     let (nx, ny) = game.camera.world_to_screen(next_pos, sw, sh);
 
-    game.drag = DragState { start: Some((nx, ny)), dragging: false };
+    game.drag = DragState { start: Some((nx, ny)), dragging: false, ..DragState::new() };
     let divert_release =
         InputState::empty(0.016).with_mouse_pos(nx, ny).with_mouse_btn_released(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
@@ -1081,7 +1093,7 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
     let uninhabited_pos = game.timeline.body_position(temp_uninhabited, game.time);
     let (ux, uy) = game.camera.world_to_screen(uninhabited_pos, sw, sh);
 
-    game.drag = DragState { start: Some((ux, uy)), dragging: false };
+    game.drag = DragState { start: Some((ux, uy)), dragging: false, ..DragState::new() };
     let uninhabited_release =
         InputState::empty(0.016).with_mouse_pos(ux, uy).with_mouse_btn_released(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
@@ -1095,7 +1107,7 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
     // Fake a label rect at a position far from any body circle.
     game.selected_body = None;
     game.label_rects = vec![(dest, 50.0, 50.0, 80.0, 20.0)];
-    game.drag = DragState { start: Some((60.0, 55.0)), dragging: false };
+    game.drag = DragState { start: Some((60.0, 55.0)), dragging: false, ..DragState::new() };
     let label_release = InputState::empty(0.016)
         .with_mouse_pos(60.0, 55.0)
         .with_mouse_btn_released(MouseButton::Left);
@@ -1106,7 +1118,7 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
 
     // --- Click on empty space to deselect (no body within 20 px) ---
     // Use a far-off-screen world point that maps to a known empty area
-    game.drag = DragState { start: Some((5.0, 5.0)), dragging: false };
+    game.drag = DragState { start: Some((5.0, 5.0)), dragging: false, ..DragState::new() };
     let empty_release = InputState::empty(0.016)
         .with_mouse_pos(5.0, 5.0)
         .with_mouse_btn_released(MouseButton::Left);
@@ -1363,6 +1375,18 @@ async fn phase_input_coverage(screenshots: &mut Vec<Snapshot>) {
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &scroll_down);
     capture_screenshot(screenshots, "input_scroll_zoom_out");
+    next_frame().await;
+
+    // Scroll while following ship (covers CameraFollow::Ship zoom anchor)
+    game.camera_follow = Some(CameraFollow::Ship);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &scroll_up);
+    next_frame().await;
+
+    // Scroll with no follow (covers else branch — mouse cursor anchor)
+    game.camera_follow = None;
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &scroll_up);
     next_frame().await;
 
     // Right-click pan
@@ -1776,7 +1800,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     game.camera.center = DVec2::new(200.0f64.mul_add(game.camera.zoom, target_pos.x), target_pos.y);
     let (tx, ty) = game.camera.world_to_screen(target_pos, sw, sh);
     assert!(tx < 395.0, "body at screen x={tx}, must be < 395");
-    game.drag = DragState { start: Some((tx, ty)), dragging: false };
+    game.drag = DragState { start: Some((tx, ty)), dragging: false, ..DragState::new() };
     let divert_input =
         InputState::empty(0.016).with_mouse_pos(tx, ty).with_mouse_btn_released(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
