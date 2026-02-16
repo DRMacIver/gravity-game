@@ -1029,10 +1029,8 @@ impl Game {
 
     /// Poll the timeline worker for results.
     fn poll_timeline_worker(&mut self) {
-        let Some(ref mut worker) = self.timeline_worker else {
-            return;
-        };
-        let Some(result) = worker.take_result() else {
+        let result = self.timeline_worker.as_mut().and_then(BackgroundWorker::take_result);
+        let Some(result) = result else {
             return;
         };
         // result is Option<TimelineExtension> — None means cancelled
