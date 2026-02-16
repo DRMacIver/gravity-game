@@ -744,6 +744,17 @@ async fn phase_navcomputer(screenshots: &mut Vec<Snapshot>) {
         saved_follow: Some(CameraFollow::Body(0)),
     };
     assert!(nc.saved_follow.is_some());
+
+    // Cover defensive guard: navcomputer open but state is Docked
+    game.navcomputer =
+        Some(NavComputerState { saved_camera: Camera::default(), saved_follow: None });
+    game.state = GameState::Docked;
+    let empty = InputState::empty(0.016);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &empty);
+    // Guard should have cleared navcomputer
+    assert!(game.navcomputer.is_none());
+    next_frame().await;
 }
 
 // === Phase M: Suggestion interactions ===

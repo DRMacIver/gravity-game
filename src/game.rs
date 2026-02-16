@@ -713,6 +713,11 @@ impl Game {
             self.recompute_worker = None;
             self.refine_worker = None;
             self.slider_last_moved = None;
+            // Also close the navcomputer modal (restore camera state)
+            if let Some(nc) = self.navcomputer.take() {
+                self.camera = nc.saved_camera;
+                self.camera_follow = nc.saved_follow;
+            }
         }
     }
 
@@ -1832,6 +1837,25 @@ mod tests {
         let mut g = test_game();
         g.cancel_transfer();
         assert!(matches!(g.state, GameState::Docked));
+    }
+
+    #[test]
+    fn cancel_transfer_closes_navcomputer() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        let original_zoom = g.camera.zoom;
+        let original_follow = g.camera_follow;
+        g.open_navcomputer(dest, 1920.0, 1080.0);
+        assert!(g.navcomputer.is_some());
+        // Direct cancel_transfer (as if CANCEL button clicked inside panel)
+        g.cancel_transfer();
+        assert!(g.navcomputer.is_none());
+        assert!(matches!(g.state, GameState::Docked));
+        // Camera should be restored to pre-navcomputer state
+        assert!((g.camera.zoom - original_zoom).abs() < f64::EPSILON);
+        assert_eq!(g.camera_follow, original_follow);
     }
 
     // === launch_transfer ===

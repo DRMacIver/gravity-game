@@ -898,6 +898,12 @@ fn draw_action_bar(game: &mut Game, input: &InputState) {
 
 /// Draw the navcomputer modal frame: border, title, and the transfer panel.
 fn draw_navcomputer_frame(game: &mut Game, sw: f32, sh: f32, input: &InputState) {
+    // Defensive: if state drifted away from TransferSelect, close the modal
+    if !matches!(game.state, GameState::TransferSelect { .. }) {
+        game.navcomputer = None;
+        return;
+    }
+
     // Border around the screen edge
     let border_w = 3.0;
     draw_rectangle_lines(
