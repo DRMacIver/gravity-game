@@ -486,46 +486,6 @@ pub fn registered_scenarios() -> Vec<&'static str> {
     vec!["basic"]
 }
 
-/// Generic gradient ascent using forward finite-difference gradients.
-///
-/// Tracks best-ever params/score to handle overshooting.
-pub fn gradient_ascent(
-    initial: &[f64],
-    bounds: &[(f64, f64)],
-    score_fn: &dyn Fn(&[f64]) -> f64,
-    learning_rate: f64,
-    eps: f64,
-    max_steps: usize,
-) -> (Vec<f64>, f64) {
-    let n = initial.len();
-    let mut params = initial.to_vec();
-    let mut best_params = params.clone();
-    let mut best_score = f64::NEG_INFINITY;
-
-    for _ in 0..max_steps {
-        let base_score = score_fn(&params);
-        if base_score > best_score {
-            best_score = base_score;
-            best_params.clone_from(&params);
-        }
-
-        let mut grad = vec![0.0; n];
-        for i in 0..n {
-            let mut perturbed = params.clone();
-            perturbed[i] = (params[i] + eps).clamp(bounds[i].0, bounds[i].1);
-            let delta = perturbed[i] - params[i];
-            grad[i] = (score_fn(&perturbed) - base_score) / delta.max(eps);
-        }
-
-        for i in 0..n {
-            params[i] = learning_rate.mul_add(grad[i], params[i]);
-            params[i] = params[i].clamp(bounds[i].0, bounds[i].1);
-        }
-    }
-
-    (best_params, best_score)
-}
-
 /// Random search: perturb or randomize parameters, keeping the best score.
 pub fn random_search(
     best: &mut Vec<f64>,
@@ -581,14 +541,6 @@ pub fn sweep_parameter(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_gradient_ascent_quadratic() {
-        let score_fn = |params: &[f64]| (params[0] - 3.0).mul_add(-(params[0] - 3.0), 10.0);
-        let (best, best_score) = gradient_ascent(&[0.0], &[(0.0, 6.0)], &score_fn, 0.5, 0.01, 100);
-        assert!((best[0] - 3.0).abs() < 0.1);
-        assert!(best_score > 9.9);
-    }
 
     #[test]
     fn test_random_search_improves_score() {
