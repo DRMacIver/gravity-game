@@ -1,8 +1,7 @@
 use crate::game::{Camera, Game, GameConfig};
 use crate::orbit::AU;
 use crate::scenario_data::{
-    build_grand_tour_from_data, build_jovian_from_data, build_system_from_params,
-    load_slingshot_params,
+    build_grand_tour_from_data, build_system_from_params, load_slingshot_params,
 };
 use crate::ship::ShipConfig;
 use crate::world::WorldConfig;
@@ -32,13 +31,6 @@ pub fn scenarios() -> Vec<Scenario> {
             description: "9-planet system: visit all planets in the optimal order. \
                            The zigzag route is faster than going sequentially.",
             build: build_grand_tour_scenario,
-        },
-        Scenario {
-            id: "jovian_moons",
-            name: "Jovian Moons",
-            description: "Two gas giants dominate this system. Inhabited planets orbit nearby — \
-                           explore direct flights and slingshots via the giants.",
-            build: build_jovian_moons_scenario,
         },
     ]
 }
@@ -72,12 +64,6 @@ pub fn build_grand_tour_scenario() -> Game {
     scenario_game(998, system, 35.0)
 }
 
-/// Build the Jovian Moons scenario.
-pub fn build_jovian_moons_scenario() -> Game {
-    let (system, _ship) = build_jovian_from_data();
-    scenario_game(997, system, 30.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,7 +95,7 @@ mod tests {
     #[test]
     fn test_scenario_count() {
         let all = scenarios();
-        assert!(all.len() >= 3);
+        assert!(all.len() >= 2);
         for s in &all {
             assert!(!s.id.is_empty());
             assert!(!s.name.is_empty());

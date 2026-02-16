@@ -59,3 +59,21 @@ Documentation of scenarios removed during the minimalist core pare-down.
 **Constraints** (10): affordability for all 6 directed pairs of inhabited bodies, plus 4 short-wait constraints.
 
 **Key design**: Uses a generic `binary_to_json` serialization for the 15-parameter vector with hardcoded key names.
+
+---
+
+## jovian_moons
+
+**Name**: Jovian Moons
+**Description**: Two gas giants dominate this system. Inhabited planets orbit nearby.
+
+**System layout** (6 bodies):
+- Body 0: "Sol" — Star, mass=1.989e30
+- Body 1: "Titan Prime" — GasGiant, mass=g1_m × Jupiter, orbit=g1_r AU
+- Body 2: "Colossus" — GasGiant, mass=g2_m × Jupiter, orbit=g2_r AU
+- Body 3: "Haven" — Rocky, inhabited (Colony), orbit=p1_r AU
+- Body 4: "Refuge" — Rocky, inhabited (TechHub), orbit=p2_r AU
+
+**Parameters** (10 floats): `g1_r`, `g2_r`, `g1_a`, `g2_a`, `g1_m`, `g2_m`, `p1_r`, `p2_r`, `p1_a`, `p2_a`
+
+**Constraints** (4): affordability for all directed pairs + short-wait constraints

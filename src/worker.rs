@@ -153,10 +153,11 @@ mod tests {
     fn cancel_stops_work() {
         let worker = BackgroundWorker::spawn(|cancel| {
             while !cancel.is_cancelled() {
-                std::hint::spin_loop();
+                std::thread::yield_now();
             }
             "cancelled"
         });
+        std::thread::sleep(std::time::Duration::from_millis(10));
         worker.cancel();
         // Drop joins the thread — should not hang
         drop(worker);
@@ -166,10 +167,11 @@ mod tests {
     fn drop_cancels_and_joins() {
         let worker = BackgroundWorker::spawn(|cancel| {
             while !cancel.is_cancelled() {
-                std::hint::spin_loop();
+                std::thread::yield_now();
             }
             0
         });
+        std::thread::sleep(std::time::Duration::from_millis(10));
         // Drop should cancel and join without hanging
         drop(worker);
     }
