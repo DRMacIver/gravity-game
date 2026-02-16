@@ -73,11 +73,11 @@ impl ScenarioParams {
         format!(
             concat!(
                 "{{\n",
-                "  \"jove_dist_au\": {:.6},\n",
-                "  \"frontier_dist_au\": {:.6},\n",
-                "  \"jove_anomaly\": {:.6},\n",
-                "  \"frontier_anomaly\": {:.6},\n",
-                "  \"jove_mass_mult\": {:.6}\n",
+                "  \"jove_dist_au\": {},\n",
+                "  \"frontier_dist_au\": {},\n",
+                "  \"jove_anomaly\": {},\n",
+                "  \"frontier_anomaly\": {},\n",
+                "  \"jove_mass_mult\": {}\n",
                 "}}\n",
             ),
             self.jove_dist_au,
@@ -1162,7 +1162,7 @@ fn jovian_to_json(v: &[f64]) -> String {
     let mut s = String::from("{\n");
     for (i, &key) in JOVIAN_KEYS.iter().enumerate() {
         let comma = if i + 1 < JOVIAN_KEYS.len() { "," } else { "" };
-        let _ = writeln!(s, "  \"{key}\": {:.6}{comma}", v[i]);
+        let _ = writeln!(s, "  \"{key}\": {}{comma}", v[i]);
     }
     s += "}\n";
     s
@@ -1492,7 +1492,7 @@ fn binary_to_json(v: &[f64]) -> String {
     let mut s = String::from("{\n");
     for (i, &key) in BINARY_KEYS.iter().enumerate() {
         let comma = if i + 1 < BINARY_KEYS.len() { "," } else { "" };
-        let _ = writeln!(s, "  \"{key}\": {:.6}{comma}", v[i]);
+        let _ = writeln!(s, "  \"{key}\": {}{comma}", v[i]);
     }
     s += "}\n";
     s
@@ -1602,23 +1602,27 @@ fn inspect_triple_giants() -> ScenarioReport {
 
 /// Number of parameters for the Oberth Effect scenario.
 /// Layout: `[dest_r, dest_a, home_r, giant_r, giant_a, giant_mass_mult]`
-const OBERTH_N_PARAMS: usize = 6;
+const OBERTH_N_PARAMS: usize = 7;
 
 /// Parameter bounds for Oberth Effect.
 fn oberth_bounds() -> Vec<(f64, f64)> {
+    // Max orbital period: body at 20 AU around STAR_MASS, in seconds
+    let dest_period_max =
+        std::f64::consts::TAU * ((20.0_f64 * AU).powi(3) / (crate::orbit::G * STAR_MASS)).sqrt();
     vec![
-        (15.0, 40.0),                 // dest_r: destination orbital radius (AU)
+        (10.0, 20.0),                 // dest_r: destination orbital radius (AU)
         (0.0, std::f64::consts::TAU), // dest_a: destination anomaly
         (0.7, 2.0),                   // home_r: home planet orbital radius (AU)
         (3.0, 8.0),                   // giant_r: gas giant orbital radius (AU)
         (0.0, std::f64::consts::TAU), // giant_a: gas giant anomaly
         (0.5, 3.0),                   // giant_mass_mult: gas giant mass multiplier (×Jupiter)
+        (0.0, dest_period_max),       // start_time: time offset to advance all body positions (s)
     ]
 }
 
 /// Oberth Effect constraint names.
-const OBERTH_CONSTRAINT_NAMES: [&str; 3] =
-    ["oberth_affordable", "direct_unaffordable", "short_wait"];
+const OBERTH_CONSTRAINT_NAMES: [&str; 4] =
+    ["oberth_affordable", "direct_unaffordable", "short_wait", "via_sol"];
 
 /// Build an Oberth Effect system from parameters.
 ///
@@ -1634,8 +1638,16 @@ fn build_oberth_system(v: &[f64]) -> (SolarSystem, Ship) {
     let giant_r = v[3];
     let giant_a = v[4];
     let giant_mass_mult = v[5];
+    let start_time = *v.get(6).unwrap_or(&0.0);
 
     let jupiter_mass = 1.898e27;
+
+    // Shift mean anomaly forward by start_time for each orbiting body
+    let shifted = |base_anomaly: f64, radius_au: f64| -> f64 {
+        let period = std::f64::consts::TAU
+            * ((radius_au * AU).powi(3) / (crate::orbit::G * STAR_MASS)).sqrt();
+        base_anomaly + std::f64::consts::TAU * start_time / period
+    };
 
     let bodies = vec![
         Body {
@@ -1654,7 +1666,7 @@ fn build_oberth_system(v: &[f64]) -> (SolarSystem, Ship) {
             radius: 6e6,
             body_type: BodyType::Rocky,
             parent: Some(0),
-            orbit: Some(OrbitalElements::circular(home_r * AU, 0.0, STAR_MASS)),
+            orbit: Some(OrbitalElements::circular(home_r * AU, shifted(0.0, home_r), STAR_MASS)),
             inhabited: true,
             settlement: Some(SettlementType::Colony),
         },
@@ -1664,7 +1676,11 @@ fn build_oberth_system(v: &[f64]) -> (SolarSystem, Ship) {
             radius: 7e7,
             body_type: BodyType::GasGiant,
             parent: Some(0),
-            orbit: Some(OrbitalElements::circular(giant_r * AU, giant_a, STAR_MASS)),
+            orbit: Some(OrbitalElements::circular(
+                giant_r * AU,
+                shifted(giant_a, giant_r),
+                STAR_MASS,
+            )),
             inhabited: false,
             settlement: None,
         },
@@ -1674,7 +1690,7 @@ fn build_oberth_system(v: &[f64]) -> (SolarSystem, Ship) {
             radius: 6e6,
             body_type: BodyType::Rocky,
             parent: Some(0),
-            orbit: Some(OrbitalElements::circular(dest_r * AU, dest_a, STAR_MASS)),
+            orbit: Some(OrbitalElements::circular(dest_r * AU, shifted(dest_a, dest_r), STAR_MASS)),
             inhabited: true,
             settlement: Some(SettlementType::TechHub),
         },
@@ -1692,25 +1708,38 @@ fn build_oberth_system(v: &[f64]) -> (SolarSystem, Ship) {
 
 /// Evaluate the Oberth Effect scenario.
 ///
-/// Objective: fuel savings `(direct_fuel - solar_sling_fuel) / ship_fuel` (maximize).
+/// Objective: fuel savings `(direct_fuel - sol_sling_fuel) / ship_fuel` (maximize).
 ///
 /// Route: Haven (1) → Titan (2, gravity assist) → Sol (0, Oberth burn) → Far Reach (3).
 ///
 /// Constraints (g >= 0):
-///   0. `oberth_affordable`: solar slingshot is affordable
+///   0. `oberth_affordable`: any slingshot is affordable (easiest to satisfy)
 ///   1. `direct_unaffordable`: direct transfer costs more than ship fuel
-///   2. `short_wait`: departure within 1 day
+///   2. `short_wait`: first leg departure within 1 day
+///   3. `via_sol`: cheapest Sol-passing route is affordable
 fn oberth_eval_with_cache(
     system: &SolarSystem,
     ship: &Ship,
     cache: &EphemerisCache,
 ) -> ScoreResult {
-    let config = PlannerConfig::default().for_transfer(system, 1, 3);
+    let mut config = oberth_planner_config(system);
+    // Large samples needed for robust slingshot discovery over the
+    // long horizon (40 AU → ~143 yr × 3). Debug/release floating-point
+    // differences mean we need dense coverage.
+    config.n_single_flyby = 5000;
+    config.n_double_flyby = 2000;
+    config.n_refine = 30;
+    config.n_display = 30;
     let all = plan_route(system, ship, 1, 3, 0.0, cache, &config);
 
     let sling_fuel = all
         .iter()
         .filter(|o| !o.via_bodies.is_empty())
+        .map(|o| o.fuel_required)
+        .fold(f64::INFINITY, f64::min);
+    let sol_fuel = all
+        .iter()
+        .filter(|o| o.via_bodies.contains(&0))
         .map(|o| o.fuel_required)
         .fold(f64::INFINITY, f64::min);
     let direct_fuel = all
@@ -1719,43 +1748,63 @@ fn oberth_eval_with_cache(
         .map(|o| o.fuel_required)
         .fold(f64::INFINITY, f64::min);
 
-    // Analytical wait for direct transfer window (home → destination)
+    // Analytical wait for first slingshot leg (home → gas giant)
     let r_from = system.approx_star_distance(1).max(1.0);
-    let r_to = system.approx_star_distance(3).max(1.0);
+    let r_to = system.approx_star_distance(2).max(1.0);
     let hohmann = std::f64::consts::PI
         * (((r_from + r_to) / 2.0).powi(3) / (crate::orbit::G * system.star_mass)).sqrt();
     let (first_leg_wait, _) =
-        crate::transfer::find_min_energy_time(system, 1, 3, 0.0, system.star_mass, hohmann);
+        crate::transfer::find_min_energy_time(system, 1, 2, 0.0, system.star_mass, hohmann);
 
     let cap = ship.fuel * 5.0;
     let d = direct_fuel.min(cap);
-    let s = sling_fuel.min(cap);
+    let s_any = sling_fuel.min(cap);
+    let s_sol = sol_fuel.min(cap);
 
     // 10% margin on affordability to avoid debug/release precision issues
     let margin = ship.fuel * 0.1;
 
     ScoreResult {
-        objective: (d - s) / ship.fuel,
+        objective: (d - s_sol) / ship.fuel,
         constraints: vec![
-            ship.fuel - margin - s,    // oberth_affordable (≤90% of fuel)
-            d - ship.fuel - margin,    // direct_unaffordable (≥110% of fuel)
-            86_400.0 - first_leg_wait, // short_wait: within 1 day
+            ship.fuel - margin - s_any, // oberth_affordable: any slingshot affordable
+            d - ship.fuel - margin,     // direct_unaffordable (≥110% of fuel)
+            86_400.0 - first_leg_wait,  // short_wait: within 1 day
+            ship.fuel - margin - s_sol, // via_sol: Sol-passing route affordable
         ],
+    }
+}
+
+/// Build a `PlannerConfig` for the Oberth scenario with extended horizon.
+///
+/// The default `for_transfer` caps at 30 years, which is too short for
+/// far-out destinations (40 AU Hohmann ≈ 48 years). We use the uncapped
+/// 3× Hohmann horizon so the planner reliably finds slingshot routes.
+fn oberth_planner_config(system: &SolarSystem) -> PlannerConfig {
+    let r1 = system.approx_star_distance(1).max(1.0);
+    let r2 = system.approx_star_distance(3).max(1.0);
+    let a = (r1 + r2) / 2.0;
+    let hohmann = std::f64::consts::PI * (a.powi(3) / (crate::orbit::G * system.star_mass)).sqrt();
+    PlannerConfig {
+        horizon: hohmann * 3.0,
+        // Use coarser ephemeris for long horizons to keep precompute fast
+        ephemeris_dt: 3600.0_f64.max(hohmann / 10_000.0),
+        ..PlannerConfig::default()
     }
 }
 
 fn oberth_eval(v: &[f64]) -> ScoreResult {
     let (system, ship) = build_oberth_system(v);
 
-    let config = PlannerConfig::default().for_transfer(&system, 1, 3);
+    let config = oberth_planner_config(&system);
     let cache = EphemerisCache::precompute(&system, 0.0, config.horizon, config.ephemeris_dt);
 
     oberth_eval_with_cache(&system, &ship, &cache)
 }
 
 /// Key names for Oberth Effect JSON serialization.
-const OBERTH_KEYS: [&str; 6] =
-    ["dest_r", "dest_a", "home_r", "giant_r", "giant_a", "giant_mass_mult"];
+const OBERTH_KEYS: [&str; 7] =
+    ["dest_r", "dest_a", "home_r", "giant_r", "giant_a", "giant_mass_mult", "start_time"];
 
 /// Parse Oberth Effect parameters from JSON.
 fn parse_oberth_params(json: &str) -> Vec<f64> {
@@ -1782,7 +1831,7 @@ fn oberth_to_json(v: &[f64]) -> String {
     let mut s = String::from("{\n");
     for (i, &key) in OBERTH_KEYS.iter().enumerate() {
         let comma = if i + 1 < OBERTH_KEYS.len() { "," } else { "" };
-        let _ = writeln!(s, "  \"{key}\": {:.6}{comma}", v[i]);
+        let _ = writeln!(s, "  \"{key}\": {}{comma}", v[i]);
     }
     s += "}\n";
     s
@@ -1808,7 +1857,8 @@ fn optimize_oberth_progress(
     let constraints = OBERTH_CONSTRAINT_NAMES.map(|name| Constraint { name });
     let problem =
         ConstrainedProblem { bounds: &bounds, constraints: &constraints, scorer: &oberth_eval };
-    let config = ConstrainedConfig::default();
+    // Sweep start_time (param 6) to find favorable planetary alignment
+    let config = ConstrainedConfig { sweep_param: Some(6), ..ConstrainedConfig::default() };
     let mut progress_cb = |v: &[f64], r: &ScoreResult| {
         let json = oberth_to_json(v);
         on_progress(&json, r);
@@ -2578,7 +2628,7 @@ mod tests {
     fn test_oberth_eval_returns_correct_structure() {
         let params = load_oberth_params();
         let result = oberth_eval(&params);
-        assert_eq!(result.constraints.len(), 3);
+        assert_eq!(result.constraints.len(), 4);
         assert!(result.objective.is_finite());
     }
 
@@ -2600,7 +2650,7 @@ mod tests {
         let report = inspect_oberth();
         assert_eq!(report.scenario_name, "oberth_effect");
         assert_eq!(report.bodies.len(), 4);
-        assert_eq!(report.constraint_status.len(), 3);
+        assert_eq!(report.constraint_status.len(), 4);
     }
 
     // --- Constraint verification tests ---
@@ -2670,5 +2720,19 @@ mod tests {
         {
             assert!(val >= 0.0, "oberth constraint '{name}' (#{i}) violated: {val:.1}");
         }
+    }
+
+    #[test]
+    fn test_oberth_sol_route_exists() {
+        let params = load_oberth_params();
+        let (system, ship) = build_oberth_system(&params);
+        let mut config = oberth_planner_config(&system);
+        config.n_refine = 20;
+        config.n_display = 20;
+        let cache = EphemerisCache::precompute(&system, 0.0, config.horizon, config.ephemeris_dt);
+        let all = plan_route(&system, &ship, 1, 3, 0.0, &cache, &config);
+        let sol_routes: Vec<_> = all.iter().filter(|o| o.via_bodies.contains(&0)).collect();
+        assert!(!sol_routes.is_empty());
+        assert!(sol_routes[0].affordable);
     }
 }

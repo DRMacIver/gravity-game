@@ -267,18 +267,31 @@ impl EphemerisCache {
         burns: &[(f64, DVec2)],
         t_start: f64,
         t_end: f64,
-        dt: f64,
+        base_dt: f64,
     ) -> (DVec2, DVec2, Vec<DVec2>) {
         let mut cur_pos = pos;
         let mut cur_vel = vel;
         let mut t = t_start;
         let mut burn_idx = 0;
-        let n_steps = ((t_end - t_start) / dt).ceil() as usize;
+        let n_steps = ((t_end - t_start) / base_dt).ceil() as usize;
         let mut waypoints = Vec::with_capacity(n_steps + 1);
         waypoints.push(cur_pos);
+        let mut next_wp_time = t_start + base_dt;
 
-        while t < dt.mul_add(-0.01, t_end) {
-            let step = dt.min(t_end - t);
+        while t < base_dt.mul_add(-0.01, t_end) {
+            // Compute gravity for both adaptive step sizing and Verlet
+            let accel = self.compute_gravity(cur_pos, t);
+
+            // Adaptive step: keep positional error a*dt^2 small relative to
+            // distance from the star.  Only activates near deep gravity wells
+            // (e.g. < 0.01 AU from star); at 1 AU the adaptive dt is ~500 ks
+            // so base_dt always wins for normal transfers.
+            let a_mag = accel.length();
+            let r = cur_pos.length().max(1.0);
+            let dt_adaptive =
+                if a_mag > 0.0 { (0.01 * r / a_mag).sqrt().clamp(10.0, base_dt) } else { base_dt };
+            // Align step to hit waypoint recording times and t_end exactly
+            let step = dt_adaptive.min(t_end - t).min(next_wp_time - t).max(1.0);
 
             // Apply impulsive burns scheduled before this step's midpoint
             while burn_idx < burns.len() && burns[burn_idx].0 <= step.mul_add(0.5, t) {
@@ -286,14 +299,18 @@ impl EphemerisCache {
                 burn_idx += 1;
             }
 
-            // Velocity Verlet
-            let accel = self.compute_gravity(cur_pos, t);
+            // Velocity Verlet (reuse accel from above for first half-step)
             let half_vel = cur_vel + accel * (step * 0.5);
             cur_pos += half_vel * step;
             t += step;
             let accel_new = self.compute_gravity(cur_pos, t);
             cur_vel = half_vel + accel_new * (step * 0.5);
-            waypoints.push(cur_pos);
+
+            // Record waypoints at base_dt intervals (same count as before)
+            if t >= base_dt.mul_add(-0.01, next_wp_time) {
+                waypoints.push(cur_pos);
+                next_wp_time += base_dt;
+            }
         }
 
         (cur_pos, cur_vel, waypoints)
