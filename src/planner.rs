@@ -43,9 +43,29 @@ pub struct PlannerConfig {
     /// Hard deadline — if exceeded, return whatever options have been found so far.
     /// `None` means no time limit.
     pub deadline: Option<Instant>,
+    /// Override departure time window (min, max). `None` = auto-compute from orbital period.
+    pub dep_window: Option<(f64, f64)>,
+    /// Override arrival time window (min, max). `None` = auto-compute from Hohmann time.
+    pub arr_window: Option<(f64, f64)>,
 }
 
 impl PlannerConfig {
+    /// Fine-grid refinement config around a selected transfer point.
+    ///
+    /// Searches ±10% of the departure body's orbital period and ±10% of
+    /// the time of flight, with a 50×50 grid for higher resolution.
+    #[must_use]
+    pub fn for_refinement(base_t_dep: f64, base_t_arr: f64, p_from: f64) -> Self {
+        let tof = base_t_arr - base_t_dep;
+        Self {
+            n_depart: 50,
+            n_arrive: 50,
+            dep_window: Some((p_from.mul_add(-0.1, base_t_dep), p_from.mul_add(0.1, base_t_dep))),
+            arr_window: Some((tof.mul_add(-0.1, base_t_arr), tof.mul_add(0.1, base_t_arr))),
+            ..Self::default()
+        }
+    }
+
     /// Adjust horizon to cover the Hohmann transfer time for a given pair.
     ///
     /// Sets `horizon` to at least `3 × hohmann_time` (so the slingshot
@@ -79,6 +99,8 @@ impl PlannerConfig {
             max_flybys: 2,
             propagation_dt: 3600.0,
             deadline: None,
+            dep_window: None,
+            arr_window: None,
         }
     }
 
@@ -100,6 +122,8 @@ impl PlannerConfig {
                 max_flybys: 2,
                 propagation_dt: 3600.0,
                 deadline: None,
+                dep_window: None,
+                arr_window: None,
             };
         }
 
@@ -117,6 +141,8 @@ impl PlannerConfig {
             max_flybys: 2,
             propagation_dt: 3600.0,
             deadline: None,
+            dep_window: None,
+            arr_window: None,
         }
     }
 }
@@ -1702,12 +1728,11 @@ pub fn porkchop_scan(
 
     // Departure window: [t_now, t_now + P_from] where P_from is departure body's period
     let p_from = system.bodies[from_idx].orbit.as_ref().map_or(hohmann_time, |o| o.period);
-    let t_dep_min = t_now;
-    let t_dep_max = t_now + p_from;
+    let (t_dep_min, t_dep_max) = config.dep_window.unwrap_or((t_now, t_now + p_from));
 
     // Arrival window: [t_now + 0.5*hohmann, t_now + 3*hohmann]
-    let t_arr_min = t_now + hohmann_time * 0.5;
-    let t_arr_max = t_now + hohmann_time * 3.0;
+    let (t_arr_min, t_arr_max) =
+        config.arr_window.unwrap_or((t_now + hohmann_time * 0.5, t_now + hohmann_time * 3.0));
 
     let n_dep = config.n_depart;
     let n_arr = config.n_arrive;
@@ -2543,6 +2568,8 @@ mod tests {
             max_flybys: 1,
             propagation_dt: 600.0,
             deadline: None,
+            dep_window: None,
+            arr_window: None,
         };
 
         let options = plan_route(&system, &ship, 1, 3, 0.0, &cache, &config);
@@ -2639,6 +2666,8 @@ mod tests {
             max_flybys: 2,
             propagation_dt: 3600.0,
             deadline: None,
+            dep_window: None,
+            arr_window: None,
         };
 
         let options = plan_route(&system, &ship, 1, 4, 0.0, &cache, &config);
@@ -2792,6 +2821,8 @@ mod tests {
             max_flybys: 1,
             propagation_dt: 600.0,
             deadline: None,
+            dep_window: None,
+            arr_window: None,
         };
 
         let options = plan_route(&system, &ship, 1, 3, 0.0, &cache, &config);
@@ -2852,6 +2883,8 @@ mod tests {
             max_flybys: 2,
             propagation_dt: 600.0,
             deadline: Some(Instant::now().checked_sub(Duration::from_secs(1)).unwrap()),
+            dep_window: None,
+            arr_window: None,
         };
 
         // Should still return direct transfers (computed before flyby loop)
@@ -3344,5 +3377,36 @@ mod tests {
         assert!(!options.is_empty());
         let affordable = options.iter().filter(|o| o.affordable).count();
         assert!(affordable > 0);
+    }
+
+    #[test]
+    fn porkchop_scan_with_dep_window_override() {
+        let system = simple_system();
+        let ship = Ship::new_from_config(&crate::ship::ShipConfig {
+            engine_level: 3,
+            fuel_fraction: 1.0,
+            fuel_tank_level: 4,
+        });
+        let mut config = coverage_config();
+        // Narrow dep/arr windows around known good times
+        let p = system.bodies[1].orbit.as_ref().unwrap().period;
+        config.dep_window = Some((0.0, p * 0.5));
+        config.arr_window = Some((p * 0.3, p * 2.0));
+        let points = porkchop_scan(&system, &ship, 1, 2, 0.0, &config);
+        assert!(!points.is_empty());
+        // All departure times should be within the override window
+        for pt in &points {
+            assert!(pt.t_dep >= 0.0);
+            assert!(pt.t_dep <= p * 0.5);
+        }
+    }
+
+    #[test]
+    fn for_refinement_uses_windows() {
+        let config = PlannerConfig::for_refinement(100_000.0, 300_000.0, 50_000.0);
+        assert!(config.dep_window.is_some());
+        assert!(config.arr_window.is_some());
+        assert_eq!(config.n_depart, 50);
+        assert_eq!(config.n_arrive, 50);
     }
 }

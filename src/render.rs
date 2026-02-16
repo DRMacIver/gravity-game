@@ -1162,6 +1162,13 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
     }
     y += chart_h + 18.0;
 
+    // --- Optimizing indicator ---
+    if game.refine_worker.is_some() {
+        let dots = loading_dots();
+        bold_text(&format!("Optimizing{dots}"), px + 8.0, y + 14.0, FONT_SMALL, DIM_TEXT);
+        y += 16.0;
+    }
+
     // --- LAUNCH / not enough fuel ---
     let can_launch = options_data.get(selected).is_some_and(|&(_, _, _, _, affordable)| affordable);
     if can_launch {

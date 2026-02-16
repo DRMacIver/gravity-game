@@ -273,6 +273,10 @@ pub struct Game {
     pub timeline_worker: Option<BackgroundWorker<Option<TimelineExtension>>>,
     /// Background worker for transfer recomputation (time drift).
     pub recompute_worker: Option<BackgroundWorker<RecomputeResult>>,
+    /// Background worker for fine-grid refinement around the selected transfer.
+    pub refine_worker: Option<BackgroundWorker<Vec<TransferOption>>>,
+    /// When the fuel slider was last moved (for debounce before refinement).
+    pub slider_last_moved: Option<std::time::Instant>,
     /// Navcomputer modal state. `Some` when the modal is open.
     pub navcomputer: Option<NavComputerState>,
 }
@@ -358,6 +362,8 @@ impl Game {
             suggestions_worker: None,
             timeline_worker: None,
             recompute_worker: None,
+            refine_worker: None,
+            slider_last_moved: None,
             navcomputer: None,
         };
         game.time_warp = game.default_time_warp();
@@ -409,6 +415,8 @@ impl Game {
             suggestions_worker: None,
             timeline_worker: None,
             recompute_worker: None,
+            refine_worker: None,
+            slider_last_moved: None,
             navcomputer: None,
         };
         game.time_warp = game.default_time_warp();
@@ -437,6 +445,8 @@ impl Game {
         self.poll_suggestions_worker();
         self.poll_timeline_worker();
         self.poll_recompute_worker();
+        self.poll_refine_worker();
+        self.check_slider_debounce();
 
         // Fade notifications
         self.notifications.retain(|n| n.remaining > 0.0);
@@ -612,6 +622,8 @@ impl Game {
                 && matches!(self.state, GameState::Docked | GameState::TransferSelect { .. })
             {
                 self.clear_highlight();
+                self.refine_worker = None;
+                self.slider_last_moved = None;
 
                 // Enter TransferSelect with empty options immediately (shows loading)
                 self.state = GameState::TransferSelect {
@@ -699,6 +711,8 @@ impl Game {
             self.clear_highlight();
             self.destination_worker = None;
             self.recompute_worker = None;
+            self.refine_worker = None;
+            self.slider_last_moved = None;
         }
     }
 
@@ -710,6 +724,8 @@ impl Game {
     }
 
     /// Update the fuel slider and recompute selected option.
+    ///
+    /// Resets the debounce timer and cancels any in-progress refinement.
     pub fn update_fuel_slider(&mut self, new_val: f64) {
         if let GameState::TransferSelect {
             ref options,
@@ -725,6 +741,10 @@ impl Game {
             let hi = fuel_min.max(fuel_max);
             *fuel_slider = new_val.clamp(lo, hi);
             *selected = Self::selected_for_budget(options, *fuel_slider);
+
+            // Reset debounce timer and cancel any in-progress refinement
+            self.slider_last_moved = Some(std::time::Instant::now());
+            self.refine_worker = None;
         }
     }
 
@@ -1070,12 +1090,108 @@ impl Game {
         self.recompute_worker = None;
     }
 
+    /// Poll the refinement worker for results and merge into current options.
+    fn poll_refine_worker(&mut self) {
+        let Some(ref mut worker) = self.refine_worker else {
+            return;
+        };
+        let Some(refined) = worker.take_result() else {
+            return;
+        };
+        if let GameState::TransferSelect {
+            ref mut options,
+            ref mut fuel_slider,
+            ref mut fuel_min,
+            ref mut fuel_max,
+            ref mut selected,
+            ..
+        } = self.state
+        {
+            Self::merge_options(options, refined);
+            let new_min = options.first().map_or(0.0, |o| o.fuel_required);
+            let new_max = options.last().map_or(*fuel_max, |o| o.fuel_required.max(*fuel_max));
+            *fuel_min = new_min;
+            *fuel_max = new_max;
+            *fuel_slider = (*fuel_slider).clamp(new_min, new_max);
+            *selected = Self::selected_for_budget(options, *fuel_slider);
+        }
+        self.refine_worker = None;
+    }
+
+    /// Check the slider debounce timer and spawn a refinement worker if ready.
+    fn check_slider_debounce(&mut self) {
+        let Some(last_moved) = self.slider_last_moved else {
+            return;
+        };
+        if last_moved.elapsed() < std::time::Duration::from_millis(300) {
+            return;
+        }
+        if self.refine_worker.is_some() {
+            return;
+        }
+
+        // Extract the selected option's timing from current TransferSelect state
+        let (from, to, t_dep, t_arr, p_from) =
+            if let GameState::TransferSelect { to, ref options, selected, .. } = self.state {
+                let Some(opt) = options.get(selected) else {
+                    self.slider_last_moved = None;
+                    return;
+                };
+                let from = self.docked_at.unwrap_or(0);
+                let t_dep = self.time + opt.wait_time;
+                let t_arr = t_dep + opt.travel_time;
+                let p_from =
+                    self.system.bodies[from].orbit.as_ref().map_or(opt.travel_time, |o| o.period);
+                (from, to, t_dep, t_arr, p_from)
+            } else {
+                self.slider_last_moved = None;
+                return;
+            };
+
+        self.slider_last_moved = None;
+
+        let config = PlannerConfig::for_refinement(t_dep, t_arr, p_from);
+        let system = self.system.clone();
+        let ship = self.ship.clone();
+        let time = self.time;
+        self.refine_worker = Some(BackgroundWorker::spawn(move |_cancel| {
+            crate::assert_not_main_thread("slider_refine");
+            planner::porkchop_pipeline(&system, &ship, from, to, time, &config)
+        }));
+    }
+
+    /// Merge refined transfer options into existing ones, maintaining Pareto order.
+    ///
+    /// Combines both lists, sorts by fuel ascending, and retains only
+    /// Pareto-optimal points (each successive option must have shorter total time).
+    pub fn merge_options(existing: &mut Vec<TransferOption>, refined: Vec<TransferOption>) {
+        existing.extend(refined);
+        existing.sort_by(|a, b| {
+            a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        // Re-extract Pareto: keep only non-dominated in (fuel, total_time)
+        let mut best_time = f64::INFINITY;
+        existing.retain(|opt| {
+            let t = opt.travel_time + opt.wait_time;
+            if t < best_time {
+                best_time = t;
+                true
+            } else {
+                false
+            }
+        });
+        for (i, opt) in existing.iter_mut().enumerate() {
+            opt.label = format!("Option {}", i + 1);
+        }
+    }
+
     /// Whether any background worker is currently active.
     pub const fn has_active_workers(&self) -> bool {
         self.destination_worker.is_some()
             || self.suggestions_worker.is_some()
             || self.timeline_worker.is_some()
             || self.recompute_worker.is_some()
+            || self.refine_worker.is_some()
     }
 
     /// Block until all background workers have completed and their results
@@ -1088,6 +1204,7 @@ impl Game {
             self.poll_suggestions_worker();
             self.poll_timeline_worker();
             self.poll_recompute_worker();
+            self.poll_refine_worker();
             if !self.has_active_workers() {
                 break;
             }
@@ -2167,5 +2284,199 @@ mod tests {
         let mut g = test_game();
         g.update_fuel_slider(100.0); // should not panic
         assert!(matches!(g.state, GameState::Docked));
+    }
+
+    // === Refinement debounce/merge ===
+
+    #[test]
+    fn refinement_config_has_correct_windows() {
+        let t_dep = 100_000.0;
+        let t_arr = 300_000.0;
+        let p_from = 50_000.0;
+        let config = PlannerConfig::for_refinement(t_dep, t_arr, p_from);
+        assert_eq!(config.n_depart, 50);
+        assert_eq!(config.n_arrive, 50);
+        let (dep_min, dep_max) = config.dep_window.unwrap();
+        assert!((dep_min - (t_dep - p_from * 0.1)).abs() < 1.0);
+        assert!((dep_max - (t_dep + p_from * 0.1)).abs() < 1.0);
+        let (arr_min, arr_max) = config.arr_window.unwrap();
+        let tof = t_arr - t_dep;
+        assert!((arr_min - (t_arr - tof * 0.1)).abs() < 1.0);
+        assert!((arr_max - (t_arr + tof * 0.1)).abs() < 1.0);
+    }
+
+    #[test]
+    fn debounce_resets_on_slider_move() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        setup_game_in_transfer_select(&mut g, dest);
+        g.slider_last_moved = Some(std::time::Instant::now());
+        g.refine_worker = Some(crate::worker::BackgroundWorker::spawn(|_| vec![]));
+        g.update_fuel_slider(50.0);
+        assert!(g.refine_worker.is_none());
+        assert!(g.slider_last_moved.is_some());
+    }
+
+    #[test]
+    fn debounce_triggers_refinement() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        setup_game_in_transfer_select(&mut g, dest);
+        // Set last_moved to 350ms ago
+        g.slider_last_moved = Some(
+            std::time::Instant::now().checked_sub(std::time::Duration::from_millis(350)).unwrap(),
+        );
+        g.update(0.016);
+        assert!(g.refine_worker.is_some());
+        assert!(g.slider_last_moved.is_none());
+    }
+
+    #[test]
+    fn debounce_does_not_trigger_when_docked() {
+        let mut g = test_game();
+        g.slider_last_moved = Some(
+            std::time::Instant::now().checked_sub(std::time::Duration::from_millis(350)).unwrap(),
+        );
+        g.update(0.016);
+        assert!(g.refine_worker.is_none());
+        assert!(g.slider_last_moved.is_none());
+    }
+
+    #[test]
+    fn poll_refine_merges_options() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        setup_game_in_transfer_select(&mut g, dest);
+        let from_pos = g.docked_at.map_or(DVec2::ZERO, |i| g.timeline.body_position(i, g.time));
+        let to_pos = g.timeline.body_position(dest, g.time);
+        // Create a refined option with less fuel
+        let mut refined = mock_transfer_option(from_pos, to_pos);
+        refined.fuel_required = 30.0;
+        refined.travel_time = 2000.0;
+        g.refine_worker = Some(crate::worker::BackgroundWorker::spawn(move |_| vec![refined]));
+        g.wait_for_workers();
+        if let GameState::TransferSelect { ref options, .. } = g.state {
+            assert!(options.len() >= 2);
+            // Options should be sorted by fuel ascending
+            for w in options.windows(2) {
+                assert!(w[0].fuel_required <= w[1].fuel_required);
+            }
+        } else {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn cancel_transfer_clears_refinement() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        setup_game_in_transfer_select(&mut g, dest);
+        g.refine_worker = Some(crate::worker::BackgroundWorker::spawn(|_| vec![]));
+        g.slider_last_moved = Some(std::time::Instant::now());
+        g.cancel_transfer();
+        assert!(g.refine_worker.is_none());
+        assert!(g.slider_last_moved.is_none());
+    }
+
+    #[test]
+    fn merge_options_filters_pareto() {
+        let pos1 = DVec2::new(AU, 0.0);
+        let pos2 = DVec2::new(-AU, 0.0);
+        let mut opt1 = mock_transfer_option(pos1, pos2);
+        opt1.fuel_required = 50.0;
+        opt1.travel_time = 1000.0;
+        opt1.wait_time = 0.0;
+        let mut opt2 = mock_transfer_option(pos1, pos2);
+        opt2.fuel_required = 80.0;
+        opt2.travel_time = 500.0;
+        opt2.wait_time = 0.0;
+        // opt3 is dominated: more fuel AND more time than opt2
+        let mut opt3 = mock_transfer_option(pos1, pos2);
+        opt3.fuel_required = 90.0;
+        opt3.travel_time = 600.0;
+        opt3.wait_time = 0.0;
+
+        let mut existing = vec![opt1];
+        Game::merge_options(&mut existing, vec![opt2, opt3]);
+        // opt3 should be filtered out (dominated by opt2)
+        assert_eq!(existing.len(), 2);
+        assert!(existing[0].fuel_required < existing[1].fuel_required);
+        // Labels should be re-assigned
+        assert_eq!(existing[0].label, "Option 1");
+        assert_eq!(existing[1].label, "Option 2");
+    }
+
+    #[test]
+    fn select_destination_clears_refinement() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        setup_game_in_transfer_select(&mut g, dest);
+        g.refine_worker = Some(crate::worker::BackgroundWorker::spawn(|_| vec![]));
+        g.slider_last_moved = Some(std::time::Instant::now());
+        g.select_destination(dest);
+        assert!(g.refine_worker.is_none());
+        assert!(g.slider_last_moved.is_none());
+    }
+
+    #[test]
+    fn has_active_workers_includes_refine() {
+        let mut g = test_game();
+        assert!(!g.has_active_workers());
+        g.refine_worker = Some(crate::worker::BackgroundWorker::spawn(|_| vec![]));
+        assert!(g.has_active_workers());
+        g.wait_for_workers();
+        assert!(!g.has_active_workers());
+    }
+
+    #[test]
+    fn debounce_skips_when_worker_already_running() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        setup_game_in_transfer_select(&mut g, dest);
+        // Set debounce to expired AND worker already running
+        g.slider_last_moved = Some(
+            std::time::Instant::now().checked_sub(std::time::Duration::from_millis(350)).unwrap(),
+        );
+        g.refine_worker = Some(crate::worker::BackgroundWorker::spawn(|_| vec![]));
+        g.check_slider_debounce();
+        // Worker should still be the original one, slider_last_moved unchanged
+        assert!(g.refine_worker.is_some());
+        assert!(g.slider_last_moved.is_some());
+    }
+
+    #[test]
+    fn debounce_clears_on_empty_options() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        // TransferSelect with empty options
+        g.state = GameState::TransferSelect {
+            to: dest,
+            options: vec![],
+            selected: 0,
+            computed_at: g.time,
+            fuel_slider: 0.0,
+            fuel_min: 0.0,
+            fuel_max: g.ship.fuel,
+        };
+        g.slider_last_moved = Some(
+            std::time::Instant::now().checked_sub(std::time::Duration::from_millis(350)).unwrap(),
+        );
+        g.check_slider_debounce();
+        assert!(g.slider_last_moved.is_none());
+        assert!(g.refine_worker.is_none());
     }
 }
