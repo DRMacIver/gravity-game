@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use glam::DVec2;
 use log::debug;
 
@@ -188,80 +186,6 @@ impl Notification {
     }
 }
 
-/// Tracks the player's biological and chronological age.
-#[allow(missing_docs)]
-#[derive(Clone, Debug)]
-pub struct PlayerAge {
-    /// Starting age in years when the game began.
-    pub start_age: f64,
-    /// Biological age accumulated (in seconds of game time).
-    pub bio_seconds: f64,
-    /// Chronological age accumulated (in seconds of game time).
-    pub chrono_seconds: f64,
-}
-
-#[allow(missing_docs)]
-impl PlayerAge {
-    pub const fn new(start_age_years: f64) -> Self {
-        Self { start_age: start_age_years, bio_seconds: 0.0, chrono_seconds: 0.0 }
-    }
-
-    /// Current biological age in years.
-    pub fn bio_age_years(&self) -> f64 {
-        self.start_age + self.bio_seconds / SECONDS_PER_YEAR
-    }
-
-    /// Current chronological age in years.
-    pub fn chrono_age_years(&self) -> f64 {
-        self.start_age + self.chrono_seconds / SECONDS_PER_YEAR
-    }
-
-    /// Advance age by dt seconds. A `cryo_factor` below 1.0 slows biological aging.
-    pub fn advance(&mut self, dt: f64, cryo_factor: f64) {
-        self.chrono_seconds += dt;
-        self.bio_seconds += dt * cryo_factor;
-    }
-
-    /// Whether the player has reached retirement age (65).
-    pub fn is_retired(&self) -> bool {
-        self.bio_age_years() >= 65.0
-    }
-
-    /// Whether the player has died of old age (85).
-    pub fn is_dead(&self) -> bool {
-        self.bio_age_years() >= 85.0
-    }
-}
-
-impl Default for PlayerAge {
-    fn default() -> Self {
-        Self::new(25.0)
-    }
-}
-
-/// Seconds in a year (365.25 days).
-pub const SECONDS_PER_YEAR: f64 = 365.25 * 86_400.0;
-
-#[allow(missing_docs)]
-/// Tracks cumulative player statistics.
-pub struct GameStats {
-    pub bodies_visited: HashSet<usize>,
-    pub fuel_consumed: f64,
-    pub distance_traveled: f64,
-    pub play_time: f64,
-}
-
-impl Default for GameStats {
-    fn default() -> Self {
-        Self {
-            bodies_visited: HashSet::new(),
-            fuel_consumed: 0.0,
-            distance_traveled: 0.0,
-            play_time: 0.0,
-        }
-    }
-}
-
 #[allow(missing_docs)]
 pub enum GameState {
     Docked,
@@ -324,11 +248,8 @@ pub struct Game {
     pub fastest_route: Option<Route>,
     pub cheapest_route: Option<Route>,
     pub prev_mouse_pos: Option<(f32, f32)>,
-    pub stats: GameStats,
     /// Whether this is a tutorial game (small system, no slingshots).
     pub is_tutorial: bool,
-    /// Player aging tracker.
-    pub player_age: PlayerAge,
     /// The configuration used to create this game.
     pub config: GameConfig,
     /// Pre-computed body positions as Hermite splines.
@@ -437,9 +358,7 @@ impl Game {
             fastest_route: None,
             cheapest_route: None,
             prev_mouse_pos: None,
-            stats: GameStats::default(),
             is_tutorial: false,
-            player_age: PlayerAge::default(),
             config,
             timeline,
             label_rects: Vec::new(),
@@ -449,7 +368,6 @@ impl Game {
             timeline_worker: None,
             recompute_worker: None,
         };
-        game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
         game
     }
@@ -494,9 +412,7 @@ impl Game {
             fastest_route: None,
             cheapest_route: None,
             prev_mouse_pos: None,
-            stats: GameStats::default(),
             is_tutorial: true,
-            player_age: PlayerAge::new(25.0),
             config: GameConfig::default(),
             timeline,
             label_rects: Vec::new(),
@@ -506,7 +422,6 @@ impl Game {
             timeline_worker: None,
             recompute_worker: None,
         };
-        game.stats.bodies_visited.insert(start);
         game.time_warp = game.default_time_warp();
         game
     }
@@ -546,10 +461,6 @@ impl Game {
 
         let game_dt = dt * self.time_warp;
         self.time += game_dt;
-        self.stats.play_time += dt;
-
-        // Age the player
-        self.player_age.advance(game_dt, 1.0);
 
         // Extend timeline proactively in background.
         // Spawn worker when < 2 years remaining and no worker active.
@@ -644,7 +555,6 @@ impl Game {
                 let fuel = transfer.fuel_per_burn.get(*burns_completed).copied().unwrap_or(0.0);
                 let actual = fuel.min(self.ship.fuel);
                 self.ship.fuel -= actual;
-                self.stats.fuel_consumed += actual;
                 *burns_completed += 1;
             }
 
@@ -662,10 +572,6 @@ impl Game {
                 self.time_warp = self.default_time_warp();
                 let name = self.system.bodies[dest].name.clone();
                 self.notify(format!("Arrived at {name}"), NotificationLevel::Success, 5.0);
-                let is_new = self.stats.bodies_visited.insert(dest);
-                if is_new {
-                    self.notify(format!("Discovered {name}!"), NotificationLevel::Info, 4.0);
-                }
 
                 // Auto-refuel at inhabited bodies
                 self.refuel();
@@ -1568,56 +1474,6 @@ mod tests {
         assert!((n.remaining - 5.0).abs() < 0.01);
     }
 
-    // === PlayerAge ===
-
-    #[test]
-    fn player_age_new_and_default() {
-        let a = PlayerAge::new(30.0);
-        assert!((a.start_age - 30.0).abs() < 0.01);
-        let d = PlayerAge::default();
-        assert!((d.start_age - 25.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn player_age_bio_and_chrono() {
-        let mut a = PlayerAge::new(25.0);
-        a.bio_seconds = SECONDS_PER_YEAR * 10.0;
-        a.chrono_seconds = SECONDS_PER_YEAR * 5.0;
-        assert!((a.bio_age_years() - 35.0).abs() < 0.01);
-        assert!((a.chrono_age_years() - 30.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn player_age_advance_with_cryo() {
-        let mut a = PlayerAge::new(25.0);
-        a.advance(SECONDS_PER_YEAR, 0.5);
-        assert!((a.bio_age_years() - 25.5).abs() < 0.01);
-        assert!((a.chrono_age_years() - 26.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn player_age_retirement_and_death() {
-        let mut a = PlayerAge::new(25.0);
-        assert!(!a.is_retired());
-        assert!(!a.is_dead());
-        a.bio_seconds = SECONDS_PER_YEAR * 40.0;
-        assert!(a.is_retired());
-        assert!(!a.is_dead());
-        a.bio_seconds = SECONDS_PER_YEAR * 60.0;
-        assert!(a.is_dead());
-    }
-
-    // === GameStats ===
-
-    #[test]
-    fn game_stats_default() {
-        let s = GameStats::default();
-        assert!(s.bodies_visited.is_empty());
-        assert!(s.fuel_consumed.abs() < 0.01);
-        assert!(s.distance_traveled.abs() < 0.01);
-        assert!(s.play_time.abs() < 0.01);
-    }
-
     // === Game creation ===
 
     #[test]
@@ -1629,7 +1485,6 @@ mod tests {
         assert!(g.paused);
         assert!(g.time_warp > 0.0);
         assert!(!g.is_tutorial);
-        assert!(g.stats.bodies_visited.contains(&g.docked_at.unwrap()));
         assert!(g.label_rects.is_empty());
     }
 
@@ -1639,7 +1494,6 @@ mod tests {
         assert!(g.is_tutorial);
         assert!(g.docked_at.is_some());
         assert!(g.ship.fuel > 0.0);
-        assert!(g.stats.bodies_visited.contains(&g.docked_at.unwrap()));
     }
 
     #[test]
@@ -1728,7 +1582,6 @@ mod tests {
         let t = g.time;
         g.update(1.0);
         assert!(g.time > t);
-        assert!(g.stats.play_time > 0.0);
     }
 
     #[test]
@@ -1740,15 +1593,6 @@ mod tests {
         // Second update retains only positive remaining
         g.update(0.01);
         assert!(g.notifications.is_empty());
-    }
-
-    #[test]
-    fn update_ages_player() {
-        let mut g = Game::new(42);
-        g.paused = false;
-        let start = g.player_age.chrono_seconds;
-        g.update(1.0);
-        assert!(g.player_age.chrono_seconds > start);
     }
 
     #[test]
@@ -1764,21 +1608,6 @@ mod tests {
         assert!(matches!(g.state, GameState::Docked));
         assert_eq!(g.docked_at, Some(to));
         assert!(g.paused);
-    }
-
-    #[test]
-    fn update_transit_arrival_discovery_notification() {
-        let mut g = setup_transit_game();
-        let inhabited = g.system.inhabited_indices();
-        let from = g.docked_at.unwrap();
-        let to = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.stats.bodies_visited.clear();
-        g.select_destination(to);
-        g.wait_for_workers();
-        g.launch_transfer();
-        simulate_transit_to_arrival(&mut g);
-        // Discovery notification should have been shown
-        assert!(g.notifications.iter().any(|n| n.message.contains("Discovered")));
     }
 
     #[test]
