@@ -1,8 +1,8 @@
 use crate::game::{Camera, Game, GameConfig};
 use crate::orbit::AU;
 use crate::scenario_data::{
-    build_grand_tour_from_data, build_jovian_from_data, build_oberth_from_data,
-    build_system_from_params, build_triple_giants_from_data, load_slingshot_params,
+    build_grand_tour_from_data, build_jovian_from_data, build_system_from_params,
+    build_triple_giants_from_data, load_slingshot_params,
 };
 use crate::ship::ShipConfig;
 use crate::world::WorldConfig;
@@ -46,14 +46,6 @@ pub fn scenarios() -> Vec<Scenario> {
             description: "Three massive gas giants perturb the orbits of three inhabited planets. \
                            Gravitational chaos creates varied transfer windows — timing matters.",
             build: build_triple_giants_scenario,
-        },
-        Scenario {
-            id: "oberth_effect",
-            name: "Oberth Effect",
-            description: "A massive gas giant provides a deep gravity well. \
-                           Direct transfer to the outer system is too expensive, but \
-                           a powered flyby with an Oberth burn at periapsis makes it affordable.",
-            build: build_oberth_scenario,
         },
     ]
 }
@@ -99,12 +91,6 @@ pub fn build_triple_giants_scenario() -> Game {
     scenario_game(996, system, 35.0)
 }
 
-/// Build the Oberth Effect scenario.
-pub fn build_oberth_scenario() -> Game {
-    let (system, _ship) = build_oberth_from_data();
-    scenario_game(995, system, 25.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,7 +122,7 @@ mod tests {
     #[test]
     fn test_scenario_count() {
         let all = scenarios();
-        assert!(all.len() >= 5);
+        assert!(all.len() >= 4);
         for s in &all {
             assert!(!s.id.is_empty());
             assert!(!s.name.is_empty());

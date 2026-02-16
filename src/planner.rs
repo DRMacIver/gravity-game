@@ -3227,23 +3227,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn test_no_pareto_dominated_routes_oberth() {
-        let game = crate::scenario::build_oberth_scenario();
-        let ship = game.ship;
-        let system = game.system;
-        let config = PlannerConfig::coverage().for_transfer(&system, 2, 3);
-        let cache = EphemerisCache::precompute(&system, 0.0, config.horizon, 3600.0);
-        let inhabited = system.inhabited_indices();
-        for &from in &inhabited {
-            for &to in &inhabited {
-                if from == to {
-                    continue;
-                }
-                let options = plan_route(&system, &ship, from, to, 0.0, &cache, &config);
-                assert_no_pareto_dominated(&options);
-            }
-        }
-    }
 }
