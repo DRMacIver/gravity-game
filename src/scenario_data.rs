@@ -2,7 +2,7 @@
 
 use crate::economy::SettlementType;
 use crate::ephemeris::EphemerisCache;
-use crate::orbit::{OrbitalElements, AU};
+use crate::orbit::{sphere_of_influence, OrbitalElements, AU};
 use crate::planner::{quick_transfer_cost, PlannerConfig};
 use crate::ship::{Ship, ShipConfig};
 use crate::world::{Body, BodyType, SolarSystem};
@@ -446,6 +446,279 @@ fn inspect_basic() -> ScenarioReport {
 }
 
 // ---------------------------------------------------------------------------
+// Jovian Gap scenario — gas giant between two stations
+// ---------------------------------------------------------------------------
+
+const JOVIAN_N_PARAMS: usize = 7;
+
+/// Jupiter mass in kg — unit for the `jovian_mass` optimizer parameter.
+const JUPITER_MASS: f64 = 1.898e27;
+
+fn jovian_bounds() -> Vec<(f64, f64)> {
+    vec![
+        (0.0, std::f64::consts::TAU), // inner_a: inner station anomaly
+        (0.0, std::f64::consts::TAU), // outer_a: outer station anomaly
+        (0.0, std::f64::consts::TAU), // jovian_a: Jovian anomaly
+        (0.8, 1.2),                   // inner_r: inner station radius (AU)
+        (3.5, 5.0),                   // outer_r: outer station radius (AU)
+        (1.5, 3.0),                   // jovian_r: Jovian orbital radius (AU)
+        (0.3, 3.0),                   // jovian_mass: mass in Jupiter masses
+    ]
+}
+
+const JOVIAN_CONSTRAINT_NAMES: [&str; 3] =
+    ["direct_affordable", "jovian_between", "hill_sphere_gap"];
+
+const JOVIAN_KEYS: [&str; 7] =
+    ["inner_a", "outer_a", "jovian_a", "inner_r", "outer_r", "jovian_r", "jovian_mass"];
+
+fn build_jovian_system(v: &[f64]) -> (SolarSystem, Ship) {
+    let star_mass = 1.989e30;
+    let inner_a = v[0];
+    let outer_a = v[1];
+    let jovian_a = v[2];
+    let inner_r = v[3];
+    let outer_r = v[4];
+    let jovian_r = v[5];
+    let jovian_mass = v[6] * JUPITER_MASS;
+
+    let bodies = vec![
+        Body {
+            name: "Sol".to_string(),
+            mass: star_mass,
+            radius: 7e8,
+            body_type: BodyType::Star,
+            parent: None,
+            orbit: None,
+            inhabited: false,
+            settlement: None,
+        },
+        Body {
+            name: "Inner Station".to_string(),
+            mass: 1.0,
+            radius: 1e3,
+            body_type: BodyType::Rocky,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(inner_r * AU, inner_a, star_mass)),
+            inhabited: true,
+            settlement: Some(SettlementType::Colony),
+        },
+        Body {
+            name: "Jove".to_string(),
+            mass: jovian_mass,
+            radius: 7e7,
+            body_type: BodyType::GasGiant,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(jovian_r * AU, jovian_a, star_mass)),
+            inhabited: false,
+            settlement: None,
+        },
+        Body {
+            name: "Outer Station".to_string(),
+            mass: 1.0,
+            radius: 1e3,
+            body_type: BodyType::Rocky,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(outer_r * AU, outer_a, star_mass)),
+            inhabited: true,
+            settlement: Some(SettlementType::TechHub),
+        },
+    ];
+
+    let system = SolarSystem { bodies, star_mass };
+    let ship = Ship::new_from_config(&ShipConfig {
+        fuel_fraction: 1.0,
+        engine_level: 2,
+        fuel_tank_level: 1,
+    });
+    (system, ship)
+}
+
+fn jovian_eval_with_cache(
+    system: &SolarSystem,
+    ship: &Ship,
+    cache: &EphemerisCache,
+    v: &[f64],
+) -> ScoreResult {
+    let inner_r = v[3];
+    let outer_r = v[4];
+    let jovian_r = v[5];
+
+    // Score = average distance between Inner (1) and Outer (3) over 1 year
+    let mut total_dist = 0.0;
+    let year = 86_400.0 * 365.0;
+    let n = 365;
+    for i in 0..n {
+        let t = year * f64::from(i) / f64::from(n);
+        let p1 = system.body_position(1, t);
+        let p3 = system.body_position(3, t);
+        total_dist += (p3 - p1).length();
+    }
+    let avg_dist = total_dist / f64::from(n);
+
+    // Constraint 1: direct transfer 1→3 affordable at t=0
+    let c_affordable = if let Some((_time, fuel, _affordable)) =
+        quick_transfer_cost(cache, system, ship, 1, 3, 0.0)
+    {
+        ship.fuel - fuel
+    } else {
+        -1.0
+    };
+
+    // Constraint 2: Jovian orbit between stations with 0.3 AU margin
+    let margin = 0.3;
+    let c_between = (jovian_r - inner_r - margin).min(outer_r - jovian_r - margin);
+
+    // Constraint 3: Hill sphere doesn't overlap station orbits
+    let jovian_mass_kg = v[6] * JUPITER_MASS;
+    let hill_r = sphere_of_influence(jovian_r * AU, jovian_mass_kg, system.star_mass);
+    let hill_r_au = hill_r / AU;
+    let c_hill =
+        ((jovian_r - inner_r).abs() - hill_r_au).min((outer_r - jovian_r).abs() - hill_r_au);
+
+    ScoreResult { objective: avg_dist / AU, constraints: vec![c_affordable, c_between, c_hill] }
+}
+
+fn jovian_eval(v: &[f64]) -> ScoreResult {
+    let (system, ship) = build_jovian_system(v);
+    let config = PlannerConfig::coverage().for_transfer(&system, 1, 3);
+    // Extend horizon to cover destination's full orbital period + travel time,
+    // since quick_transfer_cost searches departures over the destination's period.
+    let r2 = system.approx_star_distance(3).max(1.0);
+    let dest_period =
+        std::f64::consts::TAU * (r2.powi(3) / (crate::orbit::G * system.star_mass)).sqrt();
+    let horizon = config.horizon.max(dest_period * 1.5);
+    let cache = EphemerisCache::precompute(&system, 0.0, horizon, config.ephemeris_dt);
+    jovian_eval_with_cache(&system, &ship, &cache, v)
+}
+
+fn parse_jovian_params(json: &str) -> Vec<f64> {
+    let mut v = vec![0.0; JOVIAN_N_PARAMS];
+    for line in json.lines() {
+        let line = line.trim().trim_end_matches(',');
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim().trim_matches('"');
+        let Ok(value) = val.trim().parse::<f64>() else {
+            continue;
+        };
+        if let Some(i) = JOVIAN_KEYS.iter().position(|&k| k == key) {
+            v[i] = value;
+        }
+    }
+    v
+}
+
+fn jovian_to_json(v: &[f64]) -> String {
+    use std::fmt::Write;
+    let mut s = String::from("{\n");
+    for (i, &key) in JOVIAN_KEYS.iter().enumerate() {
+        let comma = if i + 1 < JOVIAN_KEYS.len() { "," } else { "" };
+        let _ = writeln!(s, "  \"{key}\": {}{comma}", v[i]);
+    }
+    s += "}\n";
+    s
+}
+
+fn load_jovian_params() -> Vec<f64> {
+    parse_jovian_params(include_str!("../data/scenarios/jovian.json"))
+}
+
+/// Build the Jovian Gap system and ship from the embedded data file.
+pub fn build_jovian_from_data() -> (SolarSystem, Ship) {
+    let params = load_jovian_params();
+    build_jovian_system(&params)
+}
+
+fn optimize_jovian_progress(
+    initial: &[f64],
+    max_evals: usize,
+    on_progress: &mut dyn FnMut(&str, &ScoreResult),
+) -> (Vec<f64>, ScoreResult) {
+    let bounds = jovian_bounds();
+    let constraints = JOVIAN_CONSTRAINT_NAMES.map(|name| Constraint { name });
+    let problem =
+        ConstrainedProblem { bounds: &bounds, constraints: &constraints, scorer: &jovian_eval };
+    let config = ConstrainedConfig::default();
+    let mut progress_cb = |v: &[f64], r: &ScoreResult| {
+        let json = jovian_to_json(v);
+        on_progress(&json, r);
+    };
+    constrained_optimize_with_progress(initial, &problem, max_evals, &config, &mut progress_cb)
+}
+
+fn inspect_jovian() -> ScenarioReport {
+    let params = load_jovian_params();
+    let (system, ship) = build_jovian_system(&params);
+
+    let bodies: Vec<BodySummary> = system
+        .bodies
+        .iter()
+        .enumerate()
+        .map(|(i, b)| BodySummary {
+            index: i,
+            name: b.name.clone(),
+            body_type: format!("{:?}", b.body_type),
+            orbit_radius_au: b.orbit.as_ref().map_or(0.0, |o| o.semi_major_axis / AU),
+            mass: b.mass,
+            inhabited: b.inhabited,
+        })
+        .collect();
+
+    let inhabited = system.inhabited_indices();
+    let mut horizon: f64 = 86_400.0 * 365.0 * 3.0;
+    for &from in &inhabited {
+        for &to in &inhabited {
+            if from != to {
+                let cfg = PlannerConfig::default().for_transfer(&system, from, to);
+                horizon = horizon.max(cfg.horizon);
+                // Cover destination's orbital period for quick_transfer_cost search
+                let r2 = system.approx_star_distance(to).max(1.0);
+                let dest_period = std::f64::consts::TAU
+                    * (r2.powi(3) / (crate::orbit::G * system.star_mass)).sqrt();
+                horizon = horizon.max(dest_period * 1.5);
+            }
+        }
+    }
+    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
+
+    let mut routes = Vec::new();
+    for &from in &inhabited {
+        for &to in &inhabited {
+            if from == to {
+                continue;
+            }
+            if let Some((time, fuel, affordable)) =
+                quick_transfer_cost(&cache, &system, &ship, from, to, 0.0)
+            {
+                routes.push(HopCost { from, to, total_time_s: time, fuel_kg: fuel, affordable });
+            }
+        }
+    }
+
+    let result = jovian_eval_with_cache(&system, &ship, &cache, &params);
+    let constraint_status: Vec<ConstraintStatus> = JOVIAN_CONSTRAINT_NAMES
+        .iter()
+        .zip(result.constraints.iter())
+        .map(|(&name, &v)| ConstraintStatus {
+            name: name.to_string(),
+            value: v,
+            satisfied: v >= 0.0,
+        })
+        .collect();
+
+    ScenarioReport {
+        scenario_name: "jovian".to_string(),
+        bodies,
+        routes,
+        constraint_status,
+        objective: result.objective,
+        feasible: result.is_feasible(),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Scenario registry
 // ---------------------------------------------------------------------------
 
@@ -465,6 +738,11 @@ pub fn optimize_scenario_with_progress(
             let (optimized, result) = optimize_basic_progress(&initial, max_evals, on_progress);
             (basic_to_json(&optimized), result)
         }
+        "jovian" => {
+            let initial = load_jovian_params();
+            let (optimized, result) = optimize_jovian_progress(&initial, max_evals, on_progress);
+            (jovian_to_json(&optimized), result)
+        }
         _ => panic!("unknown scenario: {name}"),
     }
 }
@@ -477,13 +755,14 @@ pub fn optimize_scenario_with_progress(
 pub fn inspect_scenario(name: &str) -> ScenarioReport {
     match name {
         "basic" => inspect_basic(),
+        "jovian" => inspect_jovian(),
         _ => panic!("unknown scenario: {name}"),
     }
 }
 
 /// List all registered scenario names.
 pub fn registered_scenarios() -> Vec<&'static str> {
-    vec!["basic"]
+    vec!["basic", "jovian"]
 }
 
 /// Random search: perturb or randomize parameters, keeping the best score.
@@ -752,7 +1031,61 @@ mod tests {
     #[test]
     fn test_registered_scenarios() {
         let names = registered_scenarios();
-        assert_eq!(names.len(), 1);
+        assert_eq!(names.len(), 2);
         assert!(names.contains(&"basic"));
+        assert!(names.contains(&"jovian"));
+    }
+
+    // --- Jovian scenario tests ---
+
+    #[test]
+    fn test_jovian_bounds() {
+        let bounds = jovian_bounds();
+        assert_eq!(bounds.len(), JOVIAN_N_PARAMS);
+        for &(lo, hi) in &bounds {
+            assert!(lo < hi);
+        }
+    }
+
+    #[test]
+    fn test_jovian_build_system() {
+        let v = load_jovian_params();
+        let (system, _ship) = build_jovian_system(&v);
+        assert_eq!(system.bodies.len(), 4);
+        let inhabited_count = system.bodies.iter().filter(|b| b.inhabited).count();
+        assert_eq!(inhabited_count, 2);
+        assert_eq!(system.bodies[2].body_type, BodyType::GasGiant);
+    }
+
+    #[test]
+    fn test_jovian_eval_structure() {
+        let v = load_jovian_params();
+        let result = jovian_eval(&v);
+        assert_eq!(result.constraints.len(), 3);
+        assert!(result.objective.is_finite());
+    }
+
+    #[test]
+    fn test_jovian_json_roundtrip() {
+        let v = load_jovian_params();
+        let json = jovian_to_json(&v);
+        let v2 = parse_jovian_params(&json);
+        for (a, b) in v.iter().zip(v2.iter()) {
+            assert!((a - b).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn test_jovian_inspect() {
+        let report = inspect_jovian();
+        assert_eq!(report.scenario_name, "jovian");
+        assert_eq!(report.bodies.len(), 4);
+    }
+
+    #[test]
+    fn test_jovian_constraints_feasible() {
+        let v = load_jovian_params();
+        let result = jovian_eval(&v);
+        assert!(result.is_feasible());
     }
 }

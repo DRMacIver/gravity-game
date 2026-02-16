@@ -4,14 +4,14 @@ use std::time::Instant;
 use glam::DVec2;
 
 use crate::ephemeris::EphemerisCache;
-use crate::orbit::G;
+use crate::orbit::{sphere_of_influence, G};
 use crate::pareto::ParetoFrontier;
 use crate::planner_types::{PlannedBurn, PlannerRouteOption, TransferCandidate};
 use crate::ship::Ship;
 use crate::transfer::{
     departure_velocity, escape_delta_v, solve_lambert_full, Trajectory, TransferOption,
 };
-use crate::world::SolarSystem;
+use crate::world::{BodyType, SolarSystem};
 
 /// Configuration for the route planner.
 #[derive(Clone, Debug)]
@@ -204,7 +204,6 @@ fn identify_flyby_candidates_analytical(
     to_idx: usize,
     _config: &PlannerConfig,
 ) -> Vec<usize> {
-    use crate::world::BodyType;
     let r_from = system.approx_star_distance(from_idx).max(1.0);
     let r_to = system.approx_star_distance(to_idx).max(1.0);
     let r_min = r_from.min(r_to) * 0.5;
@@ -1809,6 +1808,51 @@ fn extract_pareto(points: &[PorkChopPoint], t_now: f64) -> Vec<usize> {
     pareto_indices
 }
 
+/// Compute exclusion zones for massive non-star bodies.
+///
+/// Returns `(body_index, hill_sphere_radius)` pairs for each gas/ice giant
+/// whose Hill sphere blocks direct transfers.
+fn compute_exclusion_zones(system: &SolarSystem) -> Vec<(usize, f64)> {
+    system
+        .bodies
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| matches!(b.body_type, BodyType::GasGiant | BodyType::IceGiant))
+        .map(|(i, body)| {
+            let sma = body.orbit.as_ref().expect("giant has orbit").semi_major_axis;
+            (i, sphere_of_influence(sma, body.mass, system.star_mass))
+        })
+        .collect()
+}
+
+/// Check whether any waypoint falls inside an exclusion zone.
+///
+/// Each waypoint is at time `t_dep + i * base_dt` (clamped to the final
+/// waypoint time).  Returns `true` if any waypoint is within a zone body's
+/// Hill sphere.
+fn violates_exclusion_zone(
+    waypoints: &[DVec2],
+    t_dep: f64,
+    base_dt: f64,
+    zones: &[(usize, f64)],
+    cache: &EphemerisCache,
+) -> bool {
+    if zones.is_empty() {
+        return false;
+    }
+    let t_end = base_dt.mul_add((waypoints.len().saturating_sub(1)) as f64, t_dep);
+    for (i, wp) in waypoints.iter().enumerate() {
+        let t = base_dt.mul_add(i as f64, t_dep).min(t_end);
+        for &(body_idx, soi_radius) in zones {
+            let body_pos = cache.body_position_at(body_idx, t);
+            if wp.distance(body_pos) < soi_radius {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Full pork chop scan pipeline: scan → Pareto → ZEM correct → `TransferOption`s.
 ///
 /// Returns transfer options sorted by `fuel_required` ascending, forming
@@ -1832,6 +1876,8 @@ pub fn porkchop_pipeline(
     let max_arrival = pareto_indices.iter().map(|&i| points[i].t_arr).fold(t_now, f64::max);
     let phase5_dt = config.ephemeris_dt.max(604_800.0);
     let cache = EphemerisCache::precompute_gravity_only(system, t_now, max_arrival, phase5_dt);
+
+    let exclusion_zones = compute_exclusion_zones(system);
 
     let escape_dv_val = escape_delta_v(system, from_idx);
     let capture_dv_val = escape_delta_v(system, to_idx);
@@ -1858,6 +1904,16 @@ pub fn porkchop_pipeline(
                 point.t_arr,
                 prop_dt,
             );
+
+            // Reject trajectories passing through exclusion zones
+            let zone_ok = !violates_exclusion_zone(
+                &waypoints,
+                point.t_dep,
+                prop_dt,
+                &exclusion_zones,
+                &cache,
+            );
+            zone_ok.then_some(())?;
 
             let arrival_pos = cache.body_position_at(to_idx, point.t_arr);
             let (_, target_vel) = cache.body_state_at(to_idx, point.t_arr);
@@ -1935,6 +1991,62 @@ mod tests {
 
     fn coverage_config() -> PlannerConfig {
         PlannerConfig::coverage()
+    }
+
+    // --- Exclusion zone tests ---
+
+    #[test]
+    fn test_compute_exclusion_zones_empty() {
+        let system = simple_system();
+        let zones = compute_exclusion_zones(&system);
+        assert!(zones.is_empty());
+    }
+
+    #[test]
+    fn test_compute_exclusion_zones_with_giants() {
+        let system = SolarSystem::generate_test_system();
+        let zones = compute_exclusion_zones(&system);
+        // generate_test_system has Jove (GasGiant, idx 3), Frostheim (IceGiant, idx 5),
+        // plus Terra (Rocky orbiting star, idx 1)
+        assert!(zones.len() >= 2);
+        let zone_indices: Vec<usize> = zones.iter().map(|&(i, _)| i).collect();
+        assert!(zone_indices.contains(&3)); // Jove
+        assert!(zone_indices.contains(&5)); // Frostheim
+        for &(_, r) in &zones {
+            assert!(r > 0.0);
+        }
+    }
+
+    #[test]
+    fn test_violates_exclusion_zone_empty() {
+        let waypoints = vec![DVec2::new(AU, 0.0), DVec2::new(0.0, AU)];
+        let system = simple_system();
+        let cache = simple_cache(&system);
+        assert!(!violates_exclusion_zone(&waypoints, 0.0, 86_400.0, &[], &cache));
+    }
+
+    #[test]
+    fn test_violates_exclusion_zone_inside() {
+        let system = SolarSystem::generate_test_system();
+        let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0 * 365.0, 86_400.0);
+        let zones = compute_exclusion_zones(&system);
+
+        // Put a waypoint exactly at the gas giant's position
+        let jove_pos = cache.body_position_at(3, 0.0);
+        let waypoints = vec![DVec2::new(AU, 0.0), jove_pos, DVec2::new(-AU, 0.0)];
+        assert!(violates_exclusion_zone(&waypoints, 0.0, 86_400.0, &zones, &cache));
+    }
+
+    #[test]
+    fn test_violates_exclusion_zone_outside() {
+        let system = SolarSystem::generate_test_system();
+        let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0 * 365.0, 86_400.0);
+        let zones = compute_exclusion_zones(&system);
+
+        // All waypoints far from any giant (near the star at < 1 AU)
+        let waypoints =
+            vec![DVec2::new(0.5 * AU, 0.0), DVec2::new(0.0, 0.5 * AU), DVec2::new(-0.5 * AU, 0.0)];
+        assert!(!violates_exclusion_zone(&waypoints, 0.0, 86_400.0, &zones, &cache));
     }
 
     #[test]
@@ -3377,6 +3489,81 @@ mod tests {
         assert!(!options.is_empty());
         let affordable = options.iter().filter(|o| o.affordable).count();
         assert!(affordable > 0);
+    }
+
+    #[test]
+    fn porkchop_pipeline_exclusion_zone_filters_options() {
+        use crate::economy::SettlementType;
+        use crate::orbit::{OrbitalElements, AU};
+        use crate::world::{Body, BodyType};
+
+        // Build a system with a massive gas giant right in the transfer path
+        let star_mass = 1.989e30;
+        let giant_r = 1.15 * AU; // Right between the two stations
+        let bodies = vec![
+            Body {
+                name: "Sol".to_string(),
+                mass: star_mass,
+                radius: 7e8,
+                body_type: BodyType::Star,
+                parent: None,
+                orbit: None,
+                inhabited: false,
+                settlement: None,
+            },
+            Body {
+                name: "Inner".to_string(),
+                mass: 1.0,
+                radius: 1e3,
+                body_type: BodyType::Rocky,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(0.8 * AU, 0.0, star_mass)),
+                inhabited: true,
+                settlement: Some(SettlementType::Colony),
+            },
+            Body {
+                name: "Blocker".to_string(),
+                mass: 1.898e27 * 3.0, // 3 Jupiter masses — huge Hill sphere
+                radius: 7e7,
+                body_type: BodyType::GasGiant,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(giant_r, 0.0, star_mass)),
+                inhabited: false,
+                settlement: None,
+            },
+            Body {
+                name: "Outer".to_string(),
+                mass: 1.0,
+                radius: 1e3,
+                body_type: BodyType::Rocky,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(1.5 * AU, std::f64::consts::PI, star_mass)),
+                inhabited: true,
+                settlement: Some(SettlementType::TechHub),
+            },
+        ];
+        let system = SolarSystem { bodies, star_mass };
+        let ship = Ship::new_from_config(&crate::ship::ShipConfig {
+            engine_level: 3,
+            fuel_fraction: 1.0,
+            fuel_tank_level: 4,
+        });
+
+        let zones = compute_exclusion_zones(&system);
+        assert_eq!(zones.len(), 1);
+
+        // Run pipeline — the giant should filter out some (or all) options
+        let config = coverage_config();
+        let with_giant = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config);
+
+        // Compare with a system that has no giant (same geometry, Rocky instead)
+        let mut no_giant_system = system;
+        no_giant_system.bodies[2].body_type = BodyType::Rocky;
+        no_giant_system.bodies[2].mass = 1.0;
+        let without_giant = porkchop_pipeline(&no_giant_system, &ship, 1, 3, 0.0, &config);
+
+        // The giant should have filtered out at least some options
+        assert!(with_giant.len() < without_giant.len());
     }
 
     #[test]
