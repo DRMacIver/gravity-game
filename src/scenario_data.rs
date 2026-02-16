@@ -610,370 +610,6 @@ pub fn inspect_slingshot() -> ScenarioReport {
 }
 
 // ---------------------------------------------------------------------------
-// Grand Tour scenario — 9 rocky planets, direct transfers only
-// ---------------------------------------------------------------------------
-
-/// Number of planets in the Grand Tour scenario.
-const GRAND_TOUR_PLANETS: usize = 9;
-
-/// Number of parameters: 9 radii + 9 anomalies.
-const GRAND_TOUR_N_PARAMS: usize = GRAND_TOUR_PLANETS * 2;
-
-/// Grand Tour parameter bounds.
-///
-/// Layout: `[r_1..r_9, a_1..a_9]`
-/// Radii in AU: 0.5 to 30.0.
-/// Anomalies: 0 to 2pi.
-fn grand_tour_bounds() -> Vec<(f64, f64)> {
-    let mut bounds = Vec::with_capacity(GRAND_TOUR_N_PARAMS);
-    // Radii bounds (AU) — loose; ordering enforced by constraints
-    for _ in 0..GRAND_TOUR_PLANETS {
-        bounds.push((0.5, 30.0));
-    }
-    // Anomaly bounds
-    for _ in 0..GRAND_TOUR_PLANETS {
-        bounds.push((0.0, std::f64::consts::TAU));
-    }
-    bounds
-}
-
-/// Grand Tour constraint metadata.
-fn grand_tour_constraints() -> Vec<Constraint> {
-    let mut cs = Vec::new();
-    // Orbital spacing: r_{i+1} - r_i >= 0.5 AU for consecutive planets
-    for name in &GRAND_TOUR_SPACING_NAMES {
-        cs.push(Constraint { name });
-    }
-    // All good-route hops affordable
-    for name in &GRAND_TOUR_AFFORD_NAMES {
-        cs.push(Constraint { name });
-    }
-    // First leg departs within 1 day
-    cs.push(Constraint { name: "short_wait" });
-    cs
-}
-
-/// Zigzag "good" route: 1→3→5→7→9→8→6→4→2 (0-indexed: 0→2→4→6→8→7→5→3→1).
-const GRAND_TOUR_GOOD_ROUTE: [usize; 9] = [0, 2, 4, 6, 8, 7, 5, 3, 1];
-
-/// Sequential "bad" route: 1→2→...→9 (0-indexed: 0→1→2→...→8).
-const GRAND_TOUR_BAD_ROUTE: [usize; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
-
-/// Minimum orbital spacing between consecutive planets (AU).
-const GRAND_TOUR_MIN_SPACING_AU: f64 = 0.5;
-
-/// Static constraint names for orbital spacing.
-const GRAND_TOUR_SPACING_NAMES: [&str; 8] = [
-    "spacing_1_2",
-    "spacing_2_3",
-    "spacing_3_4",
-    "spacing_4_5",
-    "spacing_5_6",
-    "spacing_6_7",
-    "spacing_7_8",
-    "spacing_8_9",
-];
-
-/// Static constraint names for good-route affordability.
-const GRAND_TOUR_AFFORD_NAMES: [&str; 8] = [
-    "afford_hop_1",
-    "afford_hop_2",
-    "afford_hop_3",
-    "afford_hop_4",
-    "afford_hop_5",
-    "afford_hop_6",
-    "afford_hop_7",
-    "afford_hop_8",
-];
-
-/// Build a 9-planet system from Grand Tour parameters.
-///
-/// Parameter layout: `[r_1..r_9, a_1..a_9]`
-/// Radii are sorted to enforce ordering (planet 1 = innermost).
-fn build_grand_tour_system(v: &[f64]) -> (SolarSystem, Ship) {
-    // Extract and sort radii so planet indices match spatial order
-    let mut radii_au: Vec<f64> = v[..GRAND_TOUR_PLANETS].to_vec();
-    radii_au.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
-
-    let anomalies = &v[GRAND_TOUR_PLANETS..GRAND_TOUR_PLANETS * 2];
-
-    let settlements = [
-        SettlementType::Colony,
-        SettlementType::MiningOutpost,
-        SettlementType::ResearchStation,
-        SettlementType::TechHub,
-        SettlementType::Colony,
-        SettlementType::MiningOutpost,
-        SettlementType::ResearchStation,
-        SettlementType::TechHub,
-        SettlementType::Colony,
-    ];
-
-    let names = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta", "Iota"];
-
-    let mut bodies = vec![Body {
-        name: "Sol".to_string(),
-        mass: STAR_MASS,
-        radius: 7e8,
-        body_type: BodyType::Star,
-        parent: None,
-        orbit: None,
-        inhabited: false,
-        settlement: None,
-    }];
-
-    for i in 0..GRAND_TOUR_PLANETS {
-        bodies.push(Body {
-            name: names[i].to_string(),
-            mass: 6e24,
-            radius: 6e6,
-            body_type: BodyType::Rocky,
-            parent: Some(0),
-            orbit: Some(OrbitalElements::circular(radii_au[i] * AU, anomalies[i], STAR_MASS)),
-            inhabited: true,
-            settlement: Some(settlements[i]),
-        });
-    }
-
-    let system = SolarSystem { bodies, star_mass: STAR_MASS };
-    let ship = Ship::new_from_config(&ShipConfig {
-        fuel_fraction: 1.0,
-        engine_level: 2,
-        fuel_tank_level: 1,
-    });
-
-    (system, ship)
-}
-
-/// Evaluate the Grand Tour scenario.
-///
-/// Score = `bad_route_time / good_route_time` (maximize — higher means zigzag is more advantageous).
-///
-/// Constraints (g >= 0):
-///   - Spacing: consecutive orbital radii differ by at least 0.5 AU
-///   - Affordability: each good-route hop is affordable
-///
-/// This inner version takes a pre-computed cache to avoid redundant ephemeris computation.
-fn grand_tour_eval_with_cache(
-    v: &[f64],
-    system: &SolarSystem,
-    ship: &Ship,
-    cache: &EphemerisCache,
-) -> ScoreResult {
-    let mut radii_au: Vec<f64> = v[..GRAND_TOUR_PLANETS].to_vec();
-    radii_au.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
-
-    let max_r = radii_au[GRAND_TOUR_PLANETS - 1];
-    let hohmann_time =
-        std::f64::consts::PI * ((max_r * AU).powi(3) / (crate::orbit::G * STAR_MASS)).sqrt();
-
-    // Body indices: star=0, planets=1..=9
-    let route_cost = |route: &[usize]| -> f64 {
-        let mut total = 0.0;
-        for pair in route.windows(2) {
-            let from = pair[0] + 1;
-            let to = pair[1] + 1;
-            let cost = quick_transfer_cost(cache, system, ship, from, to, 0.0);
-            total += cost.map_or(hohmann_time * 10.0, |(t, _, _)| t);
-        }
-        total
-    };
-
-    let good_time = route_cost(&GRAND_TOUR_GOOD_ROUTE);
-    let bad_time = route_cost(&GRAND_TOUR_BAD_ROUTE);
-
-    let objective = if good_time > 0.0 { bad_time / good_time } else { 0.0 };
-
-    let mut constraints = Vec::new();
-
-    // Spacing constraints
-    for i in 0..(GRAND_TOUR_PLANETS - 1) {
-        constraints.push(radii_au[i + 1] - radii_au[i] - GRAND_TOUR_MIN_SPACING_AU);
-    }
-
-    // Affordability constraints for good route (10% margin for precision safety)
-    let margin = ship.fuel * 0.1;
-    for pair in GRAND_TOUR_GOOD_ROUTE.windows(2) {
-        let from = pair[0] + 1;
-        let to = pair[1] + 1;
-        let fuel_margin = quick_transfer_cost(cache, system, ship, from, to, 0.0)
-            .map_or(-1.0, |(_, fuel, _)| ship.fuel - margin - fuel);
-        constraints.push(fuel_margin);
-    }
-
-    // Wait time constraint: first leg should depart within 1 day
-    let first_from = GRAND_TOUR_GOOD_ROUTE[0] + 1;
-    let first_to = GRAND_TOUR_GOOD_ROUTE[1] + 1;
-    let (first_wait, _) = crate::transfer::find_min_energy_time(
-        system,
-        first_from,
-        first_to,
-        0.0,
-        system.star_mass,
-        hohmann_time,
-    );
-    constraints.push(86_400.0 - first_wait);
-
-    ScoreResult { objective, constraints }
-}
-
-fn grand_tour_eval(v: &[f64]) -> ScoreResult {
-    let (system, ship) = build_grand_tour_system(v);
-
-    let mut radii_au: Vec<f64> = v[..GRAND_TOUR_PLANETS].to_vec();
-    radii_au.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
-    let max_r = radii_au[GRAND_TOUR_PLANETS - 1];
-    let hohmann_time =
-        std::f64::consts::PI * ((max_r * AU).powi(3) / (crate::orbit::G * STAR_MASS)).sqrt();
-    let horizon = hohmann_time * 4.0;
-    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
-
-    grand_tour_eval_with_cache(v, &system, &ship, &cache)
-}
-
-/// Parse Grand Tour parameters from JSON.
-fn parse_grand_tour_params(json: &str) -> Vec<f64> {
-    let mut v = vec![0.0; GRAND_TOUR_N_PARAMS];
-    for line in json.lines() {
-        let line = line.trim().trim_end_matches(',');
-        let Some((key, val)) = line.split_once(':') else {
-            continue;
-        };
-        let key = key.trim().trim_matches('"');
-        let Ok(value) = val.trim().parse::<f64>() else {
-            continue;
-        };
-        // Keys: r_0..r_8, a_0..a_8
-        if let Some(rest) = key.strip_prefix("r_") {
-            if let Ok(i) = rest.parse::<usize>() {
-                if i < GRAND_TOUR_PLANETS {
-                    v[i] = value;
-                }
-            }
-        } else if let Some(rest) = key.strip_prefix("a_") {
-            if let Ok(i) = rest.parse::<usize>() {
-                if i < GRAND_TOUR_PLANETS {
-                    v[GRAND_TOUR_PLANETS + i] = value;
-                }
-            }
-        }
-    }
-    v
-}
-
-/// Serialize Grand Tour parameters to JSON.
-fn grand_tour_to_json(v: &[f64]) -> String {
-    use std::fmt::Write;
-    let mut s = String::from("{\n");
-    for (i, &r) in v[..GRAND_TOUR_PLANETS].iter().enumerate() {
-        let _ = writeln!(s, "  \"r_{i}\": {r:.6},");
-    }
-    for (i, &a) in v[GRAND_TOUR_PLANETS..GRAND_TOUR_PLANETS * 2].iter().enumerate() {
-        let comma = if i + 1 < GRAND_TOUR_PLANETS { "," } else { "" };
-        let _ = writeln!(s, "  \"a_{i}\": {a:.6}{comma}");
-    }
-    s += "}\n";
-    s
-}
-
-/// Build the Grand Tour system and ship from the embedded data file.
-pub fn build_grand_tour_from_data() -> (SolarSystem, Ship) {
-    let params = load_grand_tour_params();
-    build_grand_tour_system(&params)
-}
-
-/// Load Grand Tour parameters from the embedded data file.
-fn load_grand_tour_params() -> Vec<f64> {
-    parse_grand_tour_params(include_str!("../data/scenarios/grand_tour.json"))
-}
-
-/// Run constrained optimization for the Grand Tour scenario.
-fn optimize_grand_tour(initial: &[f64], max_evals: usize) -> (Vec<f64>, ScoreResult) {
-    optimize_grand_tour_progress(initial, max_evals, &mut |_, _| {})
-}
-
-fn optimize_grand_tour_progress(
-    initial: &[f64],
-    max_evals: usize,
-    on_progress: &mut dyn FnMut(&str, &ScoreResult),
-) -> (Vec<f64>, ScoreResult) {
-    let bounds = grand_tour_bounds();
-    let cs = grand_tour_constraints();
-    let problem =
-        ConstrainedProblem { bounds: &bounds, constraints: &cs, scorer: &grand_tour_eval };
-    let config = ConstrainedConfig::default();
-    let mut progress_cb = |v: &[f64], r: &ScoreResult| {
-        let json = grand_tour_to_json(v);
-        on_progress(&json, r);
-    };
-    constrained_optimize_with_progress(initial, &problem, max_evals, &config, &mut progress_cb)
-}
-
-/// Build an inspection report for the Grand Tour scenario.
-fn inspect_grand_tour() -> ScenarioReport {
-    let params = load_grand_tour_params();
-    let (system, ship) = build_grand_tour_system(&params);
-
-    let bodies: Vec<BodySummary> = system
-        .bodies
-        .iter()
-        .enumerate()
-        .map(|(i, b)| BodySummary {
-            index: i,
-            name: b.name.clone(),
-            body_type: format!("{:?}", b.body_type),
-            orbit_radius_au: b.orbit.as_ref().map_or(0.0, |o| o.semi_major_axis / AU),
-            mass: b.mass,
-            inhabited: b.inhabited,
-        })
-        .collect();
-
-    let inhabited = system.inhabited_indices();
-    let mut horizon: f64 = 86_400.0 * 365.0 * 3.0;
-    for &from in &inhabited {
-        for &to in &inhabited {
-            if from != to {
-                let cfg = PlannerConfig::default().for_transfer(&system, from, to);
-                horizon = horizon.max(cfg.horizon);
-            }
-        }
-    }
-    // Daily resolution is sufficient for quick_transfer_cost (single Lambert solve per pair)
-    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
-
-    let mut routes = Vec::new();
-    for &from in &inhabited {
-        for &to in &inhabited {
-            if from == to {
-                continue;
-            }
-            if let Some((time, fuel, affordable)) =
-                quick_transfer_cost(&cache, &system, &ship, from, to, 0.0)
-            {
-                routes.push(HopCost { from, to, total_time_s: time, fuel_kg: fuel, affordable });
-            }
-        }
-    }
-
-    let result = grand_tour_eval_with_cache(&params, &system, &ship, &cache);
-    let cs = grand_tour_constraints();
-    let constraint_status: Vec<ConstraintStatus> = cs
-        .iter()
-        .zip(result.constraints.iter())
-        .map(|(c, &v)| ConstraintStatus { name: c.name.to_string(), value: v, satisfied: v >= 0.0 })
-        .collect();
-
-    ScenarioReport {
-        scenario_name: "grand_tour".to_string(),
-        bodies,
-        routes,
-        constraint_status,
-        objective: result.objective,
-        feasible: result.is_feasible(),
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Scenario registry
 // ---------------------------------------------------------------------------
 
@@ -1005,12 +641,6 @@ pub fn optimize_scenario_with_progress(
                 optimize_slingshot_constrained_progress(&initial, max_evals, on_progress);
             (optimized.to_json(), result)
         }
-        "grand_tour" => {
-            let initial = load_grand_tour_params();
-            let (optimized, result) =
-                optimize_grand_tour_progress(&initial, max_evals, on_progress);
-            (grand_tour_to_json(&optimized), result)
-        }
         _ => panic!("unknown scenario: {name}"),
     }
 }
@@ -1023,14 +653,13 @@ pub fn optimize_scenario_with_progress(
 pub fn inspect_scenario(name: &str) -> ScenarioReport {
     match name {
         "slingshot" => inspect_slingshot(),
-        "grand_tour" => inspect_grand_tour(),
         _ => panic!("unknown scenario: {name}"),
     }
 }
 
 /// List all registered scenario names.
 pub fn registered_scenarios() -> Vec<&'static str> {
-    vec!["slingshot", "grand_tour"]
+    vec!["slingshot"]
 }
 
 /// Generic gradient ascent using forward finite-difference gradients.
@@ -1427,6 +1056,7 @@ mod tests {
     #[test]
     fn test_registered_scenarios() {
         let names = registered_scenarios();
+        assert_eq!(names.len(), 1);
         assert!(names.contains(&"slingshot"));
     }
 
@@ -1437,67 +1067,6 @@ mod tests {
         assert_eq!(report.bodies.len(), 4);
         assert!(!report.routes.is_empty());
         assert_eq!(report.constraint_status.len(), 3);
-    }
-
-    // --- Grand Tour tests ---
-
-    #[test]
-    fn test_grand_tour_bounds() {
-        let bounds = grand_tour_bounds();
-        assert_eq!(bounds.len(), GRAND_TOUR_N_PARAMS);
-        for (lo, hi) in &bounds {
-            assert!(lo < hi);
-        }
-    }
-
-    #[test]
-    fn test_grand_tour_constraints_count() {
-        let cs = grand_tour_constraints();
-        // 8 spacing + 8 affordability + 1 short_wait = 17
-        assert_eq!(cs.len(), 17);
-    }
-
-    #[test]
-    fn test_grand_tour_build_system() {
-        let params = load_grand_tour_params();
-        let (system, ship) = build_grand_tour_system(&params);
-        // 1 star + 9 planets
-        assert_eq!(system.bodies.len(), 10);
-        assert_eq!(system.bodies[0].body_type, BodyType::Star);
-        assert!(ship.fuel > 0.0);
-        // All planets are inhabited
-        assert_eq!(system.inhabited_indices().len(), 9);
-    }
-
-    #[test]
-    fn test_grand_tour_eval_returns_correct_structure() {
-        let params = load_grand_tour_params();
-        let result = grand_tour_eval(&params);
-        // 8 spacing + 8 affordability + 1 short_wait = 17
-        assert_eq!(result.constraints.len(), 17);
-        assert!(result.objective.is_finite());
-        assert!(result.objective > 0.0);
-    }
-
-    #[test]
-    fn test_grand_tour_json_roundtrip() {
-        let mut v = vec![0.0; GRAND_TOUR_N_PARAMS];
-        for (i, val) in v.iter_mut().enumerate() {
-            *val = (i as f64).mul_add(0.5, 1.0);
-        }
-        let json = grand_tour_to_json(&v);
-        let parsed = parse_grand_tour_params(&json);
-        for (a, b) in v.iter().zip(parsed.iter()) {
-            assert!((a - b).abs() < 1e-4);
-        }
-    }
-
-    #[test]
-    fn test_grand_tour_inspect() {
-        let report = inspect_grand_tour();
-        assert_eq!(report.scenario_name, "grand_tour");
-        assert_eq!(report.bodies.len(), 10);
-        assert_eq!(report.constraint_status.len(), 17);
     }
 
     // --- Constraint verification tests ---
@@ -1515,18 +1084,6 @@ mod tests {
             SLINGSHOT_CONSTRAINTS.iter().zip(result.constraints.iter()).enumerate()
         {
             assert!(val >= 0.0, "slingshot constraint '{}' (#{i}) violated: {val:.1}", c.name);
-        }
-    }
-
-    #[test]
-    fn test_grand_tour_constraints_feasible() {
-        let params = load_grand_tour_params();
-        let (_, ship) = build_grand_tour_system(&params);
-        assert!((ship.fuel - ship.fuel_capacity).abs() < 1e-6);
-        let result = grand_tour_eval(&params);
-        let cs = grand_tour_constraints();
-        for (i, (c, &val)) in cs.iter().zip(result.constraints.iter()).enumerate() {
-            assert!(val >= 0.0, "grand_tour constraint '{}' (#{i}) violated: {val:.1}", c.name);
         }
     }
 }

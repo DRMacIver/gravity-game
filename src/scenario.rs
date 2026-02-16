@@ -1,8 +1,6 @@
 use crate::game::{Camera, Game, GameConfig};
 use crate::orbit::AU;
-use crate::scenario_data::{
-    build_grand_tour_from_data, build_system_from_params, load_slingshot_params,
-};
+use crate::scenario_data::{build_system_from_params, load_slingshot_params};
 use crate::ship::ShipConfig;
 use crate::world::WorldConfig;
 
@@ -17,22 +15,13 @@ pub struct Scenario {
 
 /// Return all available scenarios.
 pub fn scenarios() -> Vec<Scenario> {
-    vec![
-        Scenario {
-            id: "slingshot",
-            name: "Slingshot Demo",
-            description: "3-planet system: use a gas giant flyby to reach the outer frontier. \
-                           Direct transfer requires too much fuel — you must slingshot via Jove.",
-            build: build_slingshot_scenario,
-        },
-        Scenario {
-            id: "grand_tour",
-            name: "Grand Tour",
-            description: "9-planet system: visit all planets in the optimal order. \
-                           The zigzag route is faster than going sequentially.",
-            build: build_grand_tour_scenario,
-        },
-    ]
+    vec![Scenario {
+        id: "slingshot",
+        name: "Slingshot Demo",
+        description: "3-planet system: use a gas giant flyby to reach the outer frontier. \
+                       Direct transfer requires too much fuel — you must slingshot via Jove.",
+        build: build_slingshot_scenario,
+    }]
 }
 
 /// Standard ship config used by all scenarios: engine 2, tank 1 = 2,000 kg / 80 km/s.
@@ -56,12 +45,6 @@ pub fn build_slingshot_scenario() -> Game {
     let params = load_slingshot_params();
     let (system, _ship) = build_system_from_params(&params);
     scenario_game(999, system, 15.0)
-}
-
-/// Build the Grand Tour scenario.
-pub fn build_grand_tour_scenario() -> Game {
-    let (system, _ship) = build_grand_tour_from_data();
-    scenario_game(998, system, 35.0)
 }
 
 #[cfg(test)]
@@ -95,7 +78,7 @@ mod tests {
     #[test]
     fn test_scenario_count() {
         let all = scenarios();
-        assert!(all.len() >= 2);
+        assert!(!all.is_empty());
         for s in &all {
             assert!(!s.id.is_empty());
             assert!(!s.name.is_empty());

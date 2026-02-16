@@ -77,3 +77,20 @@ Documentation of scenarios removed during the minimalist core pare-down.
 **Parameters** (10 floats): `g1_r`, `g2_r`, `g1_a`, `g2_a`, `g1_m`, `g2_m`, `p1_r`, `p2_r`, `p1_a`, `p2_a`
 
 **Constraints** (4): affordability for all directed pairs + short-wait constraints
+
+---
+
+## grand_tour
+
+**Name**: Grand Tour
+**Description**: 9-planet system, visit all planets in optimal order.
+
+**System layout** (10 bodies):
+- Body 0: "Sol" — Star, mass=1.989e30
+- Bodies 1-9: 9 inhabited rocky planets (Colony, MiningOutpost, ResearchStation, TechHub, cycling), orbits=r_0..r_8 AU
+
+**Parameters** (18 floats): `r_0`..`r_8` (orbital radii in AU), `a_0`..`a_8` (mean anomalies in radians)
+
+**Constraints** (17): 8 spacing (consecutive radii differ by >= 0.5 AU), 8 affordability (each good-route hop affordable), 1 short_wait (first leg departs within 1 day)
+
+**Key design**: Many planets create routing challenge. Zigzag "good" route (1->3->5->7->9->8->6->4->2) vs sequential "bad" route (1->2->...->9). Objective maximizes bad_route_time / good_route_time.
