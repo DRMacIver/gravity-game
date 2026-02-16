@@ -400,6 +400,121 @@ impl EphemerisCache {
 
         candidates
     }
+
+    /// Propagate a Lambert transfer under ephemeris gravity with ZEM
+    /// (Zero-Effort Miss) mid-course corrections.
+    ///
+    /// Uses Velocity Verlet integration with periodic guidance corrections
+    /// that nudge the trajectory toward the target. This produces a
+    /// physically simulated trajectory that accounts for N-body perturbations
+    /// without requiring a full shooting-method solver.
+    #[allow(
+        clippy::too_many_lines,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::while_float
+    )]
+    pub fn zem_correct(
+        &self,
+        from_idx: usize,
+        to_idx: usize,
+        point: &crate::planner_types::PorkChopPoint,
+        dt_prop: f64,
+        dt_guidance: f64,
+    ) -> crate::planner_types::ZemResult {
+        use crate::planner_types::ZemResult;
+
+        let t_dep = point.t_dep;
+        let t_arr = point.t_arr;
+        let travel_time = t_arr - t_dep;
+
+        // Departure state: body position + Lambert velocity
+        let departure_burn = point.v_lambert_dep - point.ship_vel;
+        let mut pos = self.body_position_at(from_idx, t_dep);
+        let mut vel = point.v_lambert_dep;
+
+        // Propagation state
+        let n_steps = (travel_time / dt_prop).ceil() as usize;
+        let wp_interval = dt_prop;
+        let mut waypoints = Vec::with_capacity(n_steps + 1);
+        waypoints.push(pos);
+
+        let mut correction_burns: Vec<(f64, DVec2)> = Vec::new();
+        let mut total_correction_dv = 0.0_f64;
+        let mut t = t_dep;
+        let mut next_wp_time = t_dep + wp_interval;
+        let mut next_guidance_time = t_dep + dt_guidance;
+
+        while t < dt_prop.mul_add(-0.01, t_arr) {
+            let step = dt_prop.min(t_arr - t).max(1.0);
+
+            // ZEM correction at guidance intervals
+            if t >= dt_guidance.mul_add(-0.01, next_guidance_time) {
+                let t_remaining = t_arr - t;
+                if t_remaining > dt_guidance * 0.5 {
+                    let (target_pos, target_vel) = self.body_state_at(to_idx, t_arr);
+                    let accel = self.compute_gravity(pos, t);
+
+                    // Coast prediction (second-order)
+                    let coast_pos =
+                        pos + vel * t_remaining + accel * (0.5 * t_remaining * t_remaining);
+                    let coast_vel = vel + accel * t_remaining;
+
+                    // Miss vector
+                    let miss_pos = target_pos - coast_pos;
+                    let miss_vel = target_vel - coast_vel;
+
+                    // ZEM correction: dv = (6*miss_pos/T² + 2*miss_vel/T) * dt_guidance
+                    let t_sq = t_remaining * t_remaining;
+                    let dv =
+                        (miss_pos * (6.0 / t_sq) + miss_vel * (2.0 / t_remaining)) * dt_guidance;
+
+                    let dv_mag = dv.length();
+                    if dv_mag > 0.001 {
+                        // Cap at 100 m/s per correction
+                        let capped = if dv_mag > 100.0 { dv * (100.0 / dv_mag) } else { dv };
+                        vel += capped;
+                        total_correction_dv += capped.length();
+                        correction_burns.push((t, capped));
+                    }
+                }
+                next_guidance_time += dt_guidance;
+            }
+
+            // Velocity Verlet integration
+            let accel = self.compute_gravity(pos, t);
+            let half_vel = vel + accel * (step * 0.5);
+            pos += half_vel * step;
+            t += step;
+            let accel_new = self.compute_gravity(pos, t);
+            vel = half_vel + accel_new * (step * 0.5);
+
+            // Record waypoints
+            if t >= wp_interval.mul_add(-0.01, next_wp_time) {
+                waypoints.push(pos);
+                next_wp_time += wp_interval;
+            }
+        }
+
+        // Ensure final position is recorded
+        if waypoints.last().map_or(true, |&last| last.distance(pos) > 1.0) {
+            waypoints.push(pos);
+        }
+
+        // Arrival delta-v
+        let (_, target_vel_final) = self.body_state_at(to_idx, t_arr);
+        let arrival_dv = (vel - target_vel_final).length();
+        let total_dv = departure_burn.length() + total_correction_dv + arrival_dv;
+
+        ZemResult {
+            waypoints,
+            departure_burn,
+            total_dv,
+            arrival_pos: pos,
+            correction_burns,
+            arrival_dv,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -784,5 +899,63 @@ mod tests {
         // With tiny delta-v and short time, max_reach is tiny — giant not a candidate
         let candidates = cache.identify_flyby_candidates(&traj, &ship, &system, 0.0, t_end);
         assert!(candidates.is_empty());
+    }
+
+    #[test]
+    fn test_zem_correct_basic() {
+        use crate::planner_types::PorkChopPoint;
+        use crate::transfer::{departure_velocity, solve_lambert_fast};
+
+        let system = simple_system();
+        let from_idx = 1;
+        let to_idx = 2;
+
+        // Set up a realistic transfer
+        let t_dep = 86_400.0 * 30.0; // depart after 30 days
+        let travel_time = 86_400.0 * 180.0; // 180 day transfer
+        let t_arr = t_dep + travel_time;
+
+        let cache = EphemerisCache::precompute_gravity_only(&system, 0.0, t_arr + 86_400.0, 3600.0);
+
+        let from_pos = cache.body_position_at(from_idx, t_dep);
+        let to_pos = cache.body_position_at(to_idx, t_arr);
+        let ship_vel = departure_velocity(&system, from_idx, t_dep);
+
+        let (v_dep, v_arr) = solve_lambert_fast(system.star_mass, from_pos, to_pos, travel_time)
+            .expect("test geometry must converge");
+
+        let target_vel = departure_velocity(&system, to_idx, t_arr);
+        let dv_dep = (v_dep - ship_vel).length();
+        let dv_arr = (v_arr - target_vel).length();
+
+        let point = PorkChopPoint {
+            t_dep,
+            t_arr,
+            dv_departure: dv_dep,
+            dv_arrival: dv_arr,
+            dv_total: dv_dep + dv_arr,
+            fuel_required: 100.0,
+            v_lambert_dep: v_dep,
+            ship_vel,
+            target_pos: to_pos,
+            target_vel,
+        };
+
+        let result = cache.zem_correct(from_idx, to_idx, &point, 600.0, 3600.0);
+
+        // Should produce waypoints
+        assert!(result.waypoints.len() > 10);
+        // Total dv should be finite and positive
+        assert!(result.total_dv > 0.0);
+        assert!(result.total_dv.is_finite());
+        // Departure burn should match Lambert - ship vel
+        assert!((result.departure_burn - (v_dep - ship_vel)).length() < 1.0);
+        // Arrival position should be near the target
+        let miss = result.arrival_pos.distance(to_pos);
+        let r = to_pos.length().max(1.0);
+        // ZEM corrections should bring us reasonably close (within 50% of orbital radius)
+        // Larger tolerance because the simple system bodies are close together
+        // and the Lambert solver + ZEM correction is an approximate method
+        assert!(miss / r < 0.5, "miss ratio: {}", miss / r);
     }
 }

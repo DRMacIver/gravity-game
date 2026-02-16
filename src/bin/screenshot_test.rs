@@ -10,7 +10,7 @@ use gravity_game::test_harness::{
     run_game_frame, set_collect_text_rects, step_app, text_width, window_conf, wrap_text,
     AppScreen, BackgroundWorker, BodyType, BurnMarker, Camera, CameraFollow, DestinationResult,
     DragState, FrameResult, Game, GameConfig, GameState, InputState, NavComputerState,
-    NotificationLevel, Route, ScenarioListResult, SolarSystem, Trajectory, TransferOption,
+    NotificationLevel, ScenarioListResult, SolarSystem, Trajectory, TransferOption,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -52,11 +52,16 @@ fn mock_transfer(from_pos: DVec2, to_pos: DVec2) -> TransferOption {
 fn set_transfer_select(game: &mut Game, to: usize) {
     let from_pos = game.docked_at.map_or(DVec2::ZERO, |_| game.ship_position());
     let to_pos = game.system.body_position(to, game.time);
+    let opt = mock_transfer(from_pos, to_pos);
+    let fuel_req = opt.fuel_required;
     game.state = GameState::TransferSelect {
         to,
-        options: vec![mock_transfer(from_pos, to_pos)],
+        options: vec![opt],
         selected: 0,
         computed_at: game.time,
+        fuel_slider: fuel_req,
+        fuel_min: fuel_req,
+        fuel_max: game.ship.fuel,
     };
 }
 
@@ -238,11 +243,6 @@ async fn main() {
     phase_arrival(&mut screenshots).await;
 
     // =========================================================
-    // PHASE H: Route planning
-    // =========================================================
-    phase_route_planning(&mut screenshots).await;
-
-    // =========================================================
     // PHASE I: step_app() and window_conf() coverage
     // =========================================================
     Box::pin(phase_step_app(&mut screenshots)).await;
@@ -261,11 +261,6 @@ async fn main() {
     // PHASE M: Suggestion interactions (click, dismiss)
     // =========================================================
     phase_suggestion_clicks(&mut screenshots).await;
-
-    // =========================================================
-    // PHASE N: Route switching and clearing
-    // =========================================================
-    phase_route_interactions(&mut screenshots).await;
 
     // =========================================================
     // PHASE P: Body rendering variations (gas/ice giants, highlighted)
@@ -453,38 +448,6 @@ async fn phase_arrival(screenshots: &mut Vec<Snapshot>) {
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_arrival");
     next_frame().await;
-}
-
-// === Phase H: Route Planning ===
-
-async fn phase_route_planning(screenshots: &mut Vec<Snapshot>) {
-    let mut game = fast_game();
-    game.ship.fuel = game.ship.fuel_capacity;
-    game.ship.exhaust_velocity = 500_000.0;
-    let input = InputState::empty(0.016);
-
-    // Plan a route to a distant body
-    let inhabited = game.system.inhabited_indices();
-    let from = game.docked_at.unwrap();
-    let dest = *inhabited.iter().rev().find(|&&i| i != from).unwrap_or(&inhabited[1]);
-    game.plan_route(dest);
-
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &input);
-    capture_screenshot(screenshots, "game_route_panel");
-    next_frame().await;
-
-    // Always highlight a body (route is always Some after plan_route on seed 42)
-    game.highlighted_body = Some(dest);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &input);
-    capture_screenshot(screenshots, "game_highlight");
-    next_frame().await;
-    game.clear_highlight();
-
-    game.planned_route = None;
-    game.fastest_route = None;
-    game.cheapest_route = None;
 }
 
 // === Phase I: step_app() coverage ===
@@ -831,51 +794,6 @@ async fn phase_suggestion_clicks(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 }
 
-// === Phase N: Route interactions ===
-
-async fn phase_route_interactions(screenshots: &mut Vec<Snapshot>) {
-    let mut game = fast_game();
-    game.ship.fuel = game.ship.fuel_capacity;
-    game.ship.exhaust_velocity = 500_000.0;
-
-    // Plan a route
-    let inhabited = game.system.inhabited_indices();
-    let from = game.docked_at.unwrap();
-    let dest = *inhabited.iter().rev().find(|&&i| i != from).unwrap_or(&inhabited[1]);
-    game.plan_route(dest);
-
-    // Compute button y positions dynamically based on route hop count
-    if let Some(ref route) = game.planned_route {
-        let hop_count = route.hops.len();
-        // y starts at 5.0 + 30.0 (panel header), then hops * 30.0, then total line +26
-        let cheapest_btn_y = (hop_count as f32).mul_add(30.0, 5.0 + 30.0) + 26.0;
-
-        // Ensure show_alt is true: make cheapest_route differ from planned
-        let mut alt = route.clone();
-        alt.total_fuel_cost += 100.0;
-        game.cheapest_route = Some(alt);
-
-        let cheapest_input = InputState::empty(0.016)
-            .with_mouse_pos(13.0 + 65.0, cheapest_btn_y + 12.0)
-            .with_mouse_btn_pressed(MouseButton::Left);
-        clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-        run_game_frame(&mut game, &cheapest_input);
-        capture_screenshot(screenshots, "route_switch_cheapest");
-        next_frame().await;
-
-        // Re-plan route so we have one to clear
-        game.plan_route(dest);
-        let clear_btn_y = cheapest_btn_y + 30.0;
-        let clear_input = InputState::empty(0.016)
-            .with_mouse_pos(13.0 + 65.0, clear_btn_y + 12.0)
-            .with_mouse_btn_pressed(MouseButton::Left);
-        clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-        run_game_frame(&mut game, &clear_input);
-        capture_screenshot(screenshots, "route_clear");
-        next_frame().await;
-    }
-}
-
 // === Phase P: Body rendering variations ===
 
 async fn phase_body_variations(screenshots: &mut Vec<Snapshot>) {
@@ -998,10 +916,33 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
         options: vec![],
         selected: 0,
         computed_at: game.time,
+        fuel_slider: 0.0,
+        fuel_min: 0.0,
+        fuel_max: game.ship.fuel,
     };
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &InputState::empty(0.016));
     capture_screenshot(screenshots, "transfer_not_available");
+    next_frame().await;
+
+    // Click cancel in "Transfer not available" state
+    // Layout: header(30) + settlement(20) + distance(18) + sep(10) = y=83
+    // "Transfer not available" text, y += 36 → y=119. Cancel button center = 134
+    game.docked_at = Some(from);
+    game.state = GameState::TransferSelect {
+        to: dest,
+        options: vec![],
+        selected: 0,
+        computed_at: game.time,
+        fuel_slider: 0.0,
+        fuel_min: 0.0,
+        fuel_max: game.ship.fuel,
+    };
+    let cancel_na = InputState::empty(0.016)
+        .with_mouse_pos(px + 200.0, 134.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &cancel_na);
     next_frame().await;
 
     // Transfer loading state — set up empty options with a dummy worker
@@ -1012,18 +953,15 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
         options: vec![],
         selected: 0,
         computed_at: game.time,
+        fuel_slider: 0.0,
+        fuel_min: 0.0,
+        fuel_max: game.ship.fuel,
     };
     game.destination_worker = Some(BackgroundWorker::spawn(|cancel| {
         while !cancel.is_cancelled() {
             std::hint::spin_loop();
         }
-        DestinationResult {
-            body_idx: 0,
-            options: vec![],
-            planned_route: None,
-            fastest_route: None,
-            cheapest_route: None,
-        }
+        DestinationResult { body_idx: 0, options: vec![] }
     }));
     // Render loading state (shows "Computing transfer options...")
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
@@ -1043,10 +981,12 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // Click launch button when affordable
+    // Layout with settlement+distance+1 option: LAUNCH at y=283, center=298
     game.ship.fuel = game.ship.fuel_capacity;
+    game.docked_at = Some(from);
     set_transfer_select(&mut game, dest);
 
-    let launch_y = 400.0;
+    let launch_y = 298.0;
     let launch_input = InputState::empty(0.016)
         .with_mouse_pos(px + 200.0, launch_y)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -1056,16 +996,40 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // Click cancel button in transfer select
+    // Layout: CANCEL at y=319, center=334
     game.cancel_transfer();
+    game.docked_at = Some(from);
     set_transfer_select(&mut game, dest);
 
-    let cancel_y = 430.0;
+    let cancel_y = 334.0;
     let cancel_input = InputState::empty(0.016)
         .with_mouse_pos(px + 200.0, cancel_y)
         .with_mouse_btn_pressed(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &cancel_input);
     capture_screenshot(screenshots, "transfer_cancel_click");
+    next_frame().await;
+
+    // "Transfer not available" bottom text: affordable=false but fuel sufficient
+    // Covers the else branch in LAUNCH section where gap=0
+    game.docked_at = Some(from);
+    game.ship.fuel = game.ship.fuel_capacity;
+    let mut unaffordable_opt =
+        mock_transfer(game.ship_position(), game.system.body_position(dest, game.time));
+    unaffordable_opt.affordable = false;
+    unaffordable_opt.fuel_required = 50.0;
+    game.state = GameState::TransferSelect {
+        to: dest,
+        options: vec![unaffordable_opt],
+        selected: 0,
+        computed_at: game.time,
+        fuel_slider: 50.0,
+        fuel_min: 50.0,
+        fuel_max: game.ship.fuel,
+    };
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    capture_screenshot(screenshots, "transfer_not_available_bottom");
     next_frame().await;
 }
 
@@ -1191,6 +1155,9 @@ async fn phase_input_coverage(screenshots: &mut Vec<Snapshot>) {
         options: vec![mock_transfer(from_pos, to_pos), opt2],
         selected: 0,
         computed_at: game.time,
+        fuel_slider: 0.0,
+        fuel_min: 0.0,
+        fuel_max: game.ship.fuel,
     };
 
     // Down arrow: selected 0 -> 1
@@ -1305,7 +1272,15 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             burn_fractions: vec![],
         });
     }
-    game.state = GameState::TransferSelect { to: dest, options, selected: 6, computed_at: 0.0 };
+    game.state = GameState::TransferSelect {
+        to: dest,
+        options,
+        selected: 6,
+        computed_at: 0.0,
+        fuel_slider: 0.0,
+        fuel_min: 0.0,
+        fuel_max: game.ship.fuel,
+    };
 
     let px = sw - 400.0 - 5.0;
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
@@ -1347,11 +1322,15 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
         options: single_option.clone(),
         selected: 0,
         computed_at: 0.0,
+        fuel_slider: 0.0,
+        fuel_min: 0.0,
+        fuel_max: game.ship.fuel,
     };
-    // With no settlement, no distance: y = 5 + 30 + 10 = 45 (after separator)
-    // 1 option: y += 64 = 109. Launch: y += 5 = 114. Button center at y=129
+    // With no settlement, no distance: y = 5+30+10 = 45 (after sep)
+    // Slider labels(+16)=61, slider(+28)=89, stats(+54)=143, +4=147, chart(+98)=245
+    // LAUNCH button at y=245, center=260
     let launch_input = InputState::empty(0.016)
-        .with_mouse_pos(px + 200.0, 129.0)
+        .with_mouse_pos(px + 200.0, 260.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &launch_input);
@@ -1364,10 +1343,13 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
         options: single_option,
         selected: 0,
         computed_at: 0.0,
+        fuel_slider: 0.0,
+        fuel_min: 0.0,
+        fuel_max: game.ship.fuel,
     };
-    // Cancel button: y = 114 + 36 = 150. Button center at y=165
+    // Cancel button at y=281, center=296
     let cancel_input = InputState::empty(0.016)
-        .with_mouse_pos(px + 200.0, 165.0)
+        .with_mouse_pos(px + 200.0, 296.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &cancel_input);
@@ -1418,8 +1400,15 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             burn_fractions: vec![],
         },
     ];
-    game.state =
-        GameState::TransferSelect { to: dest, options: two_options, selected: 1, computed_at: 0.0 };
+    game.state = GameState::TransferSelect {
+        to: dest,
+        options: two_options,
+        selected: 1,
+        computed_at: 0.0,
+        fuel_slider: 0.0,
+        fuel_min: 0.0,
+        fuel_max: game.ship.fuel,
+    };
     let up_input = InputState::empty(0.016).with_key_pressed(KeyCode::Up);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &up_input);
@@ -1457,14 +1446,6 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     // Complete transit
     game.docked_at = Some(from);
     game.state = GameState::Docked;
-
-    // (u) Draw route panel with 0 hops (render.rs:217 early return)
-    game.planned_route = Some(Route::from_remaining(vec![]));
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &InputState::empty(0.016));
-    capture_screenshot(screenshots, "u_empty_route");
-    next_frame().await;
-    game.planned_route = None;
 
     // (v) gravity_color edge cases
     assert_eq!(gravity_color(0.0, -5.0, 10.0), (0, 0, 0));

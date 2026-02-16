@@ -6,7 +6,6 @@ use crate::orbit::AU;
 use crate::orrery::Orrery;
 use crate::planner::{self, PlannerConfig};
 use crate::rng::Rng;
-use crate::route::{find_route_with_cache, Route, RouteConfig, RouteMetric};
 use crate::ship::{Ship, ShipConfig};
 use crate::timeline::{TimelineExtension, WorldTimeline};
 use crate::transfer::TransferOption;
@@ -194,6 +193,12 @@ pub enum GameState {
         options: Vec<TransferOption>,
         selected: usize,
         computed_at: f64,
+        /// Current fuel slider position (kg).
+        fuel_slider: f64,
+        /// Cheapest option's fuel requirement (slider minimum).
+        fuel_min: f64,
+        /// Ship's total fuel capacity (slider maximum).
+        fuel_max: f64,
     },
     InTransit {
         from: usize,
@@ -208,9 +213,6 @@ pub enum GameState {
 pub struct DestinationResult {
     pub body_idx: usize,
     pub options: Vec<TransferOption>,
-    pub planned_route: Option<Route>,
-    pub fastest_route: Option<Route>,
-    pub cheapest_route: Option<Route>,
 }
 
 /// Result from a background suggestions computation.
@@ -251,9 +253,6 @@ pub struct Game {
     pub show_suggestions: bool,
     pub highlighted_body: Option<usize>,
     pub highlight_trajectory: Vec<DVec2>,
-    pub planned_route: Option<Route>,
-    pub fastest_route: Option<Route>,
-    pub cheapest_route: Option<Route>,
     pub prev_mouse_pos: Option<(f32, f32)>,
     /// The configuration used to create this game.
     pub config: GameConfig,
@@ -350,9 +349,6 @@ impl Game {
             show_suggestions: false,
             highlighted_body: None,
             highlight_trajectory: Vec::new(),
-            planned_route: None,
-            fastest_route: None,
-            cheapest_route: None,
             prev_mouse_pos: None,
             config,
             timeline,
@@ -404,9 +400,6 @@ impl Game {
             show_suggestions: false,
             highlighted_body: None,
             highlight_trajectory: Vec::new(),
-            planned_route: None,
-            fastest_route: None,
-            cheapest_route: None,
             prev_mouse_pos: None,
             config: GameConfig::default(),
             timeline,
@@ -502,20 +495,9 @@ impl Game {
                 let time = self.time;
                 self.recompute_worker = Some(BackgroundWorker::spawn(move |_cancel| {
                     crate::assert_not_main_thread("transfer_recompute");
-                    let mut planner_config =
-                        PlannerConfig::default().for_transfer(&system, from, to);
-                    planner_config.deadline = None;
-                    let minimal_cache =
-                        EphemerisCache::precompute_gravity_only(&system, time, time + 1.0, 1.0);
-                    let options = planner::plan_route(
-                        &system,
-                        &ship,
-                        from,
-                        to,
-                        time,
-                        &minimal_cache,
-                        &planner_config,
-                    );
+                    let planner_config = PlannerConfig::default().for_transfer(&system, from, to);
+                    let options =
+                        planner::porkchop_pipeline(&system, &ship, from, to, time, &planner_config);
                     RecomputeResult { options, computed_at: time }
                 }));
             }
@@ -578,9 +560,6 @@ impl Game {
                     self.camera.target_zoom = scale;
                 }
 
-                // Route auto-advance
-                self.advance_route(dest);
-
                 // Focus camera on destination
                 self.camera.center = self.timeline.body_position(dest, self.time);
             }
@@ -626,71 +605,6 @@ impl Game {
         }
     }
 
-    /// Plan a multi-hop route to a destination. Computes both fastest and cheapest.
-    pub fn plan_route(&mut self, to_idx: usize) {
-        let horizon = 86_400.0 * 365.0 * 2.0;
-        let cache =
-            EphemerisCache::precompute(&self.system, self.time, self.time + horizon, 43_200.0);
-        self.plan_route_with_cache(to_idx, &cache);
-    }
-
-    fn plan_route_with_cache(&mut self, to_idx: usize, cache: &EphemerisCache) {
-        let Some(from) = self.docked_at else {
-            return;
-        };
-        let config = RouteConfig::default();
-        let fastest = find_route_with_cache(
-            &self.system,
-            &self.ship,
-            from,
-            to_idx,
-            self.time,
-            RouteMetric::Fastest,
-            &config,
-            cache,
-        );
-        let cheapest = find_route_with_cache(
-            &self.system,
-            &self.ship,
-            from,
-            to_idx,
-            self.time,
-            RouteMetric::Cheapest,
-            &config,
-            cache,
-        );
-        self.fastest_route = fastest;
-        self.cheapest_route = cheapest;
-
-        // Default to fastest if available
-        self.planned_route = self.fastest_route.clone();
-    }
-
-    /// Advance route progress after arriving at a stop.
-    fn advance_route(&mut self, arrived_at: usize) {
-        let Some(route) = &self.planned_route else {
-            return;
-        };
-        // Find the first hop that matches our arrival
-        let hop_idx = route.hops.iter().position(|h| h.body_idx == arrived_at);
-        let Some(idx) = hop_idx else {
-            return;
-        };
-        if idx + 1 >= route.hops.len() {
-            // Route complete
-            self.planned_route = None;
-            self.fastest_route = None;
-            self.cheapest_route = None;
-            self.notify("Route complete!", NotificationLevel::Success, 5.0);
-        } else {
-            // Remove completed hops
-            let remaining = route.hops[idx + 1..].to_vec();
-            let n = remaining.len();
-            self.planned_route = Some(Route::from_remaining(remaining));
-            self.notify(format!("Route stop: {n} hops remaining"), NotificationLevel::Info, 5.0);
-        }
-    }
-
     pub fn select_destination(&mut self, body_idx: usize) {
         if let Some(docked) = self.docked_at {
             if body_idx != docked
@@ -698,10 +612,6 @@ impl Game {
                 && matches!(self.state, GameState::Docked | GameState::TransferSelect { .. })
             {
                 self.clear_highlight();
-                // Clear stale route data from any previous destination
-                self.planned_route = None;
-                self.fastest_route = None;
-                self.cheapest_route = None;
 
                 // Enter TransferSelect with empty options immediately (shows loading)
                 self.state = GameState::TransferSelect {
@@ -709,6 +619,9 @@ impl Game {
                     options: vec![],
                     selected: 0,
                     computed_at: self.time,
+                    fuel_slider: 0.0,
+                    fuel_min: 0.0,
+                    fuel_max: self.ship.fuel,
                 };
 
                 // Spawn background worker
@@ -734,51 +647,12 @@ impl Game {
         to: usize,
         time: f64,
     ) -> DestinationResult {
-        let mut planner_config = PlannerConfig::default().for_transfer(&system, from, to);
-        // No deadline — worker thread can take as long as needed
-        planner_config.deadline = None;
-        let minimal_cache = EphemerisCache::precompute_gravity_only(&system, time, time + 1.0, 1.0);
-        let options =
-            planner::plan_route(&system, &ship, from, to, time, &minimal_cache, &planner_config);
+        let planner_config = PlannerConfig::default().for_transfer(&system, from, to);
+        let options = planner::porkchop_pipeline(&system, &ship, from, to, time, &planner_config);
         let affordable = options.iter().filter(|o| o.affordable).count();
-        debug!("Transfer options: {} total, {affordable} affordable", options.len());
+        debug!("Porkchop options: {} total, {affordable} affordable", options.len());
 
-        let mut planned_route = None;
-        let mut fastest_route = None;
-        let mut cheapest_route = None;
-
-        if affordable == 0 {
-            let cache = EphemerisCache::precompute(
-                &system,
-                time,
-                time + planner_config.horizon,
-                planner_config.ephemeris_dt,
-            );
-            let config = RouteConfig::default();
-            fastest_route = find_route_with_cache(
-                &system,
-                &ship,
-                from,
-                to,
-                time,
-                RouteMetric::Fastest,
-                &config,
-                &cache,
-            );
-            cheapest_route = find_route_with_cache(
-                &system,
-                &ship,
-                from,
-                to,
-                time,
-                RouteMetric::Cheapest,
-                &config,
-                &cache,
-            );
-            planned_route.clone_from(&fastest_route);
-        }
-
-        DestinationResult { body_idx: to, options, planned_route, fastest_route, cheapest_route }
+        DestinationResult { body_idx: to, options }
     }
 
     /// Open the navcomputer modal. Saves camera state, auto-zooms to show
@@ -823,11 +697,34 @@ impl Game {
         if matches!(self.state, GameState::TransferSelect { .. }) {
             self.state = GameState::Docked;
             self.clear_highlight();
-            self.planned_route = None;
-            self.fastest_route = None;
-            self.cheapest_route = None;
             self.destination_worker = None;
             self.recompute_worker = None;
+        }
+    }
+
+    /// Find the rightmost option with `fuel_required` <= budget (binary search).
+    /// Options must be sorted by `fuel_required` ascending.
+    pub fn selected_for_budget(options: &[TransferOption], budget: f64) -> usize {
+        let idx = options.partition_point(|o| o.fuel_required <= budget);
+        idx.saturating_sub(1)
+    }
+
+    /// Update the fuel slider and recompute selected option.
+    pub fn update_fuel_slider(&mut self, new_val: f64) {
+        if let GameState::TransferSelect {
+            ref options,
+            ref mut fuel_slider,
+            fuel_min,
+            fuel_max,
+            ref mut selected,
+            ..
+        } = self.state
+        {
+            // Guard against fuel_min > fuel_max (cheapest option > ship fuel)
+            let lo = fuel_min.min(fuel_max);
+            let hi = fuel_min.max(fuel_max);
+            *fuel_slider = new_val.clamp(lo, hi);
+            *selected = Self::selected_for_budget(options, *fuel_slider);
         }
     }
 
@@ -944,12 +841,15 @@ impl Game {
             GameState::Docked => {
                 let _ = writeln!(s, "State: Docked");
             }
-            GameState::TransferSelect { to, options, selected, computed_at } => {
+            GameState::TransferSelect {
+                to, options, selected, computed_at, fuel_slider, ..
+            } => {
                 let _ = writeln!(s, "State: TransferSelect");
                 let _ = writeln!(s, "  To: {} (idx {to})", self.system.bodies[*to].name);
                 let _ = writeln!(s, "  Options: {}", options.len());
                 let _ = writeln!(s, "  Selected: {selected}");
                 let _ = writeln!(s, "  Computed at: {computed_at:.2}s");
+                let _ = writeln!(s, "  Fuel slider: {fuel_slider:.1}");
                 for (i, opt) in options.iter().enumerate() {
                     let _ = writeln!(s, "  Option {i}: {}", opt.label);
                     let _ = writeln!(
@@ -1091,37 +991,21 @@ impl Game {
             return;
         };
         let body_idx = result.body_idx;
-        let affordable = result.options.iter().filter(|o| o.affordable).count();
 
         // Only apply if we're still selecting the same destination
         if let GameState::TransferSelect { to, .. } = self.state {
             if to == body_idx {
+                let fuel_min = result.options.first().map_or(0.0, |o| o.fuel_required);
+                let fuel_max = self.ship.fuel;
                 self.state = GameState::TransferSelect {
                     to: body_idx,
                     options: result.options,
                     selected: 0,
                     computed_at: self.time,
+                    fuel_slider: fuel_min,
+                    fuel_min,
+                    fuel_max,
                 };
-                if affordable == 0 {
-                    self.planned_route = result.planned_route;
-                    self.fastest_route = result.fastest_route;
-                    self.cheapest_route = result.cheapest_route;
-                    if self.planned_route.is_some() {
-                        let hop_count = self.planned_route.as_ref().map_or(0, |r| r.hops.len());
-                        let name = self.system.bodies[body_idx].name.clone();
-                        self.notify(
-                            format!("Route planned: {hop_count} hops to {name}"),
-                            NotificationLevel::Info,
-                            5.0,
-                        );
-                    } else {
-                        self.notify(
-                            "No route found — try refueling",
-                            NotificationLevel::Warning,
-                            5.0,
-                        );
-                    }
-                }
             }
         }
         self.destination_worker = None;
@@ -1166,9 +1050,21 @@ impl Game {
         let Some(result) = worker.take_result() else {
             return;
         };
-        if let GameState::TransferSelect { ref mut options, ref mut computed_at, .. } = self.state {
+        if let GameState::TransferSelect {
+            ref mut options,
+            ref mut computed_at,
+            ref mut fuel_slider,
+            ref mut fuel_min,
+            ref mut selected,
+            ..
+        } = self.state
+        {
+            let new_min = result.options.first().map_or(0.0, |o| o.fuel_required);
             *options = result.options;
             *computed_at = result.computed_at;
+            *fuel_min = new_min;
+            *fuel_slider = new_min;
+            *selected = 0;
         }
         self.recompute_worker = None;
     }
@@ -1282,11 +1178,16 @@ mod tests {
         let from_pos =
             game.docked_at.map_or(DVec2::ZERO, |i| game.timeline.body_position(i, game.time));
         let to_pos = game.timeline.body_position(to, game.time);
+        let opt = mock_transfer_option(from_pos, to_pos);
+        let fuel_req = opt.fuel_required;
         game.state = GameState::TransferSelect {
             to,
-            options: vec![mock_transfer_option(from_pos, to_pos)],
+            options: vec![opt],
             selected: 0,
             computed_at: game.time,
+            fuel_slider: fuel_req,
+            fuel_min: fuel_req,
+            fuel_max: game.ship.fuel,
         };
     }
 
@@ -1731,67 +1632,6 @@ mod tests {
         assert!(g.highlight_trajectory.is_empty());
     }
 
-    // === plan_route ===
-
-    #[test]
-    fn plan_route_docked() {
-        let mut g = setup_transit_game();
-        let inhabited = g.system.inhabited_indices();
-        let from = g.docked_at.unwrap();
-        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.plan_route(dest);
-        // At least one route should be computed
-        assert!(g.fastest_route.is_some() || g.cheapest_route.is_some());
-    }
-
-    #[test]
-    fn plan_route_not_docked() {
-        let mut g = test_game();
-        g.docked_at = None;
-        g.plan_route(5);
-        assert!(g.fastest_route.is_none());
-        assert!(g.cheapest_route.is_none());
-    }
-
-    // === advance_route ===
-
-    #[test]
-    fn advance_route_no_route() {
-        let mut g = test_game();
-        g.planned_route = None;
-        g.advance_route(5);
-        assert!(g.planned_route.is_none());
-    }
-
-    #[test]
-    fn advance_route_completes() {
-        let mut g = setup_transit_game();
-        let inhabited = g.system.inhabited_indices();
-        let from = g.docked_at.unwrap();
-        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.plan_route(dest);
-        if let Some(ref route) = g.planned_route {
-            let last = route.hops.last().unwrap().body_idx;
-            g.advance_route(last);
-            assert!(g.planned_route.is_none());
-        }
-    }
-
-    #[test]
-    fn advance_route_non_matching() {
-        let mut g = setup_transit_game();
-        let inhabited = g.system.inhabited_indices();
-        let from = g.docked_at.unwrap();
-        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.plan_route(dest);
-        if g.planned_route.is_some() {
-            // Advance with a body that's not in the route
-            g.advance_route(99999);
-            // Route should remain unchanged
-            assert!(g.planned_route.is_some());
-        }
-    }
-
     // === select_destination ===
 
     #[test]
@@ -1836,7 +1676,7 @@ mod tests {
     }
 
     #[test]
-    fn select_destination_no_affordable_triggers_route() {
+    fn select_destination_no_affordable_still_enters_transfer_select() {
         let mut g = setup_transit_game();
         g.ship.fuel = 0.1;
         g.ship.exhaust_velocity = 100.0;
@@ -1845,7 +1685,6 @@ mod tests {
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
         g.select_destination(dest);
         g.wait_for_workers();
-        // Should still enter TransferSelect even with 0 affordable
         assert!(matches!(g.state, GameState::TransferSelect { .. }));
     }
 
@@ -1866,15 +1705,8 @@ mod tests {
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
         setup_game_in_transfer_select(&mut g, dest);
-        // Simulate having a planned route (as happens when no affordable direct option)
-        g.planned_route = Some(Route::from_remaining(vec![]));
-        g.fastest_route = Some(Route::from_remaining(vec![]));
-        g.cheapest_route = Some(Route::from_remaining(vec![]));
         g.cancel_transfer();
         assert!(matches!(g.state, GameState::Docked));
-        assert!(g.planned_route.is_none());
-        assert!(g.fastest_route.is_none());
-        assert!(g.cheapest_route.is_none());
     }
 
     #[test]
@@ -2148,87 +1980,6 @@ mod tests {
     // === Additional targeted coverage tests ===
 
     #[test]
-    fn advance_route_mid_route() {
-        use crate::route::{Route, RouteHop};
-        let mut g = test_game();
-        let inhabited = g.system.inhabited_indices();
-        // Build a 3-hop route manually
-        let hop_a = RouteHop {
-            body_idx: inhabited[1],
-            departure_time: 0.0,
-            arrival_time: 1000.0,
-            transfer: TransferOption {
-                label: "a".into(),
-                delta_v: 100.0,
-                fuel_required: 50.0,
-                travel_time: 1000.0,
-                wait_time: 0.0,
-                affordable: true,
-                trajectory: crate::transfer::Trajectory::from_waypoints(vec![], 1000.0),
-                departure_vel: DVec2::ZERO,
-                orbital_vel: DVec2::ZERO,
-                arrival_pos: DVec2::ZERO,
-                via_bodies: vec![],
-                burns: vec![],
-                fuel_per_burn: vec![],
-                burn_fractions: vec![],
-            },
-            fuel_cost: 50.0,
-            refuel_cost: 25.0,
-        };
-        let hop_b = RouteHop {
-            body_idx: inhabited[2],
-            departure_time: 1000.0,
-            arrival_time: 2000.0,
-            transfer: hop_a.transfer.clone(),
-            fuel_cost: 50.0,
-            refuel_cost: 25.0,
-        };
-        let hop_c = RouteHop {
-            body_idx: inhabited[3 % inhabited.len()],
-            departure_time: 2000.0,
-            arrival_time: 3000.0,
-            transfer: hop_a.transfer.clone(),
-            fuel_cost: 50.0,
-            refuel_cost: 25.0,
-        };
-        g.planned_route = Some(Route::from_remaining(vec![hop_a, hop_b, hop_c]));
-        g.fastest_route = g.planned_route.clone();
-        g.cheapest_route = g.planned_route.clone();
-        // Advance to first hop — should leave remaining hops
-        g.advance_route(inhabited[1]);
-        assert!(g.planned_route.is_some());
-        let remaining = g.planned_route.as_ref().unwrap().hops.len();
-        assert_eq!(remaining, 2);
-    }
-
-    #[test]
-    fn select_destination_no_affordable_with_route_found() {
-        let mut g = setup_transit_game();
-        // Zero fuel → all direct transfers unaffordable
-        g.ship.fuel = 0.0;
-        let inhabited = g.system.inhabited_indices();
-        let from = g.docked_at.unwrap();
-        // Pick a nearby destination (second inhabited body)
-        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        g.select_destination(dest);
-        g.wait_for_workers();
-        // affordable==0 → plan_route called, route notification emitted
-        assert!(g.planned_route.is_some());
-    }
-
-    #[test]
-    fn route_cheapest_metric() {
-        use crate::route::find_route;
-        // Use simple system — 3 bodies, route planning is instant
-        let g = setup_transit_game();
-        let inhabited = g.system.inhabited_indices();
-        let from = g.docked_at.unwrap();
-        let dest = *inhabited.iter().rev().find(|&&i| i != from).unwrap();
-        let _route = find_route(&g.system, &g.ship, from, dest, g.time, RouteMetric::Cheapest);
-    }
-
-    #[test]
     fn update_time_advances() {
         let mut g = test_game();
         g.paused = false;
@@ -2353,5 +2104,67 @@ mod tests {
     fn navcomputer_field_none_on_new_game() {
         let g = test_game();
         assert!(g.navcomputer.is_none());
+    }
+
+    #[test]
+    fn selected_for_budget_binary_search() {
+        let mk = |fuel: f64| -> TransferOption {
+            TransferOption {
+                label: String::new(),
+                delta_v: 100.0,
+                fuel_required: fuel,
+                travel_time: 1000.0,
+                wait_time: 0.0,
+                affordable: true,
+                trajectory: crate::transfer::Trajectory::from_waypoints(vec![DVec2::ZERO], 1.0),
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::ZERO,
+                via_bodies: vec![],
+                burns: vec![],
+                fuel_per_burn: vec![],
+                burn_fractions: vec![],
+            }
+        };
+        let options = vec![mk(100.0), mk(200.0), mk(300.0), mk(400.0)];
+        assert_eq!(Game::selected_for_budget(&options, 50.0), 0);
+        assert_eq!(Game::selected_for_budget(&options, 100.0), 0);
+        assert_eq!(Game::selected_for_budget(&options, 250.0), 1);
+        assert_eq!(Game::selected_for_budget(&options, 400.0), 3);
+        assert_eq!(Game::selected_for_budget(&options, 999.0), 3);
+        assert_eq!(Game::selected_for_budget(&[], 100.0), 0);
+    }
+
+    #[test]
+    fn update_fuel_slider_clamps_and_selects() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        setup_game_in_transfer_select(&mut g, dest);
+
+        // Slider should start at fuel_min
+        if let GameState::TransferSelect { fuel_slider, fuel_min, .. } = g.state {
+            assert!((fuel_slider - fuel_min).abs() < 0.01);
+        }
+
+        // Update slider above max should clamp
+        g.update_fuel_slider(f64::MAX);
+        if let GameState::TransferSelect { fuel_slider, fuel_max, .. } = g.state {
+            assert!((fuel_slider - fuel_max).abs() < 0.01);
+        }
+
+        // Update slider below min should clamp
+        g.update_fuel_slider(-1.0);
+        if let GameState::TransferSelect { fuel_slider, fuel_min, .. } = g.state {
+            assert!((fuel_slider - fuel_min).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn update_fuel_slider_noop_when_docked() {
+        let mut g = test_game();
+        g.update_fuel_slider(100.0); // should not panic
+        assert!(matches!(g.state, GameState::Docked));
     }
 }

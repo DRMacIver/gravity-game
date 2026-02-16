@@ -254,68 +254,6 @@ fn draw_suggestions_panel(game: &Game) {
     bold_text("[Esc] Close  [1-9] Select", px + 8.0, y + 10.0, FONT_BODY, DIM_TEXT);
 }
 
-fn draw_route_panel(game: &mut Game, input: &InputState) {
-    let Some(route) = &game.planned_route else {
-        return;
-    };
-    if route.hops.is_empty() {
-        return;
-    }
-
-    // Draw below the suggestions panel or at the bottom-left area
-    let mut y = 5.0;
-    let hop_count = route.hops.len();
-    let panel_h = (hop_count as f32).mul_add(30.0, 110.0);
-    let panel_w = 300.0;
-    draw_panel_bg(5.0, y, panel_w, panel_h, "ROUTE PLAN");
-    y += 30.0;
-
-    // Clone data to avoid borrow issues
-    let hops_data: Vec<(usize, f64, f64)> =
-        route.hops.iter().map(|h| (h.body_idx, h.transfer.travel_time, h.fuel_cost)).collect();
-    let total_time = route.total_time;
-    let total_credit_cost = route.total_credit_cost;
-
-    // Also show cheapest if different
-    let show_alt = game.cheapest_route.as_ref().is_some_and(|c| {
-        c.hops.len() != hop_count || (c.total_fuel_cost - route.total_fuel_cost).abs() > 1.0
-    });
-
-    for (i, &(body_idx, travel_time, fuel_cost)) in hops_data.iter().enumerate() {
-        let name = &game.system.bodies[body_idx].name;
-        let time_str = Game::format_time(travel_time);
-        bold_text(
-            &format!("{}. {name} ({time_str}, {fuel_cost:.0}kg)", i + 1),
-            13.0,
-            y + 16.0,
-            FONT_BODY,
-            TEXT,
-        );
-        y += 30.0;
-    }
-
-    let total_str = Game::format_time(total_time);
-    bold_text(
-        &format!("Total: {total_str}, {total_credit_cost:.0} cr"),
-        13.0,
-        y + 16.0,
-        FONT_BODY,
-        BRIGHT,
-    );
-    y += 26.0;
-
-    if show_alt && simple_button(13.0, y, 130.0, 24.0, "Use cheapest", input) {
-        game.planned_route = game.cheapest_route.clone();
-    }
-
-    y += 30.0;
-    if simple_button(13.0, y, 130.0, 24.0, "Clear route", input) {
-        game.planned_route = None;
-        game.fastest_route = None;
-        game.cheapest_route = None;
-    }
-}
-
 fn draw_suggestions_trajectories(game: &Game) {
     if !game.show_suggestions || game.suggested_transfers.is_empty() {
         return;
@@ -427,7 +365,10 @@ fn handle_input(game: &mut Game, input: &InputState) {
     }
 
     // Left mouse button drag-to-pan / click
-    if input.is_mouse_button_pressed(MouseButton::Left) {
+    // Don't start drag when clicking on the right-side panel (slider, buttons)
+    let panel_x = sw - PANEL_W - 5.0;
+    let on_panel = mx >= panel_x && !matches!(game.state, GameState::Docked);
+    if input.is_mouse_button_pressed(MouseButton::Left) && !on_panel {
         game.drag.start = Some((mx, my));
         game.drag.dragging = false;
     }
@@ -451,7 +392,6 @@ fn handle_input(game: &mut Game, input: &InputState) {
                 let bar_y = sh - 28.0 - ACTION_BAR_H;
                 let click_on_bar = sy >= bar_y && matches!(game.state, GameState::Docked);
                 // Don't process clicks on the right-side panel during transfer/transit
-                let panel_x = sw - PANEL_W - 5.0;
                 let click_on_panel = sx >= panel_x && !matches!(game.state, GameState::Docked);
                 if !click_on_bar && !click_on_panel {
                     // Double-click on a body → follow it
@@ -710,19 +650,6 @@ fn draw_system_map(game: &mut Game) {
     // Draw highlight trajectory (event/mission destination preview)
     if !game.highlight_trajectory.is_empty() {
         draw_trajectory(&game.highlight_trajectory, game, WARNING);
-    }
-
-    // Draw planned route hops
-    if let Some(route) = &game.planned_route {
-        let route_color = Color::new(1.0, 0.8, 0.0, 0.4);
-        for hop in &route.hops {
-            draw_trajectory(hop.transfer.trajectory.waypoints(), game, route_color);
-            draw_burn_markers(&hop.transfer.burns, game);
-            // Draw marker at intermediate stop
-            let stop_pos = game.timeline.body_position(hop.body_idx, game.time);
-            let (sx, sy) = game.camera.world_to_screen(stop_pos, sw, sh);
-            draw_circle_lines(sx, sy, 8.0, 1.5, WARNING);
-        }
     }
 }
 
@@ -1011,23 +938,22 @@ fn simple_button(x: f32, y: f32, w: f32, h: f32, label: &str, input: &InputState
 }
 
 fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState) {
-    // We need to extract the data we need before mutably borrowing game
-    let (to, selected, options_data) = match &game.state {
-        GameState::TransferSelect { to, options, selected, .. } => {
-            let data: Vec<(String, f64, f64, f64, f64, bool)> = options
+    // Extract data before mutably borrowing game
+    let (to, selected, fuel_slider, fuel_min, fuel_max, options_data) = match &game.state {
+        GameState::TransferSelect {
+            to,
+            options,
+            selected,
+            fuel_slider,
+            fuel_min,
+            fuel_max,
+            ..
+        } => {
+            let data: Vec<(f64, f64, f64, f64, bool)> = options
                 .iter()
-                .map(|o| {
-                    (
-                        o.label.clone(),
-                        o.delta_v,
-                        o.travel_time,
-                        o.wait_time,
-                        o.fuel_required,
-                        o.affordable,
-                    )
-                })
+                .map(|o| (o.delta_v, o.travel_time, o.wait_time, o.fuel_required, o.affordable))
                 .collect();
-            (*to, *selected, data)
+            (*to, *selected, *fuel_slider, *fuel_min, *fuel_max, data)
         }
         _ => unreachable!("draw_transfer_select_ui called outside TransferSelect"),
     };
@@ -1074,80 +1000,176 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
         return;
     }
 
-    for (i, (label, dv, travel_time, wait_time, fuel_req, affordable)) in
-        options_data.iter().enumerate()
-    {
-        if y > 5.0 + panel_h - 30.0 {
-            break;
+    // No options at all (not loading)
+    if options_data.is_empty() {
+        bold_text("Transfer not available", px + 8.0, y + 20.0, FONT_HEADING, DANGER);
+        y += 36.0;
+        if simple_button(px + 8.0, y, PANEL_W - 16.0, 30.0, "CANCEL [Esc]", input) {
+            game.cancel_transfer();
         }
-        let is_selected = i == selected;
-        let color = if !affordable {
-            DANGER
-        } else if is_selected {
-            BRIGHT
-        } else {
-            TEXT
-        };
-
-        let marker = if is_selected { ">" } else { " " };
-        let wait_str = if *wait_time > 86_400.0 {
-            format!("  wait: {}", Game::format_time(*wait_time))
-        } else {
-            String::new()
-        };
-        bold_text(
-            &format!("{marker} {label}{wait_str}"),
-            px + 8.0,
-            y + 18.0,
-            FONT_INTRO_BODY,
-            color,
-        );
-        let total_time = travel_time + wait_time;
-        bold_text(
-            &format!(
-                "  dv: {}  time: {}",
-                Game::format_delta_v(*dv),
-                Game::format_time(total_time),
-            ),
-            px + 8.0,
-            y + 36.0,
-            FONT_BODY,
-            if *affordable { DIM_TEXT } else { DANGER },
-        );
-        let fuel_color = if *affordable { BRIGHT } else { DANGER };
-        bold_text(
-            &format!("  Fuel: {fuel_req:.0} / {:.0} kg", game.ship.fuel),
-            px + 8.0,
-            y + 52.0,
-            FONT_BODY,
-            fuel_color,
-        );
-
-        // Click to select
-        if input.is_mouse_button_pressed(MouseButton::Left) {
-            let (mx, my) = input.mouse_position();
-            if mx >= px && mx <= px + PANEL_W && my >= y && my <= y + 60.0 {
-                if let GameState::TransferSelect { ref mut selected, .. } = game.state {
-                    *selected = i;
-                }
-            }
-        }
-
-        y += 64.0;
+        return;
     }
 
-    // Launch button
-    y += 5.0;
-    let can_launch =
-        options_data.get(selected).is_some_and(|(_, _, _, _, _, affordable)| *affordable);
+    // --- Fuel slider ---
+    let slider_x = px + 8.0;
+    let slider_w = PANEL_W - 16.0;
+    let slider_h = 20.0;
+    let slider_y = y;
+
+    // Labels
+    bold_text("Economy", slider_x, slider_y + 12.0, FONT_SMALL, DIM_TEXT);
+    bold_text("Fast", slider_x + slider_w - 28.0, slider_y + 12.0, FONT_SMALL, DIM_TEXT);
+    y += 16.0;
+
+    // Track (thin horizontal line)
+    let track_y = y + slider_h / 2.0;
+    draw_line(slider_x, track_y, slider_x + slider_w, track_y, 2.0, BORDER);
+
+    // Handle position — guard against fuel_min > fuel_max
+    let slider_lo = fuel_min.min(fuel_max);
+    let slider_hi = fuel_min.max(fuel_max);
+    let fuel_range = (slider_hi - slider_lo).max(1.0);
+    let slider_frac = ((fuel_slider - slider_lo) / fuel_range).clamp(0.0, 1.0) as f32;
+    let handle_x = slider_frac.mul_add(slider_w, slider_x);
+    let handle_w = 12.0_f32;
+    let handle_h = slider_h;
+    draw_rectangle(handle_x - handle_w / 2.0, y, handle_w, handle_h, BRIGHT);
+
+    // Value label above handle
+    bold_text(&format!("{fuel_slider:.0} kg"), handle_x - 20.0, y - 2.0, FONT_SMALL, TEXT);
+
+    // Mouse interaction: click/drag on slider bar
+    if input.is_mouse_button_down(MouseButton::Left) {
+        let (mx, my) = input.mouse_position();
+        if mx >= slider_x
+            && mx <= slider_x + slider_w
+            && my >= y - 10.0
+            && my <= y + slider_h + 10.0
+        {
+            let frac = ((mx - slider_x) / slider_w).clamp(0.0, 1.0);
+            let new_fuel = f64::from(frac).mul_add(fuel_range, fuel_min);
+            game.update_fuel_slider(new_fuel);
+        }
+    }
+    y += slider_h + 8.0;
+
+    // --- Selected option stats ---
+    if let Some(&(dv, travel_time, wait_time, fuel_req, affordable)) = options_data.get(selected) {
+        let total_time = travel_time + wait_time;
+        let color = if affordable { BRIGHT } else { DANGER };
+        let detail_color = if affordable { DIM_TEXT } else { DANGER };
+
+        bold_text(
+            &format!("Time: {}", Game::format_time(total_time)),
+            px + 8.0,
+            y + 14.0,
+            FONT_BODY,
+            color,
+        );
+        y += 18.0;
+        bold_text(
+            &format!("Delta-v: {}", Game::format_delta_v(dv)),
+            px + 8.0,
+            y + 14.0,
+            FONT_BODY,
+            detail_color,
+        );
+        y += 18.0;
+        bold_text(
+            &format!("Fuel: {fuel_req:.0} / {:.0} kg", game.ship.fuel),
+            px + 8.0,
+            y + 14.0,
+            FONT_BODY,
+            color,
+        );
+        y += 18.0;
+        if wait_time > 86_400.0 {
+            bold_text(
+                &format!("Wait: {}", Game::format_time(wait_time)),
+                px + 8.0,
+                y + 14.0,
+                FONT_SMALL,
+                DIM_TEXT,
+            );
+            y += 16.0;
+        }
+    }
+    y += 4.0;
+
+    // --- Fuel-vs-time chart ---
+    let chart_x = px + 8.0;
+    let chart_w = PANEL_W - 16.0;
+    let chart_h = 80.0;
+    let chart_y = y;
+
+    // Chart background
+    draw_rectangle(chart_x, chart_y, chart_w, chart_h, Color::new(0.0, 0.05, 0.02, 1.0));
+    draw_rectangle_lines(chart_x, chart_y, chart_w, chart_h, 1.0, BORDER);
+
+    if options_data.len() > 1 {
+        // Find data ranges
+        let fuel_min_data = options_data.iter().map(|o| o.3).fold(f64::INFINITY, f64::min);
+        let fuel_max_data = options_data.iter().map(|o| o.3).fold(f64::NEG_INFINITY, f64::max);
+        let time_min_data = options_data.iter().map(|o| o.1 + o.2).fold(f64::INFINITY, f64::min);
+        let time_max_data =
+            options_data.iter().map(|o| o.1 + o.2).fold(f64::NEG_INFINITY, f64::max);
+
+        let fuel_data_range = (fuel_max_data - fuel_min_data).max(1.0);
+        let time_data_range = (time_max_data - time_min_data).max(1.0);
+        let margin = 4.0;
+
+        // Plot each frontier point
+        for (i, &(_, travel_time, wait_time, fuel_req, _)) in options_data.iter().enumerate() {
+            let fx = ((fuel_req - fuel_min_data) / fuel_data_range) as f32;
+            let fy = 1.0 - ((travel_time + wait_time - time_min_data) / time_data_range) as f32;
+            let dot_x = fx.mul_add(2.0f32.mul_add(-margin, chart_w), chart_x + margin);
+            let dot_y = fy.mul_add(2.0f32.mul_add(-margin, chart_h), chart_y + margin);
+
+            let dot_color = if i == selected { BRIGHT } else { DIM_TEXT };
+            let dot_r = if i == selected { 4.0 } else { 2.0 };
+            draw_circle(dot_x, dot_y, dot_r, dot_color);
+        }
+
+        // Vertical slider line
+        let slider_chart_x =
+            slider_frac.mul_add(2.0f32.mul_add(-margin, chart_w), chart_x + margin);
+        draw_line(
+            slider_chart_x,
+            chart_y + 2.0,
+            slider_chart_x,
+            chart_y + chart_h - 2.0,
+            1.0,
+            BORDER,
+        );
+
+        // Axis labels
+        bold_text(
+            &format!("{fuel_min_data:.0}"),
+            chart_x + 2.0,
+            chart_y + chart_h + 12.0,
+            FONT_SMALL,
+            DIM_TEXT,
+        );
+        bold_text(
+            &format!("{fuel_max_data:.0} kg"),
+            chart_x + chart_w - 40.0,
+            chart_y + chart_h + 12.0,
+            FONT_SMALL,
+            DIM_TEXT,
+        );
+    } else {
+        bold_text("Single option", chart_x + 4.0, chart_y + chart_h / 2.0, FONT_SMALL, DIM_TEXT);
+    }
+    y += chart_h + 18.0;
+
+    // --- LAUNCH / not enough fuel ---
+    let can_launch = options_data.get(selected).is_some_and(|&(_, _, _, _, affordable)| affordable);
     if can_launch {
         if simple_button(px + 8.0, y, PANEL_W - 16.0, 30.0, "LAUNCH [Enter]", input) {
             game.launch_transfer();
         }
     } else {
-        // Show how much more fuel is needed
-        let fuel_needed =
-            options_data.get(selected).map_or(0.0, |(_, _, _, _, fuel_req, _)| *fuel_req);
+        let fuel_needed = options_data.get(selected).map_or(0.0, |&(_, _, _, f, _)| f);
         let gap = (fuel_needed - game.ship.fuel).max(0.0);
         if gap > 0.0 {
             bold_text(
@@ -1424,7 +1446,6 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     draw_ui(game, input);
     if game.navcomputer.is_none() {
         draw_suggestions_panel(game);
-        draw_route_panel(game, input);
     }
     draw_notifications(game);
     draw_hud(game);

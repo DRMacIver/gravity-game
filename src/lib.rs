@@ -221,13 +221,13 @@ pub mod test_harness {
     pub use crate::input_state::InputState;
     pub use crate::orbit::AU;
     pub use crate::orrery::Orrery;
-    pub use crate::planner::{plan_route, PlannerConfig};
+    pub use crate::planner::{plan_route, porkchop_pipeline, PlannerConfig};
+    pub use crate::planner_types::{PorkChopPoint, ZemResult};
     pub use crate::render::{
         drain_text_rects, draw_arrowhead, draw_scenario_list, gravity_color, init_font,
         menu_button, run_game_frame, set_collect_text_rects, text_width, wrap_text, FrameResult,
         ScenarioListResult,
     };
-    pub use crate::route::{Route, RouteHop};
     pub use crate::scenario::{scenarios, Scenario};
     pub use crate::ship::ShipConfig;
     pub use crate::timeline::WorldTimeline;

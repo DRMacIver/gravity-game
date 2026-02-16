@@ -1673,6 +1673,215 @@ pub fn quick_transfer_cost(
     Some((travel_time + base_wait, fuel_required, affordable))
 }
 
+// ============================================================================
+// Pork Chop Scan Pipeline (dense Lambert grid → Pareto → ZEM correction)
+// ============================================================================
+
+use crate::planner_types::PorkChopPoint;
+
+/// Dense Lambert grid scan over (departure time, arrival time).
+///
+/// Evaluates `n_depart × n_arrive` Lambert solutions. Departure window
+/// covers one orbital period of the departure body; arrival window spans
+/// 0.5× to 3× Hohmann transfer time.
+#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+pub fn porkchop_scan(
+    system: &SolarSystem,
+    ship: &Ship,
+    from_idx: usize,
+    to_idx: usize,
+    t_now: f64,
+    config: &PlannerConfig,
+) -> Vec<PorkChopPoint> {
+    use crate::transfer::solve_lambert_fast;
+
+    let r1 = system.approx_star_distance(from_idx).max(1.0);
+    let r2 = system.approx_star_distance(to_idx).max(1.0);
+    let a_transfer = (r1 + r2) / 2.0;
+    let hohmann_time = PI * (a_transfer.powi(3) / (G * system.star_mass)).sqrt();
+
+    // Departure window: [t_now, t_now + P_from] where P_from is departure body's period
+    let p_from = system.bodies[from_idx].orbit.as_ref().map_or(hohmann_time, |o| o.period);
+    let t_dep_min = t_now;
+    let t_dep_max = t_now + p_from;
+
+    // Arrival window: [t_now + 0.5*hohmann, t_now + 3*hohmann]
+    let t_arr_min = t_now + hohmann_time * 0.5;
+    let t_arr_max = t_now + hohmann_time * 3.0;
+
+    let n_dep = config.n_depart;
+    let n_arr = config.n_arrive;
+    let escape_dv = escape_delta_v(system, from_idx);
+    let capture_dv = escape_delta_v(system, to_idx);
+
+    let mut points = Vec::with_capacity(n_dep * n_arr);
+
+    for d in 0..n_dep {
+        let t_dep = t_dep_min + (t_dep_max - t_dep_min) * d as f64 / n_dep.max(1) as f64;
+        let ship_pos = system.body_position(from_idx, t_dep);
+        let ship_vel = departure_velocity(system, from_idx, t_dep);
+
+        for a in 0..n_arr {
+            let t_arr = t_arr_min + (t_arr_max - t_arr_min) * (a as f64 + 1.0) / n_arr as f64;
+            let tof = t_arr - t_dep;
+            if tof < config.min_tof {
+                continue;
+            }
+
+            let target_pos = system.body_position(to_idx, t_arr);
+            let Some((v_dep, v_arr)) =
+                solve_lambert_fast(system.star_mass, ship_pos, target_pos, tof)
+            else {
+                continue;
+            };
+
+            let dv_departure = (v_dep - ship_vel).length() + escape_dv;
+            let target_vel = departure_velocity(system, to_idx, t_arr);
+            let dv_arrival = (v_arr - target_vel).length() + capture_dv;
+            let dv_total = dv_departure + dv_arrival;
+
+            let fuel_required = ship.fuel_for_delta_v(dv_total);
+            // Skip points needing > 1.5× ship fuel
+            if fuel_required > ship.fuel * 1.5 {
+                continue;
+            }
+
+            points.push(PorkChopPoint {
+                t_dep,
+                t_arr,
+                dv_departure,
+                dv_arrival,
+                dv_total,
+                fuel_required,
+                v_lambert_dep: v_dep,
+                ship_vel,
+                target_pos,
+                target_vel,
+            });
+        }
+    }
+
+    points
+}
+
+/// Extract Pareto-optimal indices from pork chop scan points.
+///
+/// Pareto frontier in (fuel, elapsed time) space. Returns
+/// indices sorted by fuel ascending.
+fn extract_pareto(points: &[PorkChopPoint], t_now: f64) -> Vec<usize> {
+    let mut frontier = ParetoFrontier::new();
+    let mut indexed: Vec<(usize, f64, f64)> =
+        points.iter().enumerate().map(|(i, p)| (i, p.fuel_required, p.t_arr - t_now)).collect();
+    indexed.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut pareto_indices = Vec::new();
+    for (orig_idx, fuel, elapsed) in &indexed {
+        if frontier.add(*fuel, *elapsed) {
+            pareto_indices.push(*orig_idx);
+        }
+    }
+
+    pareto_indices
+}
+
+/// Full pork chop scan pipeline: scan → Pareto → ZEM correct → `TransferOption`s.
+///
+/// Returns transfer options sorted by `fuel_required` ascending, forming
+/// the Pareto frontier that the fuel slider navigates.
+#[allow(clippy::too_many_arguments)]
+pub fn porkchop_pipeline(
+    system: &SolarSystem,
+    ship: &Ship,
+    from_idx: usize,
+    to_idx: usize,
+    t_now: f64,
+    config: &PlannerConfig,
+) -> Vec<TransferOption> {
+    let points = porkchop_scan(system, ship, from_idx, to_idx, t_now, config);
+    let pareto_indices = extract_pareto(&points, t_now);
+    if pareto_indices.is_empty() {
+        return vec![];
+    }
+
+    // Precompute ephemeris covering the full transfer window
+    let max_arrival = pareto_indices.iter().map(|&i| points[i].t_arr).fold(t_now, f64::max);
+    let phase5_dt = config.ephemeris_dt.max(604_800.0);
+    let cache = EphemerisCache::precompute_gravity_only(system, t_now, max_arrival, phase5_dt);
+
+    let escape_dv_val = escape_delta_v(system, from_idx);
+    let capture_dv_val = escape_delta_v(system, to_idx);
+    let prop_dt = config.propagation_dt;
+
+    let mut options: Vec<TransferOption> = pareto_indices
+        .iter()
+        .filter_map(|&idx| {
+            let point = &points[idx];
+            let zem = cache.zem_correct(from_idx, to_idx, point, prop_dt, prop_dt * 6.0);
+
+            let travel_time = point.t_arr - point.t_dep;
+            let wait_time = point.t_dep - t_now;
+            let arrival_pos = cache.body_position_at(to_idx, point.t_arr);
+
+            // Total dv includes escape/capture
+            let dv = (zem.total_dv + escape_dv_val + capture_dv_val).max(100.0);
+            let fuel_required = ship.fuel_for_delta_v(dv);
+            let affordable = fuel_required <= ship.fuel;
+
+            let trajectory = Trajectory::from_waypoints(zem.waypoints, travel_time);
+
+            // Fail-fast: verify endpoint near destination
+            let endpoint = trajectory.endpoint();
+            let endpoint_error = endpoint.distance(arrival_pos);
+            let body_r = arrival_pos.length().max(1.0);
+            let error_ratio = endpoint_error / body_r;
+            (error_ratio < 0.15).then_some(())?;
+
+            let dep_pos = cache.body_position_at(from_idx, point.t_dep);
+            let dep_vel = point.v_lambert_dep;
+            let dep_orbital_vel = point.ship_vel;
+            let departure_dv = (dep_vel - dep_orbital_vel).length();
+
+            let burn_markers = vec![
+                crate::transfer::BurnMarker { position: dep_pos, dv_vector: zem.departure_burn },
+                crate::transfer::BurnMarker {
+                    position: trajectory.endpoint(),
+                    dv_vector: DVec2::ZERO, // arrival burn direction not critical for rendering
+                },
+            ];
+            let fuel_per_burn = ship.fuel_per_burn_sequence(&[departure_dv, zem.arrival_dv]);
+
+            Some(TransferOption {
+                label: String::new(),
+                delta_v: dv,
+                travel_time,
+                wait_time,
+                fuel_required,
+                affordable,
+                trajectory,
+                departure_vel: dep_vel,
+                orbital_vel: dep_orbital_vel,
+                arrival_pos,
+                via_bodies: vec![],
+                burns: burn_markers,
+                fuel_per_burn,
+                burn_fractions: vec![0.0, 1.0],
+            })
+        })
+        .collect();
+
+    // Sort by fuel ascending (natural Pareto order for slider)
+    options.sort_by(|a, b| {
+        a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    // Assign labels — cheapest to most expensive
+    for (i, opt) in options.iter_mut().enumerate() {
+        opt.label = format!("Option {}", i + 1);
+    }
+
+    options
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2987,5 +3196,125 @@ mod tests {
         let vel = nbody_velocity(&cache, &system, 2, 0.0);
         assert!(vel.length() > 0.0);
         assert!(vel.x.is_finite());
+    }
+
+    // ========================================================================
+    // Pork Chop Scan tests
+    // ========================================================================
+
+    #[test]
+    fn test_porkchop_scan_returns_points() {
+        let system = simple_system();
+        let ship = Ship::new_from_config(&crate::ship::ShipConfig {
+            engine_level: 3,
+            fuel_fraction: 1.0,
+            fuel_tank_level: 4,
+        });
+        let config = coverage_config();
+        let points = porkchop_scan(&system, &ship, 1, 2, 0.0, &config);
+        assert!(!points.is_empty());
+        for p in &points {
+            assert!(p.dv_total > 0.0);
+            assert!(p.fuel_required > 0.0);
+            assert!(p.t_arr > p.t_dep);
+        }
+    }
+
+    #[test]
+    fn test_porkchop_scan_empty_for_impossible() {
+        let system = simple_system();
+        // Ship with essentially no fuel
+        let mut ship = Ship::new_starter();
+        ship.fuel = 0.001;
+        let config = coverage_config();
+        let points = porkchop_scan(&system, &ship, 1, 2, 0.0, &config);
+        assert!(points.is_empty());
+    }
+
+    #[test]
+    fn test_extract_pareto_basic() {
+        let points = vec![
+            PorkChopPoint {
+                t_dep: 0.0,
+                t_arr: 100.0,
+                dv_departure: 10.0,
+                dv_arrival: 5.0,
+                dv_total: 15.0,
+                fuel_required: 50.0,
+                v_lambert_dep: DVec2::ZERO,
+                ship_vel: DVec2::ZERO,
+                target_pos: DVec2::ZERO,
+                target_vel: DVec2::ZERO,
+            },
+            PorkChopPoint {
+                t_dep: 0.0,
+                t_arr: 200.0,
+                dv_departure: 5.0,
+                dv_arrival: 3.0,
+                dv_total: 8.0,
+                fuel_required: 30.0,
+                v_lambert_dep: DVec2::ZERO,
+                ship_vel: DVec2::ZERO,
+                target_pos: DVec2::ZERO,
+                target_vel: DVec2::ZERO,
+            },
+            PorkChopPoint {
+                t_dep: 0.0,
+                t_arr: 300.0,
+                dv_departure: 20.0,
+                dv_arrival: 10.0,
+                dv_total: 30.0,
+                fuel_required: 100.0,
+                v_lambert_dep: DVec2::ZERO,
+                ship_vel: DVec2::ZERO,
+                target_pos: DVec2::ZERO,
+                target_vel: DVec2::ZERO,
+            },
+        ];
+        let pareto = extract_pareto(&points, 0.0);
+        // Point 2 (fuel=100, time=300) is dominated by point 0 (fuel=50, time=100)
+        // Points 0 and 1 form the frontier (lower fuel=30 but longer time=200)
+        assert!(pareto.len() >= 2);
+        assert!(pareto.contains(&0));
+        assert!(pareto.contains(&1));
+    }
+
+    #[test]
+    fn test_extract_pareto_empty() {
+        let pareto = extract_pareto(&[], 0.0);
+        assert!(pareto.is_empty());
+    }
+
+    #[test]
+    fn test_porkchop_pipeline_returns_options() {
+        let system = simple_system();
+        let ship = Ship::new_from_config(&crate::ship::ShipConfig {
+            engine_level: 3,
+            fuel_fraction: 1.0,
+            fuel_tank_level: 4,
+        });
+        let config = coverage_config();
+        let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config);
+        // Should produce at least one option
+        assert!(!options.is_empty());
+        // Should be sorted by fuel ascending
+        for w in options.windows(2) {
+            assert!(w[0].fuel_required <= w[1].fuel_required + 0.01);
+        }
+        // Each option should have valid trajectory
+        for opt in &options {
+            assert!(opt.travel_time > 0.0);
+            assert!(opt.trajectory.waypoints().len() > 1);
+        }
+    }
+
+    #[test]
+    fn test_porkchop_pipeline_empty_for_impossible() {
+        let system = simple_system();
+        let mut ship = Ship::new_starter();
+        ship.fuel = 0.001;
+        let config = coverage_config();
+        let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config);
+        assert!(options.is_empty());
     }
 }

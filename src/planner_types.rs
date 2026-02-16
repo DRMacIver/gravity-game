@@ -2,6 +2,53 @@ use glam::DVec2;
 
 use crate::transfer::{BurnMarker, Trajectory, TransferOption};
 
+/// A single evaluated point from the pork chop scan.
+///
+/// Contains the Lambert-derived departure/arrival delta-v and fuel cost
+/// for a specific (departure time, arrival time) pair.
+#[derive(Clone, Debug)]
+pub struct PorkChopPoint {
+    /// Departure time (absolute game time in seconds).
+    pub t_dep: f64,
+    /// Arrival time (absolute game time in seconds).
+    pub t_arr: f64,
+    /// Departure delta-v magnitude (including escape).
+    pub dv_departure: f64,
+    /// Arrival delta-v magnitude (including capture).
+    pub dv_arrival: f64,
+    /// Total delta-v (departure + arrival).
+    pub dv_total: f64,
+    /// Fuel required (kg), from Tsiolkovsky equation.
+    pub fuel_required: f64,
+    /// Lambert departure velocity (inertial frame).
+    pub v_lambert_dep: DVec2,
+    /// Ship orbital velocity at departure.
+    pub ship_vel: DVec2,
+    /// Target body position at arrival.
+    pub target_pos: DVec2,
+    /// Target body velocity at arrival.
+    pub target_vel: DVec2,
+}
+
+/// Result of ZEM (Zero-Effort Miss) correction propagation.
+///
+/// Contains the N-body-corrected trajectory and burn data.
+#[derive(Clone, Debug)]
+pub struct ZemResult {
+    /// Trajectory waypoints from Velocity Verlet integration.
+    pub waypoints: Vec<DVec2>,
+    /// Departure burn vector (Lambert departure vel - ship orbital vel).
+    pub departure_burn: DVec2,
+    /// Total delta-v (departure + corrections + arrival).
+    pub total_dv: f64,
+    /// Final position at arrival.
+    pub arrival_pos: DVec2,
+    /// Mid-course correction burns: (time, dv vector).
+    pub correction_burns: Vec<(f64, DVec2)>,
+    /// Arrival delta-v (final vel - target vel).
+    pub arrival_dv: f64,
+}
+
 /// A single impulsive burn at a scheduled time.
 #[derive(Clone, Debug)]
 pub struct PlannedBurn {
@@ -214,5 +261,44 @@ mod tests {
         assert!((cloned.total_time - route.total_time).abs() < f64::EPSILON);
         let debug = format!("{route:?}");
         assert!(debug.contains("PlannerRouteOption"));
+    }
+
+    #[test]
+    fn test_pork_chop_point_clone_debug() {
+        let point = PorkChopPoint {
+            t_dep: 1000.0,
+            t_arr: 5000.0,
+            dv_departure: 300.0,
+            dv_arrival: 200.0,
+            dv_total: 500.0,
+            fuel_required: 150.0,
+            v_lambert_dep: DVec2::new(1000.0, 500.0),
+            ship_vel: DVec2::new(0.0, 30_000.0),
+            target_pos: DVec2::new(1e11, 0.0),
+            target_vel: DVec2::new(0.0, 25_000.0),
+        };
+        let cloned = point.clone();
+        assert!((cloned.t_dep - point.t_dep).abs() < f64::EPSILON);
+        assert!((cloned.dv_total - 500.0).abs() < f64::EPSILON);
+        let debug = format!("{point:?}");
+        assert!(debug.contains("PorkChopPoint"));
+    }
+
+    #[test]
+    fn test_zem_result_clone_debug() {
+        let result = ZemResult {
+            waypoints: vec![DVec2::ZERO, DVec2::new(1e11, 0.0)],
+            departure_burn: DVec2::new(1000.0, 0.0),
+            total_dv: 1500.0,
+            arrival_pos: DVec2::new(1e11, 0.0),
+            correction_burns: vec![(3600.0, DVec2::new(1.0, 0.5))],
+            arrival_dv: 200.0,
+        };
+        let cloned = result.clone();
+        assert_eq!(cloned.waypoints.len(), 2);
+        assert!((cloned.total_dv - 1500.0).abs() < f64::EPSILON);
+        assert_eq!(cloned.correction_burns.len(), 1);
+        let debug = format!("{result:?}");
+        assert!(debug.contains("ZemResult"));
     }
 }
