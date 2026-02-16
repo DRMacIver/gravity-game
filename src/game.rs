@@ -301,36 +301,21 @@ fn transit_time_warp(travel_time: f64) -> f64 {
     (travel_time / real_time).max(1.0)
 }
 
+/// Maximum fuel gap (kg) for the frontier to be considered dense.
+/// Below this threshold, no further gap-filling is needed.
+/// Set to half the slider granularity (1kg) since smaller gaps aren't visible.
+const MAX_FRONTIER_GAP_KG: f64 = 0.5;
+
 /// Returns `true` if the Pareto frontier is dense enough that no further
-/// refinement is needed: every adjacent pair of options differs by at most 1 kg fuel.
+/// refinement is needed: every adjacent pair of options differs by at most
+/// `MAX_FRONTIER_GAP_KG` fuel.
 fn frontier_is_dense(options: &[TransferOption]) -> bool {
     if options.len() < 2 {
         return true;
     }
     for i in 0..options.len() - 1 {
         let gap = (options[i + 1].fuel_required - options[i].fuel_required).abs();
-        if gap > 1.0 {
-            return false;
-        }
-    }
-    true
-}
-
-/// Returns `true` if the fuel gap around `selected` is already ≤ 1 kg
-/// (no room for new Pareto points near the slider position).
-fn local_frontier_dense(options: &[TransferOption], selected: usize) -> bool {
-    let Some(cur) = options.get(selected) else {
-        return true;
-    };
-    if selected > 0 {
-        if let Some(prev) = options.get(selected - 1) {
-            if (cur.fuel_required - prev.fuel_required).abs() > 1.0 {
-                return false;
-            }
-        }
-    }
-    if let Some(next) = options.get(selected + 1) {
-        if (next.fuel_required - cur.fuel_required).abs() > 1.0 {
+        if gap > MAX_FRONTIER_GAP_KG {
             return false;
         }
     }
@@ -1256,14 +1241,6 @@ impl Game {
                 return;
             }
             self.slider_last_moved = None;
-
-            // Skip refinement if local frontier is already dense (≤ 1kg gaps)
-            if let GameState::TransferSelect { ref options, selected, .. } = self.state {
-                if local_frontier_dense(options, selected) {
-                    return;
-                }
-            }
-
             self.spawn_slider_refinement();
             return;
         }
@@ -1280,7 +1257,7 @@ impl Game {
         let (from, to, t_dep, t_arr, p_from) =
             if let GameState::TransferSelect { to, ref options, selected, .. } = self.state {
                 let Some(opt) = options.get(selected) else {
-                    unreachable!();
+                    return;
                 };
                 let from = self.docked_at.unwrap_or(0);
                 let t_dep = self.time + opt.wait_time;
@@ -1811,7 +1788,7 @@ mod tests {
         assert!(transit_time_warp(1e10) >= 1.0);
     }
 
-    // === frontier_is_dense / local_frontier_dense ===
+    // === frontier_is_dense ===
 
     fn make_options_with_times(times: &[f64]) -> Vec<TransferOption> {
         times
@@ -1890,40 +1867,15 @@ mod tests {
 
     #[test]
     fn frontier_dense_boundary() {
-        // Gap of exactly 1.0 → dense (≤ 1.0)
-        let opts = make_options_with_fuels(&[100.0, 101.0]);
+        // Gap of exactly 0.5 → dense (≤ MAX_FRONTIER_GAP_KG)
+        let opts = make_options_with_fuels(&[100.0, 100.5]);
         assert!(frontier_is_dense(&opts));
     }
 
     #[test]
     fn frontier_dense_just_over() {
-        let opts = make_options_with_fuels(&[100.0, 101.1]);
+        let opts = make_options_with_fuels(&[100.0, 100.6]);
         assert!(!frontier_is_dense(&opts));
-    }
-
-    #[test]
-    fn local_frontier_dense_middle() {
-        let opts = make_options_with_fuels(&[100.0, 100.5, 101.0]);
-        assert!(local_frontier_dense(&opts, 1));
-    }
-
-    #[test]
-    fn local_frontier_not_dense_before() {
-        let opts = make_options_with_fuels(&[100.0, 200.0, 201.0]);
-        assert!(!local_frontier_dense(&opts, 1));
-    }
-
-    #[test]
-    fn local_frontier_not_dense_after() {
-        let opts = make_options_with_fuels(&[100.0, 101.0, 300.0]);
-        assert!(!local_frontier_dense(&opts, 1));
-    }
-
-    #[test]
-    fn local_frontier_dense_at_edges() {
-        let opts = make_options_with_fuels(&[100.0, 100.5]);
-        assert!(local_frontier_dense(&opts, 0));
-        assert!(local_frontier_dense(&opts, 1));
     }
 
     // === select_trajectory_indices ===
@@ -2119,28 +2071,6 @@ mod tests {
             fuel_max: 101.0,
         };
         g.check_proactive_refine();
-        assert!(g.refine_worker.is_none());
-    }
-
-    #[test]
-    fn skip_refine_local_frontier_dense() {
-        let mut g = test_game();
-        let opts = make_options_with_fuels(&[100.0, 100.5, 101.0]);
-        g.state = GameState::TransferSelect {
-            to: 1,
-            options: opts,
-            selected: 1,
-            computed_at: 0.0,
-            fuel_slider: 100.5,
-            fuel_min: 100.0,
-            fuel_max: 101.0,
-        };
-        // Set debounce timer to past
-        g.slider_last_moved =
-            Some(std::time::Instant::now().checked_sub(std::time::Duration::from_secs(1)).unwrap());
-        g.check_proactive_refine();
-        // Timer should be cleared, no worker spawned
-        assert!(g.slider_last_moved.is_none());
         assert!(g.refine_worker.is_none());
     }
 
@@ -2911,7 +2841,7 @@ mod tests {
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        // Need options with fuel gaps > 1kg so local_frontier_dense returns false
+        // Need options with fuel gaps > 0.5kg so frontier_is_dense returns false
         let opts = make_options_with_times(&[10_000.0, 100_000.0]);
         g.state = GameState::TransferSelect {
             to: dest,
