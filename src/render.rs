@@ -303,22 +303,30 @@ fn handle_input(game: &mut Game, input: &InputState) {
     let pan_speed = game.camera.zoom * 400.0;
     let dt = f64::from(input.frame_time());
     let in_transfer_select = matches!(game.state, GameState::TransferSelect { .. });
-    if input.is_key_down(KeyCode::W) || (!in_transfer_select && input.is_key_down(KeyCode::Up)) {
+    // Ignore WASD/arrow panning when modifier keys are held (e.g. Cmd-Shift-S for screenshot)
+    let no_mod = !input.has_modifier();
+    if no_mod
+        && (input.is_key_down(KeyCode::W)
+            || (!in_transfer_select && input.is_key_down(KeyCode::Up)))
+    {
         game.camera.clear_zoom_anchor();
         game.camera_follow = None;
         game.camera.center.y += pan_speed * dt;
     }
-    if input.is_key_down(KeyCode::S) || (!in_transfer_select && input.is_key_down(KeyCode::Down)) {
+    if no_mod
+        && (input.is_key_down(KeyCode::S)
+            || (!in_transfer_select && input.is_key_down(KeyCode::Down)))
+    {
         game.camera.clear_zoom_anchor();
         game.camera_follow = None;
         game.camera.center.y -= pan_speed * dt;
     }
-    if input.is_key_down(KeyCode::A) || input.is_key_down(KeyCode::Left) {
+    if no_mod && (input.is_key_down(KeyCode::A) || input.is_key_down(KeyCode::Left)) {
         game.camera.clear_zoom_anchor();
         game.camera_follow = None;
         game.camera.center.x -= pan_speed * dt;
     }
-    if input.is_key_down(KeyCode::D) || input.is_key_down(KeyCode::Right) {
+    if no_mod && (input.is_key_down(KeyCode::D) || input.is_key_down(KeyCode::Right)) {
         game.camera.clear_zoom_anchor();
         game.camera_follow = None;
         game.camera.center.x += pan_speed * dt;

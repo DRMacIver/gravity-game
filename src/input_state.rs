@@ -50,8 +50,12 @@ const CHECKED_KEYS: &[KeyCode] = &[
     KeyCode::Key9,
     KeyCode::N,
     KeyCode::C,
+    KeyCode::LeftShift,
+    KeyCode::RightShift,
     KeyCode::LeftControl,
     KeyCode::RightControl,
+    KeyCode::LeftSuper,
+    KeyCode::RightSuper,
     KeyCode::F5,
     KeyCode::Backspace,
     KeyCode::Delete,
@@ -138,6 +142,17 @@ impl InputState {
 
     pub fn typed_chars(&self) -> &[char] {
         &self.typed_chars
+    }
+
+    /// Returns true if any modifier key (Shift, Ctrl, Cmd/Super) is held.
+    /// Used to suppress WASD panning during system shortcuts like Cmd-Shift-S.
+    pub fn has_modifier(&self) -> bool {
+        self.keys_down.contains(&KeyCode::LeftShift)
+            || self.keys_down.contains(&KeyCode::RightShift)
+            || self.keys_down.contains(&KeyCode::LeftControl)
+            || self.keys_down.contains(&KeyCode::RightControl)
+            || self.keys_down.contains(&KeyCode::LeftSuper)
+            || self.keys_down.contains(&KeyCode::RightSuper)
     }
 
     // Builder methods for tests
@@ -283,5 +298,35 @@ mod tests {
     fn test_typed_chars_empty_by_default() {
         let input = InputState::empty(0.016);
         assert!(input.typed_chars().is_empty());
+    }
+
+    #[test]
+    fn test_has_modifier_empty() {
+        let input = InputState::empty(0.016);
+        assert!(!input.has_modifier());
+    }
+
+    #[test]
+    fn test_has_modifier_shift() {
+        let input = InputState::empty(0.016).with_key_down(KeyCode::LeftShift);
+        assert!(input.has_modifier());
+        let input = InputState::empty(0.016).with_key_down(KeyCode::RightShift);
+        assert!(input.has_modifier());
+    }
+
+    #[test]
+    fn test_has_modifier_control() {
+        let input = InputState::empty(0.016).with_key_down(KeyCode::LeftControl);
+        assert!(input.has_modifier());
+        let input = InputState::empty(0.016).with_key_down(KeyCode::RightControl);
+        assert!(input.has_modifier());
+    }
+
+    #[test]
+    fn test_has_modifier_super() {
+        let input = InputState::empty(0.016).with_key_down(KeyCode::LeftSuper);
+        assert!(input.has_modifier());
+        let input = InputState::empty(0.016).with_key_down(KeyCode::RightSuper);
+        assert!(input.has_modifier());
     }
 }
