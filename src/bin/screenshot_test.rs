@@ -1109,12 +1109,12 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     // Click launch button when affordable
     // Layout with settlement+distance+1 option (no separate slider):
     //   header(30) + settlement(20) + distance(18) + sep(10) + stats(54) + gap(4)
-    //   + chart(80) + gap(18) = 234. LAUNCH at y=239, center=254
+    //   + chart(80) + gap(18) + time_slider(48) = 282. LAUNCH at y=287, center=302
     game.ship.fuel = game.ship.fuel_capacity;
     game.docked_at = Some(from);
     set_transfer_select(&mut game, dest);
 
-    let launch_y = 254.0;
+    let launch_y = 302.0;
     let launch_input = InputState::empty(0.016)
         .with_mouse_pos(px + 200.0, launch_y)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -1124,12 +1124,12 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // Click cancel button in transfer select
-    // CANCEL at y=275, center=290
+    // CANCEL at y=323, center=338
     game.cancel_transfer();
     game.docked_at = Some(from);
     set_transfer_select(&mut game, dest);
 
-    let cancel_y = 290.0;
+    let cancel_y = 338.0;
     let cancel_input = InputState::empty(0.016)
         .with_mouse_pos(px + 200.0, cancel_y)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -1137,6 +1137,53 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     run_game_frame(&mut game, &cancel_input);
     capture_screenshot(screenshots, "transfer_cancel_click");
     next_frame().await;
+
+    // Click time slider to set preview_time and show ship marker on trajectory
+    // Time slider track: after chart(80)+gap(18) + label(12) = y=244, track at y=244, height=20
+    game.cancel_transfer();
+    game.docked_at = Some(from);
+    set_transfer_select(&mut game, dest);
+    let ts_y = 256.0; // approximate center of time slider track
+    let ts_input = InputState::empty(0.016)
+        .with_mouse_pos(px + 200.0, ts_y)
+        .with_mouse_btn_down(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &ts_input);
+    assert!(game.preview_time.is_some());
+    capture_screenshot(screenshots, "transfer_time_slider");
+    next_frame().await;
+
+    // Right-click to clear preview_time
+    let right_click = InputState::empty(0.016).with_mouse_btn_pressed(MouseButton::Right);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &right_click);
+    assert!(game.preview_time.is_none());
+    next_frame().await;
+
+    // Time slider with wait_time > 86400 to cover boundary marker
+    {
+        let fp = game.ship_position();
+        let tp = game.system.body_position(dest, game.time);
+        let mut opt_wait = mock_transfer(fp, tp);
+        opt_wait.wait_time = 86_400.0 * 10.0;
+        game.state = GameState::TransferSelect {
+            to: dest,
+            options: vec![opt_wait],
+            selected: 0,
+            computed_at: game.time,
+            fuel_slider: 200.0,
+            fuel_min: 200.0,
+            fuel_max: game.ship.fuel,
+        };
+        // Set preview_time to cover the ship marker in wait phase (before departure)
+        game.preview_time = Some(86_400.0_f64.mul_add(5.0, game.time));
+        clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+        run_game_frame(&mut game, &InputState::empty(0.016));
+        next_frame().await;
+        game.preview_time = None;
+        game.cancel_transfer();
+        game.docked_at = Some(from);
+    }
 
     // "Transfer not available" bottom text: affordable=false but fuel sufficient
     // Covers the else branch in LAUNCH section where gap=0
@@ -1457,9 +1504,9 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     };
     // With no settlement, no distance (no separate slider):
     //   y = 5+30+10 = 45 (header+sep), stats(+54+4)=103, chart(+98)=201
-    //   LAUNCH button at y=201, center=216
+    //   + time_slider(48) = 249. LAUNCH button at y=249, center=264
     let launch_input = InputState::empty(0.016)
-        .with_mouse_pos(px + 200.0, 216.0)
+        .with_mouse_pos(px + 200.0, 264.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &launch_input);
@@ -1476,9 +1523,9 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
         fuel_min: 0.0,
         fuel_max: game.ship.fuel,
     };
-    // Cancel button at y=237, center=252
+    // Cancel button at y=285, center=300
     let cancel_input = InputState::empty(0.016)
-        .with_mouse_pos(px + 200.0, 252.0)
+        .with_mouse_pos(px + 200.0, 300.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &cancel_input);

@@ -281,6 +281,9 @@ pub struct Game {
     pub navcomputer: Option<NavComputerState>,
     /// Whether the pause menu modal is open.
     pub show_pause_menu: bool,
+    /// Preview time for the time slider (nav computer).
+    /// When set, body positions are drawn at this time instead of `self.time`.
+    pub preview_time: Option<f64>,
 }
 
 /// Pick a sensible time warp using logarithmic scaling.
@@ -439,6 +442,7 @@ impl Game {
             slider_last_moved: None,
             navcomputer: None,
             show_pause_menu: false,
+            preview_time: None,
         };
         game.time_warp = game.default_time_warp();
         game
@@ -493,6 +497,7 @@ impl Game {
             slider_last_moved: None,
             navcomputer: None,
             show_pause_menu: false,
+            preview_time: None,
         };
         game.time_warp = game.default_time_warp();
         game
@@ -788,6 +793,7 @@ impl Game {
             self.recompute_worker = None;
             self.refine_worker = None;
             self.slider_last_moved = None;
+            self.preview_time = None;
             // Also close the navcomputer modal (restore camera state)
             if let Some(nc) = self.navcomputer.take() {
                 self.camera = nc.saved_camera;
@@ -851,6 +857,7 @@ impl Game {
             let option = &options[selected];
             if option.affordable {
                 self.navcomputer = None;
+                self.preview_time = None;
                 let from = self.docked_at.unwrap_or(0);
                 let dest_name = self.system.bodies[to].name.clone();
                 let travel_time = option.travel_time;
@@ -1382,6 +1389,12 @@ impl Game {
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+
+    /// Return the time to use for rendering body positions.
+    /// If a preview time is set (time slider active), use that; otherwise use `self.time`.
+    pub fn display_time(&self) -> f64 {
+        self.preview_time.unwrap_or(self.time)
     }
 
     pub fn format_time(seconds: f64) -> String {
@@ -3008,5 +3021,37 @@ mod tests {
         g.check_proactive_refine();
         assert!(g.slider_last_moved.is_none());
         assert!(g.refine_worker.is_none());
+    }
+
+    #[test]
+    fn display_time_uses_preview_when_set() {
+        let mut g = Game::new_simple();
+        assert!((g.display_time() - g.time).abs() < 1e-10);
+        g.preview_time = Some(999_999.0);
+        assert!((g.display_time() - 999_999.0).abs() < 1e-10);
+        g.preview_time = None;
+        assert!((g.display_time() - g.time).abs() < 1e-10);
+    }
+
+    #[test]
+    fn cancel_transfer_clears_preview_time() {
+        let mut g = Game::new_simple();
+        let inhabited = g.system.inhabited_indices();
+        let to = *inhabited.iter().find(|&&i| g.docked_at != Some(i)).unwrap();
+        setup_game_in_transfer_select(&mut g, to);
+        g.preview_time = Some(123_456.0);
+        g.cancel_transfer();
+        assert!(g.preview_time.is_none());
+    }
+
+    #[test]
+    fn launch_transfer_clears_preview_time() {
+        let mut g = Game::new_simple();
+        let inhabited = g.system.inhabited_indices();
+        let to = *inhabited.iter().find(|&&i| g.docked_at != Some(i)).unwrap();
+        setup_game_in_transfer_select(&mut g, to);
+        g.preview_time = Some(123_456.0);
+        g.launch_transfer();
+        assert!(g.preview_time.is_none());
     }
 }

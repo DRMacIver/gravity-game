@@ -281,7 +281,7 @@ fn handle_input(game: &mut Game, input: &InputState) {
         let factor = if scroll > 0.0 { 0.9 } else { 1.0 / 0.9 };
         if let Some(follow) = game.camera_follow {
             let follow_pos = match follow {
-                CameraFollow::Body(idx) => game.timeline.body_position(idx, game.time),
+                CameraFollow::Body(idx) => game.timeline.body_position(idx, game.display_time()),
                 CameraFollow::Ship => game.ship_position(),
             };
             let (fx, fy) = game.camera.world_to_screen(follow_pos, sw, sh);
@@ -439,7 +439,7 @@ fn body_at_screen_pos(game: &Game, mx: f32, my: f32, sw: f32, sh: f32) -> Option
     let mut closest_dist = f64::MAX;
 
     for (i, _body) in game.system.bodies.iter().enumerate() {
-        let pos = game.timeline.body_position(i, game.time);
+        let pos = game.timeline.body_position(i, game.display_time());
         let (bx, by) = game.camera.world_to_screen(pos, sw, sh);
         let screen_dist = (mx - bx).hypot(my - by);
         let world_dist = click_world.distance(pos);
@@ -553,7 +553,7 @@ fn draw_system_map(game: &mut Game) {
                 } else {
                     ORBIT_DIM
                 };
-                let points = game.timeline.orbit_points(i, game.time, orbit.period, 256);
+                let points = game.timeline.orbit_points(i, game.display_time(), orbit.period, 256);
                 draw_orbit_from_timeline(&points, game, color);
             }
         }
@@ -561,8 +561,9 @@ fn draw_system_map(game: &mut Game) {
 
     // Draw bodies — collect labels for de-overlap pass
     let mut labels: Vec<LabelPlacement> = Vec::new();
+    let dt = game.display_time();
     for (i, body) in game.system.bodies.iter().enumerate() {
-        let pos = game.timeline.body_position(i, game.time);
+        let pos = game.timeline.body_position(i, dt);
         let (bx, by) = game.camera.world_to_screen(pos, sw, sh);
 
         // Cull off-screen
@@ -687,6 +688,18 @@ fn draw_system_map(game: &mut Game) {
             if *selected < options.len() {
                 draw_trajectory(options[*selected].trajectory.waypoints(), game, TRAJECTORY);
                 draw_burn_markers(&options[*selected].burns, game);
+                // Draw ship marker at preview position on trajectory
+                if let Some(pt) = game.preview_time {
+                    let opt = &options[*selected];
+                    let t_dep = game.time + opt.wait_time;
+                    if pt > t_dep {
+                        let frac = ((pt - t_dep) / opt.travel_time).clamp(0.0, 1.0);
+                        let ship_pos = opt.trajectory.position_at(frac);
+                        let (sx, sy) = game.camera.world_to_screen(ship_pos, sw, sh);
+                        draw_circle(sx, sy, 5.0, BRIGHT);
+                        draw_circle_lines(sx, sy, 8.0, 1.5, BRIGHT);
+                    }
+                }
             }
         }
         GameState::InTransit { ref transfer, .. } => {
@@ -1015,9 +1028,10 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
 
     let dest_name = game.system.bodies[to].name.clone();
     let settlement = game.system.bodies[to].settlement;
+    let dt = game.display_time();
     let distance_au = game.docked_at.map(|d| {
-        let from = game.timeline.body_position(d, game.time);
-        let to_pos = game.timeline.body_position(to, game.time);
+        let from = game.timeline.body_position(d, dt);
+        let to_pos = game.timeline.body_position(to, dt);
         from.distance(to_pos) / AU
     });
 
@@ -1200,6 +1214,64 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
         bold_text("Single option", chart_x + 4.0, chart_y + chart_h / 2.0, FONT_SMALL, DIM_TEXT);
     }
     y += chart_h + 18.0;
+
+    // --- Time preview slider ---
+    if let Some(&(_, travel_time, wait_time, _, _)) = options_data.get(selected) {
+        let total_time = wait_time + travel_time;
+        if total_time > 0.0 {
+            let ts_x = px + 8.0;
+            let ts_w = PANEL_W - 16.0;
+            let ts_h = 20.0;
+            let ts_y = y;
+
+            bold_text("Preview timeline:", ts_x, ts_y - 2.0, FONT_SMALL, DIM_TEXT);
+            y += 12.0;
+            let ts_y = y;
+
+            // Track background
+            draw_rectangle(ts_x, ts_y, ts_w, ts_h, Color::new(0.0, 0.05, 0.02, 1.0));
+            draw_rectangle_lines(ts_x, ts_y, ts_w, ts_h, 1.0, BORDER);
+
+            // Wait/transit boundary marker
+            if wait_time > 86_400.0 {
+                let wait_frac = (wait_time / total_time) as f32;
+                let boundary_x = wait_frac.mul_add(ts_w, ts_x);
+                draw_line(boundary_x, ts_y, boundary_x, ts_y + ts_h, 1.0, DIM_TEXT);
+            }
+
+            // Current preview position
+            let preview_frac = game.preview_time.map_or(0.0, |pt| {
+                let t_dep = game.time + wait_time;
+                let t_arr = t_dep + travel_time;
+                ((pt - game.time) / (t_arr - game.time)).clamp(0.0, 1.0) as f32
+            });
+            let thumb_x = preview_frac.mul_add(ts_w, ts_x);
+            draw_line(thumb_x, ts_y, thumb_x, ts_y + ts_h, 3.0, BRIGHT);
+
+            // Labels
+            bold_text("now", ts_x, ts_y + ts_h + 10.0, FONT_SMALL, DIM_TEXT);
+            let arr_label = Game::format_time(total_time);
+            bold_text(&arr_label, ts_x + ts_w - 30.0, ts_y + ts_h + 10.0, FONT_SMALL, DIM_TEXT);
+
+            // Interaction: click/drag to scrub time
+            if input.is_mouse_button_down(MouseButton::Left) {
+                let (mx, my) = input.mouse_position();
+                if mx >= ts_x && mx <= ts_x + ts_w && my >= ts_y - 5.0 && my <= ts_y + ts_h + 5.0 {
+                    let frac = ((mx - ts_x) / ts_w).clamp(0.0, 1.0);
+                    let t_dep = game.time + wait_time;
+                    let t_arr = t_dep + travel_time;
+                    game.preview_time = Some(f64::from(frac).mul_add(t_arr - game.time, game.time));
+                }
+            }
+
+            // Right-click or release resets preview
+            if input.is_mouse_button_pressed(MouseButton::Right) && game.preview_time.is_some() {
+                game.preview_time = None;
+            }
+
+            y += ts_h + 16.0;
+        }
+    }
 
     // --- LAUNCH / not enough fuel ---
     let can_launch = options_data.get(selected).is_some_and(|&(_, _, _, _, affordable)| affordable);
@@ -1474,7 +1546,7 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     // Camera follows the tracked object (body or ship)
     match game.camera_follow {
         Some(CameraFollow::Body(idx)) => {
-            game.camera.center = game.timeline.body_position(idx, game.time);
+            game.camera.center = game.timeline.body_position(idx, game.display_time());
         }
         Some(CameraFollow::Ship) => {
             game.camera.center = game.ship_position();
