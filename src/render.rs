@@ -686,6 +686,15 @@ fn draw_system_map(game: &mut Game) {
     // Draw transfer trajectory
     match &game.state {
         GameState::TransferSelect { options, selected, .. } => {
+            // In navcomputer, show all trajectories dimmed
+            if game.navcomputer.is_some() {
+                let dim = Color::new(TRAJECTORY.r, TRAJECTORY.g, TRAJECTORY.b, 0.2);
+                for (i, opt) in options.iter().enumerate() {
+                    if i != *selected {
+                        draw_trajectory(opt.trajectory.waypoints(), game, dim);
+                    }
+                }
+            }
             if *selected < options.len() {
                 draw_trajectory(options[*selected].trajectory.waypoints(), game, TRAJECTORY);
                 draw_burn_markers(&options[*selected].burns, game);
