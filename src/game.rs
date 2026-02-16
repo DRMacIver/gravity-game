@@ -279,6 +279,8 @@ pub struct Game {
     pub slider_last_moved: Option<std::time::Instant>,
     /// Navcomputer modal state. `Some` when the modal is open.
     pub navcomputer: Option<NavComputerState>,
+    /// Whether the pause menu modal is open.
+    pub show_pause_menu: bool,
 }
 
 /// Pick a sensible time warp using logarithmic scaling.
@@ -436,6 +438,7 @@ impl Game {
             refine_worker: None,
             slider_last_moved: None,
             navcomputer: None,
+            show_pause_menu: false,
         };
         game.time_warp = game.default_time_warp();
         game
@@ -489,6 +492,7 @@ impl Game {
             refine_worker: None,
             slider_last_moved: None,
             navcomputer: None,
+            show_pause_menu: false,
         };
         game.time_warp = game.default_time_warp();
         game

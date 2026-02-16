@@ -101,6 +101,8 @@ pub enum FrameResult {
     Continue,
     /// Return to main menu.
     BackToMenu,
+    /// Quit the application entirely.
+    Quit,
 }
 
 /// Measure the rendered width of `text` at `font_size` using the game font.
@@ -1450,14 +1452,21 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     }
     let suggestions_consumed_esc = handle_suggestions_input(game, input);
 
-    // Escape: return to scenario list (unless navcomputer or suggestions consumed it)
+    // Draw and handle pause menu when it's already open (before ESC check)
+    if game.show_pause_menu {
+        return draw_pause_menu(game, input);
+    }
+
+    // Escape: open pause menu (unless navcomputer or suggestions consumed it)
     // Works from any game state (Docked, TransferSelect, InTransit)
     if input.is_key_pressed(KeyCode::Escape)
         && !game.show_suggestions
         && !suggestions_consumed_esc
         && !nc_was_open
     {
-        return FrameResult::BackToMenu;
+        game.show_pause_menu = true;
+        game.paused = true;
+        return FrameResult::Continue;
     }
 
     game.update(f64::from(input.frame_time()));
@@ -1497,6 +1506,61 @@ fn draw_loading_indicator(game: &Game) {
     }
     let dots = loading_dots();
     bold_text(&format!("COMPUTING{dots}"), 220.0, 28.0, FONT_BODY, WARNING);
+}
+
+/// Draw the pause menu overlay. Returns the appropriate `FrameResult`.
+fn draw_pause_menu(game: &mut Game, input: &InputState) -> FrameResult {
+    let sw = screen_width();
+    let sh = screen_height();
+
+    // Dim overlay
+    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.6));
+
+    let menu_w = 280.0_f32;
+    let btn_h = 40.0_f32;
+    let gap = 12.0_f32;
+    let n_buttons = 4.0_f32;
+    let menu_h = n_buttons.mul_add(btn_h + gap, 60.0);
+    let mx = (sw - menu_w) / 2.0;
+    let my = (sh - menu_h) / 2.0;
+
+    // Menu background
+    draw_rectangle(mx, my, menu_w, menu_h, PANEL_BG);
+    draw_rectangle_lines(mx, my, menu_w, menu_h, 1.0, BORDER);
+
+    // Title
+    bold_text("PAUSED", mx + menu_w / 2.0 - 40.0, my + 32.0, FONT_HEADING, BRIGHT);
+    let mut y = my + 52.0;
+
+    // Continue
+    if simple_button(mx + 16.0, y, menu_w - 32.0, btn_h, "CONTINUE", input)
+        || input.is_key_pressed(KeyCode::Escape)
+    {
+        game.show_pause_menu = false;
+        game.paused = false;
+        return FrameResult::Continue;
+    }
+    y += btn_h + gap;
+
+    // Main Menu
+    if simple_button(mx + 16.0, y, menu_w - 32.0, btn_h, "MAIN MENU", input) {
+        game.show_pause_menu = false;
+        return FrameResult::BackToMenu;
+    }
+    y += btn_h + gap;
+
+    // Settings (placeholder for now)
+    if simple_button(mx + 16.0, y, menu_w - 32.0, btn_h, "SETTINGS", input) {
+        // TODO: open settings screen
+    }
+    y += btn_h + gap;
+
+    // Quit
+    if simple_button(mx + 16.0, y, menu_w - 32.0, btn_h, "QUIT", input) {
+        return FrameResult::Quit;
+    }
+
+    FrameResult::Continue
 }
 
 #[allow(missing_docs)]

@@ -7,10 +7,11 @@
 use glam::DVec2;
 use gravity_game::test_harness::{
     drain_text_rects, draw_arrowhead, draw_scenario_list, gravity_color, init_font, menu_button,
-    run_game_frame, set_collect_text_rects, step_app, text_width, window_conf, wrap_text,
-    AppScreen, BackgroundWorker, BodyType, BurnMarker, Camera, CameraFollow, DestinationResult,
-    DragState, FrameResult, Game, GameConfig, GameState, InputState, NavComputerState,
-    NotificationLevel, ScenarioListResult, SolarSystem, Trajectory, TransferOption,
+    run_game_frame, scenarios, set_collect_text_rects, step_app, text_width, window_conf,
+    wrap_text, AppScreen, BackgroundWorker, BodyType, BurnMarker, Camera, CameraFollow,
+    DestinationResult, DragState, FrameResult, Game, GameConfig, GameState, InputState,
+    NavComputerState, NotificationLevel, ScenarioListResult, SolarSystem, Trajectory,
+    TransferOption,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -517,9 +518,53 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
     capture_screenshot(screenshots, "step_app_playing");
     next_frame().await;
 
-    // Escape while docked -> BackToScenarioList
+    // Escape while docked -> opens pause menu
     let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
     step_app(&mut screen, &esc_input);
+    assert!(matches!(screen, AppScreen::Playing(_)));
+    next_frame().await;
+
+    // Pause menu button positions
+    let sw = screen_width();
+    let sh = screen_height();
+    let menu_w = 280.0_f32;
+    let btn_h = 40.0_f32;
+    let gap = 12.0_f32;
+    let menu_h = 4.0_f32.mul_add(btn_h + gap, 60.0);
+    let mx = (sw - menu_w) / 2.0;
+    let my = (sh - menu_h) / 2.0;
+    let btn_x = mx + menu_w / 2.0;
+
+    // Click "SETTINGS" (3rd button) — currently a no-op but covers the code
+    let settings_y = 2.0_f32.mul_add(btn_h + gap, my + 52.0) + btn_h / 2.0;
+    let settings_click = InputState::empty(0.016)
+        .with_mouse_pos(btn_x, settings_y)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    step_app(&mut screen, &settings_click);
+    assert!(matches!(screen, AppScreen::Playing(_)));
+    next_frame().await;
+
+    // Click "QUIT" (4th button) — covers FrameResult::Quit
+    let quit_y = 3.0_f32.mul_add(btn_h + gap, my + 52.0) + btn_h / 2.0;
+    let quit_click = InputState::empty(0.016)
+        .with_mouse_pos(btn_x, quit_y)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    let quit = step_app(&mut screen, &quit_click);
+    assert!(quit);
+    next_frame().await;
+
+    // Re-launch for Main Menu test
+    let all = scenarios();
+    screen = AppScreen::Playing(Box::new((all[0].build)()));
+    // Open pause menu
+    step_app(&mut screen, &esc_input);
+    next_frame().await;
+    // Click "MAIN MENU" (2nd button)
+    let main_menu_y = my + 52.0 + btn_h + gap + btn_h / 2.0;
+    let main_menu_click = InputState::empty(0.016)
+        .with_mouse_pos(btn_x, main_menu_y)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    step_app(&mut screen, &main_menu_click);
     assert!(matches!(screen, AppScreen::ScenarioList));
     next_frame().await;
 
@@ -949,12 +994,20 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     capture_screenshot(screenshots, "transit_frame");
     next_frame().await;
 
-    // Pressing Escape during transit now returns to menu (fixed behavior)
+    // Pressing Escape during transit opens pause menu
     let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     let result2 = run_game_frame(&mut game, &esc_input);
-    assert!(matches!(result2, FrameResult::BackToMenu));
-    capture_screenshot(screenshots, "transit_escape_exits");
+    assert!(matches!(result2, FrameResult::Continue));
+    assert!(game.show_pause_menu);
+    capture_screenshot(screenshots, "transit_pause_menu");
+    next_frame().await;
+
+    // Pressing Escape again closes pause menu
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    let result3 = run_game_frame(&mut game, &esc_input);
+    assert!(matches!(result3, FrameResult::Continue));
+    assert!(!game.show_pause_menu);
     next_frame().await;
 
     // Click transfer option to select different one

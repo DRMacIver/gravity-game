@@ -95,6 +95,7 @@ pub fn step_app(screen: &mut AppScreen, input: &input_state::InputState) -> bool
                 FrameResult::BackToMenu => {
                     *screen = AppScreen::ScenarioList;
                 }
+                FrameResult::Quit => return true,
                 FrameResult::Continue => {}
             }
         }
