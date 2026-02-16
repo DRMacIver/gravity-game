@@ -337,48 +337,22 @@ fn local_frontier_dense(options: &[TransferOption], selected: usize) -> bool {
     true
 }
 
-/// Pick a refinement center for fuel-mode: random fuel → fastest option ≤ that fuel.
-fn pick_fuel_mode_center(rng: &mut Rng, time: f64, options: &[TransferOption]) -> (f64, f64) {
-    let fuel_lo = options.first().map_or(0.0, |o| o.fuel_required);
-    let fuel_hi = options.last().map_or(fuel_lo, |o| o.fuel_required);
-    let range_hi = fuel_hi.max(fuel_lo) + 1.0;
-    let fuel = rng.gen_range(fuel_lo, range_hi).floor();
-
-    // Find fastest option with fuel ≤ budget (options sorted by fuel ascending)
-    let best = options.iter().filter(|o| o.fuel_required <= fuel).min_by(|a, b| {
-        let ta = a.travel_time + a.wait_time;
-        let tb = b.travel_time + b.wait_time;
-        ta.partial_cmp(&tb).unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    let opt = best.unwrap_or(&options[0]);
-    let t_dep = time + opt.wait_time;
-    let t_arr = t_dep + opt.travel_time;
-    (t_dep, t_arr)
-}
-
-/// Pick a refinement center for time-mode: random time → cheapest option ≤ that time.
-fn pick_time_mode_center(rng: &mut Rng, time: f64, options: &[TransferOption]) -> (f64, f64) {
-    let total = |o: &TransferOption| o.travel_time + o.wait_time;
-
-    let time_lo = options.iter().map(&total).fold(f64::INFINITY, f64::min);
-    let time_hi = options.iter().map(&total).fold(f64::NEG_INFINITY, f64::max);
-
-    // Round to whole days
-    let day = 86_400.0;
-    let range_hi = time_hi.max(time_lo) + day;
-    let random_time = rng.gen_range(time_lo, range_hi);
-    let budget_time = (random_time / day).floor() * day;
-
-    // Find cheapest option with total_time ≤ budget
-    let best = options.iter().filter(|o| total(o) <= budget_time).min_by(|a, b| {
-        a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    let opt = best.unwrap_or_else(|| options.last().unwrap());
-    let t_dep = time + opt.wait_time;
-    let t_arr = t_dep + opt.travel_time;
-    (t_dep, t_arr)
+/// Find the index of the largest fuel gap between adjacent Pareto options.
+/// Returns `(lo_idx, hi_idx, gap_kg)` or `None` if fewer than 2 options.
+fn largest_fuel_gap(options: &[TransferOption]) -> Option<(usize, usize, f64)> {
+    if options.len() < 2 {
+        return None;
+    }
+    let mut best_gap = 0.0_f64;
+    let mut best_lo = 0;
+    for i in 0..options.len() - 1 {
+        let gap = (options[i + 1].fuel_required - options[i].fuel_required).abs();
+        if gap > best_gap {
+            best_gap = gap;
+            best_lo = i;
+        }
+    }
+    Some((best_lo, best_lo + 1, best_gap))
 }
 
 /// Greedy furthest-point selection of trajectory indices for rendering.
@@ -1328,11 +1302,8 @@ impl Game {
         }));
     }
 
-    /// Fill the Pareto frontier by alternating between two strategies:
-    /// - **Fuel mode**: pick a random fuel budget (integer kg), find the fastest
-    ///   existing option using ≤ that fuel, and refine around it.
-    /// - **Time mode**: pick a random transit time (rounded to days), find the
-    ///   cheapest existing option completing within that time, and refine around it.
+    /// Fill the largest gap on the Pareto frontier by searching the time range
+    /// between the two adjacent options that bound the gap.
     ///
     /// Stops when the frontier is dense (every adjacent pair ≤ 1 kg apart)
     /// or there are already 200+ options.
@@ -1343,19 +1314,34 @@ impl Game {
         if options.len() >= 200 || options.len() < 2 || frontier_is_dense(options) {
             return;
         }
+        let Some((lo, hi, _gap)) = largest_fuel_gap(options) else {
+            unreachable!();
+        };
         let from = self.docked_at.unwrap_or(0);
 
-        // Pick fuel-mode or time-mode randomly
-        let use_fuel_mode = self.rng.gen_bool(0.5);
-        let (ref_t_dep, ref_t_arr) = if use_fuel_mode {
-            pick_fuel_mode_center(&mut self.rng, self.time, options)
-        } else {
-            pick_time_mode_center(&mut self.rng, self.time, options)
+        // Compute departure/arrival time ranges from the gap endpoints.
+        // The gap in fuel corresponds to a gap in departure/arrival times —
+        // search the full range between the two bounding options.
+        let opt_lo = &options[lo];
+        let opt_hi = &options[hi];
+        let t_dep_lo = self.time + opt_lo.wait_time;
+        let t_dep_hi = self.time + opt_hi.wait_time;
+        let t_arr_lo = t_dep_lo + opt_lo.travel_time;
+        let t_arr_hi = t_dep_hi + opt_hi.travel_time;
+
+        // Widen each endpoint by 20% of the range to search slightly beyond
+        let dep_range = (t_dep_lo - t_dep_hi).abs();
+        let arr_range = (t_arr_lo - t_arr_hi).abs();
+        let dep_pad = dep_range * 0.2;
+        let arr_pad = arr_range * 0.2;
+
+        let config = PlannerConfig {
+            n_depart: 50,
+            n_arrive: 50,
+            dep_window: Some((t_dep_lo.min(t_dep_hi) - dep_pad, t_dep_lo.max(t_dep_hi) + dep_pad)),
+            arr_window: Some((t_arr_lo.min(t_arr_hi) - arr_pad, t_arr_lo.max(t_arr_hi) + arr_pad)),
+            ..PlannerConfig::default()
         };
-
-        let p_from = self.system.bodies[from].orbit.as_ref().map_or(86_400.0 * 365.0, |o| o.period);
-
-        let config = PlannerConfig::for_refinement(ref_t_dep, ref_t_arr, p_from);
         let system = self.system.clone();
         let ship = self.ship.clone();
         let time = self.time;
@@ -2159,28 +2145,28 @@ mod tests {
     }
 
     #[test]
-    fn pick_fuel_mode_selects_fastest_under_budget() {
-        let mut rng = Rng::new(42);
-        // Options: fuel 50 (time 10d), fuel 100 (time 5d), fuel 200 (time 2d)
+    fn largest_fuel_gap_basic() {
         let opts = make_options_with_fuels(&[50.0, 100.0, 200.0]);
-        // With budget between 100 and 200, fastest option ≤ budget should be picked
-        // Run multiple times to exercise randomness
-        for _ in 0..10 {
-            let (t_dep, t_arr) = pick_fuel_mode_center(&mut rng, 0.0, &opts);
-            assert!(t_dep >= 0.0);
-            assert!(t_arr > t_dep);
-        }
+        let (lo, hi, gap) = largest_fuel_gap(&opts).unwrap();
+        assert_eq!(lo, 1);
+        assert_eq!(hi, 2);
+        assert!((gap - 100.0).abs() < 0.01);
     }
 
     #[test]
-    fn pick_time_mode_selects_cheapest_under_budget() {
-        let mut rng = Rng::new(42);
-        let opts = make_options_with_fuels(&[50.0, 100.0, 200.0]);
-        for _ in 0..10 {
-            let (t_dep, t_arr) = pick_time_mode_center(&mut rng, 0.0, &opts);
-            assert!(t_dep >= 0.0);
-            assert!(t_arr > t_dep);
-        }
+    fn largest_fuel_gap_single_option() {
+        let opts = make_options_with_fuels(&[100.0]);
+        assert!(largest_fuel_gap(&opts).is_none());
+    }
+
+    #[test]
+    fn largest_fuel_gap_uniform() {
+        let opts = make_options_with_fuels(&[10.0, 20.0, 30.0]);
+        let (lo, hi, gap) = largest_fuel_gap(&opts).unwrap();
+        // All gaps are 10, returns first one
+        assert_eq!(lo, 0);
+        assert_eq!(hi, 1);
+        assert!((gap - 10.0).abs() < 0.01);
     }
 
     #[test]
