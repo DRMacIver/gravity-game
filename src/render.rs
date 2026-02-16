@@ -397,9 +397,13 @@ fn handle_input(game: &mut Game, input: &InputState) {
         game.time_warp = (game.time_warp / 2.0).max(1.0);
     }
 
-    // Escape to cancel transfer select (not docked — docked escape is handled in run_game_frame)
+    // Escape: close navcomputer if open, otherwise cancel transfer select
     if input.is_key_pressed(KeyCode::Escape) {
-        game.cancel_transfer();
+        if game.navcomputer.is_some() {
+            game.close_navcomputer();
+        } else {
+            game.cancel_transfer();
+        }
     }
 
     // Up/Down to change transfer selection
@@ -456,7 +460,11 @@ fn handle_input(game: &mut Game, input: &InputState) {
                         game.camera_follow = body_idx.map(CameraFollow::Body);
                     }
                     game.drag.record_click((sx, sy));
-                    handle_body_click(game, body_idx);
+                    if game.navcomputer.is_some() {
+                        handle_body_click_navcomputer(game, body_idx);
+                    } else {
+                        handle_body_click(game, body_idx);
+                    }
                 }
             }
         }
@@ -502,17 +510,24 @@ fn handle_body_click(game: &mut Game, closest_idx: Option<usize>) {
     if let Some(idx) = closest_idx {
         game.selected_body = Some(idx);
         let body = &game.system.bodies[idx];
-        let can_select = matches!(game.state, GameState::Docked)
-            || matches!(game.state, GameState::TransferSelect { .. });
-        if can_select && body.inhabited {
-            game.select_destination(idx);
-        } else if !body.inhabited && body.body_type != BodyType::Star {
+        if !body.inhabited && body.body_type != BodyType::Star {
             let name = body.name.clone();
             game.notify(format!("{name} — uninhabited"), crate::game::NotificationLevel::Info, 3.0);
         }
     } else {
         game.selected_body = None;
-        game.cancel_transfer();
+    }
+}
+
+/// Handle body click while navcomputer modal is open.
+/// Clicking an inhabited body changes the destination.
+fn handle_body_click_navcomputer(game: &mut Game, closest_idx: Option<usize>) {
+    let Some(idx) = closest_idx else {
+        return;
+    };
+    let body = &game.system.bodies[idx];
+    if body.inhabited && game.docked_at != Some(idx) {
+        game.select_destination(idx);
     }
 }
 
@@ -884,9 +899,14 @@ fn draw_ui(game: &mut Game, input: &InputState) {
     let sw = screen_width();
     let sh = screen_height();
 
+    if game.navcomputer.is_some() {
+        draw_navcomputer_frame(game, sw, sh, input);
+        return;
+    }
+
     match &game.state {
         GameState::Docked => {
-            draw_action_bar(game);
+            draw_action_bar(game, input);
         }
         GameState::TransferSelect { .. } => {
             let px = sw - PANEL_W - 5.0;
@@ -900,9 +920,10 @@ fn draw_ui(game: &mut Game, input: &InputState) {
 }
 
 /// Draw the docked action bar at the bottom of the screen (above status bar).
-fn draw_action_bar(game: &Game) {
+fn draw_action_bar(game: &mut Game, input: &InputState) {
     let sw = screen_width();
-    let bar_y = screen_height() - 28.0 - ACTION_BAR_H;
+    let sh = screen_height();
+    let bar_y = sh - 28.0 - ACTION_BAR_H;
 
     draw_rectangle(0.0, bar_y, sw, ACTION_BAR_H, Color::new(0.0, 0.04, 0.08, 0.92));
     draw_line(0.0, bar_y, sw, bar_y, 1.0, BORDER);
@@ -921,6 +942,44 @@ fn draw_action_bar(game: &Game) {
             );
         }
     }
+
+    // PLAN ROUTE button — when a valid inhabited destination is selected
+    if let Some(sel) = game.selected_body {
+        let is_valid_dest = game.docked_at != Some(sel)
+            && game.system.bodies[sel].inhabited
+            && game.navcomputer.is_none();
+        if is_valid_dest {
+            let btn_w = 180.0;
+            let btn_h = 30.0;
+            let btn_x = sw - PANEL_W - btn_w - 20.0;
+            let btn_y = bar_y + (ACTION_BAR_H - btn_h) / 2.0;
+            if simple_button(btn_x, btn_y, btn_w, btn_h, "PLAN ROUTE [N]", input) {
+                game.open_navcomputer(sel, sw, sh);
+            }
+        }
+    }
+}
+
+/// Draw the navcomputer modal frame: border, title, and the transfer panel.
+fn draw_navcomputer_frame(game: &mut Game, sw: f32, sh: f32, input: &InputState) {
+    // Border around the screen edge
+    let border_w = 3.0;
+    draw_rectangle_lines(
+        border_w,
+        border_w,
+        2.0f32.mul_add(-border_w, sw),
+        2.0f32.mul_add(-border_w, sh),
+        3.0,
+        BRIGHT,
+    );
+
+    // Title in top-left
+    bold_text("NAVCOMPUTER", 12.0, 28.0, FONT_HEADING, BRIGHT);
+    bold_text("[Esc] Close", 180.0, 28.0, FONT_SMALL, DIM_TEXT);
+
+    // Transfer select panel on the right
+    let px = sw - PANEL_W - 5.0;
+    draw_transfer_select_ui(game, px, sh, input);
 }
 
 fn draw_panel_bg(x: f32, y: f32, w: f32, h: f32, title: &str) {
@@ -1225,11 +1284,13 @@ fn draw_hud(game: &Game) {
     draw_rectangle(gauge_x, gauge_y, gauge_w * fuel_frac, gauge_h, fuel_color);
     bold_text("FUEL", gauge_x - 45.0, gauge_y + 8.0, FONT_SMALL, DIM_TEXT);
 
-    // Controls help (top right, above panel)
-    let help_x = sw - PANEL_W - 280.0;
-    bold_text("[Space] Pause  [+/-] Time warp", help_x, 28.0, FONT_BODY, DIM_TEXT);
-    bold_text("[WASD] Pan  [Scroll] Zoom  [Tab] Panels", help_x, 48.0, FONT_BODY, DIM_TEXT);
-    bold_text("[O] Options  [Esc] Menu", help_x, 68.0, FONT_BODY, DIM_TEXT);
+    // Controls help (top right, above panel) — suppress when navcomputer is open
+    if game.navcomputer.is_none() {
+        let help_x = sw - PANEL_W - 280.0;
+        bold_text("[Space] Pause  [+/-] Time warp", help_x, 28.0, FONT_BODY, DIM_TEXT);
+        bold_text("[WASD] Pan  [Scroll] Zoom  [Tab] Panels", help_x, 48.0, FONT_BODY, DIM_TEXT);
+        bold_text("[O] Options  [N] Route  [Esc] Menu", help_x, 68.0, FONT_BODY, DIM_TEXT);
+    }
 }
 
 /// Draw the scenario selection screen.
@@ -1291,10 +1352,28 @@ pub fn draw_scenario_list(input: &InputState) -> ScenarioListResult {
 
 /// Process one game frame. Returns whether to return to menu.
 pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
+    let nc_was_open = game.navcomputer.is_some();
     handle_input(game, input);
 
-    // O key for suggestions while docked
-    if input.is_key_pressed(KeyCode::O) && matches!(game.state, GameState::Docked) {
+    // N key to open navcomputer while docked with valid selection
+    if input.is_key_pressed(KeyCode::N)
+        && matches!(game.state, GameState::Docked)
+        && game.navcomputer.is_none()
+    {
+        if let Some(sel) = game.selected_body {
+            if game.docked_at != Some(sel) && game.system.bodies[sel].inhabited {
+                let sw = screen_width();
+                let sh = screen_height();
+                game.open_navcomputer(sel, sw, sh);
+            }
+        }
+    }
+
+    // O key for suggestions while docked (not in navcomputer)
+    if input.is_key_pressed(KeyCode::O)
+        && matches!(game.state, GameState::Docked)
+        && game.navcomputer.is_none()
+    {
         if game.show_suggestions {
             game.show_suggestions = false;
         } else {
@@ -1303,9 +1382,12 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     }
     let suggestions_consumed_esc = handle_suggestions_input(game, input);
 
-    // Escape: return to scenario list (unless suggestions consumed it)
+    // Escape: return to scenario list (unless navcomputer or suggestions consumed it)
     // Works from any game state (Docked, TransferSelect, InTransit)
-    if input.is_key_pressed(KeyCode::Escape) && !game.show_suggestions && !suggestions_consumed_esc
+    if input.is_key_pressed(KeyCode::Escape)
+        && !game.show_suggestions
+        && !suggestions_consumed_esc
+        && !nc_was_open
     {
         return FrameResult::BackToMenu;
     }
@@ -1326,11 +1408,15 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     clear_background(BG);
     draw_gravity_field(game);
     draw_system_map(game);
-    draw_suggestions_trajectories(game);
+    if game.navcomputer.is_none() {
+        draw_suggestions_trajectories(game);
+    }
     draw_ship(game);
     draw_ui(game, input);
-    draw_suggestions_panel(game);
-    draw_route_panel(game, input);
+    if game.navcomputer.is_none() {
+        draw_suggestions_panel(game);
+        draw_route_panel(game, input);
+    }
     draw_notifications(game);
     draw_hud(game);
     draw_loading_indicator(game);

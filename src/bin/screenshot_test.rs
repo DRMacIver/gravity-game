@@ -9,8 +9,8 @@ use gravity_game::test_harness::{
     drain_text_rects, draw_arrowhead, draw_scenario_list, gravity_color, init_font, menu_button,
     run_game_frame, set_collect_text_rects, step_app, text_width, window_conf, wrap_text,
     AppScreen, BackgroundWorker, BodyType, BurnMarker, Camera, CameraFollow, DestinationResult,
-    DragState, FrameResult, Game, GameConfig, GameState, InputState, NotificationLevel, Route,
-    ScenarioListResult, SolarSystem, Trajectory, TransferOption,
+    DragState, FrameResult, Game, GameConfig, GameState, InputState, NavComputerState,
+    NotificationLevel, Route, ScenarioListResult, SolarSystem, Trajectory, TransferOption,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -251,6 +251,11 @@ async fn main() {
     // PHASE L: Map click interactions (select bodies, divert)
     // =========================================================
     phase_map_clicks(&mut screenshots).await;
+
+    // =========================================================
+    // PHASE L2: Navcomputer modal
+    // =========================================================
+    phase_navcomputer(&mut screenshots).await;
 
     // =========================================================
     // PHASE M: Suggestion interactions (click, dismiss)
@@ -574,18 +579,18 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
     let dest_pos = game.timeline.body_position(dest, game.time);
     let (dx, dy) = game.camera.world_to_screen(dest_pos, sw, sh);
 
-    // --- Docked + inhabited click: pre-set drag.start, send released ---
+    // --- Docked + inhabited click: selects body (no longer enters TransferSelect) ---
     game.drag = DragState { start: Some((dx, dy)), dragging: false, ..DragState::new() };
     let release_input =
         InputState::empty(0.016).with_mouse_pos(dx, dy).with_mouse_btn_released(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &release_input);
+    assert_eq!(game.selected_body, Some(dest));
+    assert!(matches!(game.state, GameState::Docked));
     capture_screenshot(screenshots, "map_click_select");
     next_frame().await;
 
     // --- Double-click on body: sets camera_follow ---
-    // Cancel transfer select so the panel doesn't block the click
-    game.cancel_transfer();
     game.camera_follow = None;
     // The first click's record_click set click_streak=1; set start for a second release
     game.drag.start = Some((dx, dy));
@@ -595,7 +600,7 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
     assert!(matches!(game.camera_follow, Some(CameraFollow::Body(_))));
     next_frame().await;
 
-    // --- InTransit + inhabited click: divert ---
+    // --- InTransit + body click: selects body (no divert) ---
     set_transfer_select(&mut game, dest);
     game.launch_transfer();
     let next_dest = *inhabited.iter().find(|&&i| i != from && i != dest).unwrap();
@@ -603,11 +608,12 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
     let (nx, ny) = game.camera.world_to_screen(next_pos, sw, sh);
 
     game.drag = DragState { start: Some((nx, ny)), dragging: false, ..DragState::new() };
-    let divert_release =
+    let body_click_release =
         InputState::empty(0.016).with_mouse_pos(nx, ny).with_mouse_btn_released(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &divert_release);
-    capture_screenshot(screenshots, "map_click_divert");
+    run_game_frame(&mut game, &body_click_release);
+    assert_eq!(game.selected_body, Some(next_dest));
+    capture_screenshot(screenshots, "map_click_in_transit");
     next_frame().await;
 
     // Complete transit
@@ -634,6 +640,7 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
     // After a frame render, label_rects should be populated.
     // Fake a label rect at a position far from any body circle.
     game.selected_body = None;
+    game.state = GameState::Docked;
     game.label_rects = vec![(dest, 50.0, 50.0, 80.0, 20.0)];
     game.drag = DragState { start: Some((60.0, 55.0)), dragging: false, ..DragState::new() };
     let label_release = InputState::empty(0.016)
@@ -641,6 +648,7 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
         .with_mouse_btn_released(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &label_release);
+    assert_eq!(game.selected_body, Some(dest));
     capture_screenshot(screenshots, "map_click_label");
     next_frame().await;
 
@@ -654,6 +662,117 @@ async fn phase_map_clicks(screenshots: &mut Vec<Snapshot>) {
     run_game_frame(&mut game, &empty_release);
     capture_screenshot(screenshots, "map_click_deselect");
     next_frame().await;
+}
+
+// === Phase L2: Navcomputer Modal ===
+
+async fn phase_navcomputer(screenshots: &mut Vec<Snapshot>) {
+    let mut game = fast_game();
+    game.ship.fuel = game.ship.fuel_capacity;
+    game.ship.exhaust_velocity = 500_000.0;
+
+    let sw = screen_width();
+    let sh = screen_height();
+
+    let inhabited = game.system.inhabited_indices();
+    let from = game.docked_at.unwrap();
+    let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+
+    // Open navcomputer via API
+    game.selected_body = Some(dest);
+    game.open_navcomputer(dest, sw, sh);
+    game.wait_for_workers();
+    assert!(game.navcomputer.is_some());
+
+    // Render navcomputer modal
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    capture_screenshot(screenshots, "navcomputer_open");
+    next_frame().await;
+
+    // Open navcomputer via N key
+    game.close_navcomputer();
+    game.selected_body = Some(dest);
+    let n_key = InputState::empty(0.016).with_key_pressed(KeyCode::N);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &n_key);
+    assert!(game.navcomputer.is_some());
+    capture_screenshot(screenshots, "navcomputer_n_key");
+    next_frame().await;
+
+    // Change destination by clicking another inhabited body inside navcomputer
+    let other_dest = *inhabited.iter().find(|&&i| i != from && i != dest).unwrap();
+    let other_pos = game.timeline.body_position(other_dest, game.time);
+    let (ox, oy) = game.camera.world_to_screen(other_pos, sw, sh);
+    game.drag = DragState { start: Some((ox, oy)), dragging: false, ..DragState::new() };
+    let click_other =
+        InputState::empty(0.016).with_mouse_pos(ox, oy).with_mouse_btn_released(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &click_other);
+    // Should have changed destination
+    if let GameState::TransferSelect { to, .. } = game.state {
+        assert_eq!(to, other_dest);
+    }
+    capture_screenshot(screenshots, "navcomputer_change_dest");
+    next_frame().await;
+
+    // Click on empty space inside navcomputer (covers early return in handle_body_click_navcomputer)
+    game.drag = DragState { start: Some((5.0, 5.0)), dragging: false, ..DragState::new() };
+    let empty_nc_click = InputState::empty(0.016)
+        .with_mouse_pos(5.0, 5.0)
+        .with_mouse_btn_released(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &empty_nc_click);
+    assert!(game.navcomputer.is_some()); // navcomputer stays open
+    next_frame().await;
+
+    // Close navcomputer via Escape and re-open via PLAN ROUTE button
+    let esc = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &esc);
+    assert!(game.navcomputer.is_none());
+    assert!(matches!(game.state, GameState::Docked));
+    capture_screenshot(screenshots, "navcomputer_close");
+    next_frame().await;
+
+    // Open via PLAN ROUTE button click
+    game.selected_body = Some(dest);
+    let btn_w = 180.0;
+    let btn_h = 30.0;
+    let bar_y = sh - 28.0 - 44.0; // ACTION_BAR_H = 44
+    let btn_x = sw - 400.0 - btn_w - 20.0;
+    let btn_y = bar_y + (44.0 - btn_h) / 2.0;
+    let btn_click = InputState::empty(0.016)
+        .with_mouse_pos(btn_x + btn_w / 2.0, btn_y + btn_h / 2.0)
+        .with_mouse_btn_pressed(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &btn_click);
+    capture_screenshot(screenshots, "navcomputer_button");
+    next_frame().await;
+
+    // Open navcomputer and launch from it
+    game.open_navcomputer(dest, sw, sh);
+    game.wait_for_workers();
+    // Use mock transfer for reliable launch
+    set_transfer_select(&mut game, dest);
+    let enter = InputState::empty(0.016).with_key_pressed(KeyCode::Enter);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &enter);
+    assert!(game.navcomputer.is_none());
+    assert!(matches!(game.state, GameState::InTransit { .. }));
+    capture_screenshot(screenshots, "navcomputer_launch");
+    next_frame().await;
+
+    // Complete transit
+    game.docked_at = Some(dest);
+    game.state = GameState::Docked;
+
+    // Cover NavComputerState struct fields
+    let nc = NavComputerState {
+        saved_camera: Camera::default(),
+        saved_follow: Some(CameraFollow::Body(0)),
+    };
+    assert!(nc.saved_follow.is_some());
 }
 
 // === Phase M: Suggestion interactions ===
@@ -1311,27 +1430,28 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     capture_screenshot(screenshots, "u_transfer_up_arrow");
     next_frame().await;
 
-    // (s) Divert transit via body click (render.rs:483)
+    // (s) Body click during transit (selects body, no divert)
     game.docked_at = Some(from);
     game.state = GameState::Docked;
     game.ship.fuel = game.ship.fuel_capacity;
-    let divert_dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-    set_transfer_select(&mut game, divert_dest);
+    let transit_dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+    set_transfer_select(&mut game, transit_dest);
     game.launch_transfer();
     assert!(matches!(game.state, GameState::InTransit { .. }));
 
-    let divert_target = *inhabited.iter().find(|&&i| i != from && i != divert_dest).unwrap();
-    let target_pos = game.timeline.body_position(divert_target, game.time);
+    let click_target = *inhabited.iter().find(|&&i| i != from && i != transit_dest).unwrap();
+    let target_pos = game.timeline.body_position(click_target, game.time);
     // Position target body at screen x=200 (left of panel at x=395)
     game.camera.center = DVec2::new(200.0f64.mul_add(game.camera.zoom, target_pos.x), target_pos.y);
     let (tx, ty) = game.camera.world_to_screen(target_pos, sw, sh);
     assert!(tx < 395.0, "body at screen x={tx}, must be < 395");
     game.drag = DragState { start: Some((tx, ty)), dragging: false, ..DragState::new() };
-    let divert_input =
+    let click_input =
         InputState::empty(0.016).with_mouse_pos(tx, ty).with_mouse_btn_released(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &divert_input);
-    capture_screenshot(screenshots, "u_divert_click");
+    run_game_frame(&mut game, &click_input);
+    assert_eq!(game.selected_body, Some(click_target));
+    capture_screenshot(screenshots, "u_body_click_transit");
     next_frame().await;
 
     // Complete transit

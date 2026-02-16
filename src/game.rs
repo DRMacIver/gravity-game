@@ -73,6 +73,7 @@ pub enum CameraFollow {
 }
 
 #[allow(missing_docs)]
+#[derive(Clone)]
 pub struct Camera {
     pub center: DVec2,
     pub zoom: f64,
@@ -223,6 +224,13 @@ pub struct RecomputeResult {
     pub computed_at: f64,
 }
 
+/// Saved state when the navcomputer modal is open.
+/// Stores the camera position and follow target so they can be restored on close.
+pub struct NavComputerState {
+    pub saved_camera: Camera,
+    pub saved_follow: Option<CameraFollow>,
+}
+
 #[allow(missing_docs)]
 pub struct Game {
     pub seed: u64,
@@ -268,6 +276,8 @@ pub struct Game {
     pub timeline_worker: Option<BackgroundWorker<Option<TimelineExtension>>>,
     /// Background worker for transfer recomputation (time drift).
     pub recompute_worker: Option<BackgroundWorker<RecomputeResult>>,
+    /// Navcomputer modal state. `Some` when the modal is open.
+    pub navcomputer: Option<NavComputerState>,
 }
 
 /// Pick a sensible time warp so the transit takes 10–90 real-time seconds.
@@ -355,6 +365,7 @@ impl Game {
             suggestions_worker: None,
             timeline_worker: None,
             recompute_worker: None,
+            navcomputer: None,
         };
         game.time_warp = game.default_time_warp();
         game
@@ -409,6 +420,7 @@ impl Game {
             suggestions_worker: None,
             timeline_worker: None,
             recompute_worker: None,
+            navcomputer: None,
         };
         game.time_warp = game.default_time_warp();
         game
@@ -773,6 +785,44 @@ impl Game {
         DestinationResult { body_idx: to, options, planned_route, fastest_route, cheapest_route }
     }
 
+    /// Open the navcomputer modal. Saves camera state, auto-zooms to show
+    /// both the source and destination orbits, then enters `TransferSelect`.
+    pub fn open_navcomputer(&mut self, dest: usize, sw: f32, sh: f32) {
+        let saved_camera = self.camera.clone();
+        let saved_follow = self.camera_follow;
+        self.navcomputer = Some(NavComputerState { saved_camera, saved_follow });
+
+        // Auto-zoom: center on star, zoom to fit both orbits
+        let star_pos = self.timeline.body_position(0, self.time);
+        self.camera.center = star_pos;
+        self.camera_follow = None;
+
+        let src_sma = self
+            .docked_at
+            .and_then(|i| self.system.bodies[i].orbit.as_ref())
+            .map_or(AU, |o| o.semi_major_axis);
+        let dest_sma = self.system.bodies[dest].orbit.as_ref().map_or(AU, |o| o.semi_major_axis);
+        let panel_w = 400.0_f64;
+        let usable_w = f64::from(sw) - panel_w;
+        let usable_h = f64::from(sh);
+        let max_sma = src_sma.max(dest_sma);
+        let zoom = max_sma * 2.5 / usable_w.min(usable_h);
+        self.camera.zoom = zoom;
+        self.camera.target_zoom = zoom;
+
+        self.select_destination(dest);
+    }
+
+    /// Close the navcomputer modal. Restores camera state and cancels any
+    /// active transfer selection.
+    pub fn close_navcomputer(&mut self) {
+        if let Some(nc) = self.navcomputer.take() {
+            self.camera = nc.saved_camera;
+            self.camera_follow = nc.saved_follow;
+            self.cancel_transfer();
+        }
+    }
+
     pub fn cancel_transfer(&mut self) {
         if matches!(self.state, GameState::TransferSelect { .. }) {
             self.state = GameState::Docked;
@@ -789,6 +839,7 @@ impl Game {
         if let GameState::TransferSelect { to, ref options, selected, .. } = self.state {
             let option = &options[selected];
             if option.affordable {
+                self.navcomputer = None;
                 let from = self.docked_at.unwrap_or(0);
                 let dest_name = self.system.bodies[to].name.clone();
                 let travel_time = option.travel_time;
@@ -2221,5 +2272,94 @@ mod tests {
         g.wait_for_workers();
         // Worker should have added ~1 year of timeline
         assert!(g.timeline.end_time() > pre_worker_end);
+    }
+
+    // === Navcomputer ===
+
+    #[test]
+    fn camera_clone() {
+        let mut c = Camera::new();
+        c.center = DVec2::new(1.0, 2.0);
+        c.zoom = 42.0;
+        c.target_zoom = 99.0;
+        let c2 = c.clone();
+        assert_eq!(c2.center, c.center);
+        assert!((c2.zoom - 42.0).abs() < f64::EPSILON);
+        assert!((c2.target_zoom - 99.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn open_navcomputer() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        let old_zoom = g.camera.zoom;
+        g.open_navcomputer(dest, 1920.0, 1080.0);
+        assert!(g.navcomputer.is_some());
+        assert!(matches!(g.state, GameState::TransferSelect { .. }));
+        // Camera should have been auto-zoomed (different from original)
+        assert!((g.camera.zoom - old_zoom).abs() > 1.0);
+        assert!(g.camera_follow.is_none());
+    }
+
+    #[test]
+    fn close_navcomputer_restores_camera() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        let saved_zoom = g.camera.zoom;
+        let saved_follow = g.camera_follow;
+        g.open_navcomputer(dest, 1920.0, 1080.0);
+        g.wait_for_workers();
+        g.close_navcomputer();
+        assert!(g.navcomputer.is_none());
+        assert!(matches!(g.state, GameState::Docked));
+        assert!((g.camera.zoom - saved_zoom).abs() < f64::EPSILON);
+        assert_eq!(g.camera_follow, saved_follow);
+    }
+
+    #[test]
+    fn close_navcomputer_noop_when_none() {
+        let mut g = test_game();
+        assert!(g.navcomputer.is_none());
+        g.close_navcomputer(); // should not panic
+        assert!(matches!(g.state, GameState::Docked));
+    }
+
+    #[test]
+    fn launch_from_navcomputer() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        g.open_navcomputer(dest, 1920.0, 1080.0);
+        g.wait_for_workers();
+        setup_game_in_transfer_select(&mut g, dest);
+        // Navcomputer still open
+        assert!(g.navcomputer.is_some());
+        g.launch_transfer();
+        // Navcomputer should be cleared after launch
+        assert!(g.navcomputer.is_none());
+        assert!(matches!(g.state, GameState::InTransit { .. }));
+    }
+
+    #[test]
+    fn navcomputer_auto_zoom_centers_star() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        g.open_navcomputer(dest, 1920.0, 1080.0);
+        // Camera should be centered on the star (body 0)
+        let star_pos = g.timeline.body_position(0, g.time);
+        assert!((g.camera.center - star_pos).length() < 1.0);
+    }
+
+    #[test]
+    fn navcomputer_field_none_on_new_game() {
+        let g = test_game();
+        assert!(g.navcomputer.is_none());
     }
 }

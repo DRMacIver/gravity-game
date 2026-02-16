@@ -216,7 +216,7 @@ pub mod test_harness {
     pub use crate::ephemeris::EphemerisCache;
     pub use crate::game::{
         Camera, CameraFollow, DestinationResult, DragState, Game, GameConfig, GameState,
-        NotificationLevel, SuggestedTransfer,
+        NavComputerState, NotificationLevel, SuggestedTransfer,
     };
     pub use crate::input_state::InputState;
     pub use crate::orbit::AU;
