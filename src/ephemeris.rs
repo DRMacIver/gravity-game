@@ -958,4 +958,41 @@ mod tests {
         // and the Lambert solver + ZEM correction is an approximate method
         assert!(miss / r < 0.5, "miss ratio: {}", miss / r);
     }
+
+    #[test]
+    fn test_zem_correct_short_travel_records_final_waypoint() {
+        use crate::planner_types::PorkChopPoint;
+        use crate::transfer::departure_velocity;
+
+        let system = simple_system();
+        let from_idx = 1;
+        let to_idx = 2;
+        let t_dep = 86_400.0 * 30.0;
+        // Travel time shorter than dt_prop so the final waypoint push triggers
+        let travel_time = 500.0;
+        let t_arr = t_dep + travel_time;
+
+        let cache = EphemerisCache::precompute_gravity_only(&system, 0.0, t_arr + 86_400.0, 3600.0);
+        let ship_vel = departure_velocity(&system, from_idx, t_dep);
+        let to_pos = cache.body_position_at(to_idx, t_arr);
+        let target_vel = departure_velocity(&system, to_idx, t_arr);
+
+        let point = PorkChopPoint {
+            t_dep,
+            t_arr,
+            dv_departure: 1000.0,
+            dv_arrival: 1000.0,
+            dv_total: 2000.0,
+            fuel_required: 100.0,
+            v_lambert_dep: ship_vel + DVec2::new(1000.0, 500.0),
+            ship_vel,
+            target_pos: to_pos,
+            target_vel,
+        };
+
+        let result = cache.zem_correct(from_idx, to_idx, &point, 600.0, 3600.0);
+        // Initial waypoint + final push = at least 2
+        assert!(result.waypoints.len() >= 2);
+        assert!(result.total_dv > 0.0);
+    }
 }

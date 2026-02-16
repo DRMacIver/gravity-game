@@ -1816,18 +1816,35 @@ pub fn porkchop_pipeline(
         .iter()
         .filter_map(|&idx| {
             let point = &points[idx];
-            let zem = cache.zem_correct(from_idx, to_idx, point, prop_dt, prop_dt * 6.0);
+            let dep_pos = cache.body_position_at(from_idx, point.t_dep);
+            let dep_vel = point.v_lambert_dep;
+            let dep_orbital_vel = point.ship_vel;
+            let departure_burn = dep_vel - dep_orbital_vel;
 
             let travel_time = point.t_arr - point.t_dep;
             let wait_time = point.t_dep - t_now;
+
+            // Propagate Lambert solution under N-body ephemeris gravity
+            let (_, final_vel, waypoints) = cache.propagate_with_burns(
+                dep_pos,
+                dep_vel,
+                &[],
+                point.t_dep,
+                point.t_arr,
+                prop_dt,
+            );
+
             let arrival_pos = cache.body_position_at(to_idx, point.t_arr);
+            let (_, target_vel) = cache.body_state_at(to_idx, point.t_arr);
+            let arrival_dv = (final_vel - target_vel).length();
+            let departure_dv = departure_burn.length();
 
             // Total dv includes escape/capture
-            let dv = (zem.total_dv + escape_dv_val + capture_dv_val).max(100.0);
+            let dv = (departure_dv + arrival_dv + escape_dv_val + capture_dv_val).max(100.0);
             let fuel_required = ship.fuel_for_delta_v(dv);
             let affordable = fuel_required <= ship.fuel;
 
-            let trajectory = Trajectory::from_waypoints(zem.waypoints, travel_time);
+            let trajectory = Trajectory::from_waypoints(waypoints, travel_time);
 
             // Fail-fast: verify endpoint near destination
             let endpoint = trajectory.endpoint();
@@ -1836,19 +1853,14 @@ pub fn porkchop_pipeline(
             let error_ratio = endpoint_error / body_r;
             (error_ratio < 0.15).then_some(())?;
 
-            let dep_pos = cache.body_position_at(from_idx, point.t_dep);
-            let dep_vel = point.v_lambert_dep;
-            let dep_orbital_vel = point.ship_vel;
-            let departure_dv = (dep_vel - dep_orbital_vel).length();
-
             let burn_markers = vec![
-                crate::transfer::BurnMarker { position: dep_pos, dv_vector: zem.departure_burn },
+                crate::transfer::BurnMarker { position: dep_pos, dv_vector: departure_burn },
                 crate::transfer::BurnMarker {
                     position: trajectory.endpoint(),
                     dv_vector: DVec2::ZERO, // arrival burn direction not critical for rendering
                 },
             ];
-            let fuel_per_burn = ship.fuel_per_burn_sequence(&[departure_dv, zem.arrival_dv]);
+            let fuel_per_burn = ship.fuel_per_burn_sequence(&[departure_dv, arrival_dv]);
 
             Some(TransferOption {
                 label: String::new(),
@@ -3316,5 +3328,21 @@ mod tests {
         let config = coverage_config();
         let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config);
         assert!(options.is_empty());
+    }
+
+    #[test]
+    fn porkchop_pipeline_basic_scenario_ship_finds_affordable() {
+        let system = simple_system();
+        // Basic scenario ship: engine_level=2, fuel_tank=1, fuel_fraction=1.0
+        let ship = Ship::new_from_config(&crate::ship::ShipConfig {
+            engine_level: 2,
+            fuel_fraction: 1.0,
+            fuel_tank_level: 1,
+        });
+        let config = coverage_config();
+        let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config);
+        assert!(!options.is_empty());
+        let affordable = options.iter().filter(|o| o.affordable).count();
+        assert!(affordable > 0);
     }
 }

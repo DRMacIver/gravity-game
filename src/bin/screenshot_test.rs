@@ -1150,6 +1150,7 @@ async fn phase_input_coverage(screenshots: &mut Vec<Snapshot>) {
     let to_pos = game.system.body_position(dest, game.time);
     let mut opt2 = mock_transfer(from_pos, to_pos);
     opt2.label = "Option B (mock)".into();
+    opt2.wait_time = 86_400.0 * 5.0; // 5-day wait — exercises wait time display
     game.state = GameState::TransferSelect {
         to: dest,
         options: vec![mock_transfer(from_pos, to_pos), opt2],

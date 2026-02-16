@@ -812,6 +812,8 @@ impl Game {
     /// Called before panicking to help diagnose trajectory/arrival bugs.
     pub fn crash_dump(&self, reason: &str) -> String {
         use std::fmt::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         let mut s = String::with_capacity(4096);
         let _ = writeln!(s, "=== GRAVITY-GAME CRASH DUMP ===");
         let _ = writeln!(s, "Reason: {reason}");
@@ -908,7 +910,8 @@ impl Game {
         let wall_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
-        let path = format!("crash_dump_{wall_ms}.txt");
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = format!("crash_dump_{wall_ms}_{seq}.txt");
         if let Err(e) = std::fs::write(&path, &s) {
             eprintln!("Failed to write crash dump to {path}: {e}");
             eprint!("{s}");
