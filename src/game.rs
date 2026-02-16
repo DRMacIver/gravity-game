@@ -1146,6 +1146,9 @@ impl Game {
             return;
         };
         let Some(result) = worker.take_result() else {
+            if worker.is_done() {
+                self.destination_worker = None;
+            }
             return;
         };
         let body_idx = result.body_idx;
@@ -1175,6 +1178,9 @@ impl Game {
             return;
         };
         let Some(result) = worker.take_result() else {
+            if worker.is_done() {
+                self.suggestions_worker = None;
+            }
             return;
         };
         if result.transfers.is_empty() && self.show_suggestions {
@@ -1189,6 +1195,9 @@ impl Game {
     fn poll_timeline_worker(&mut self) {
         let result = self.timeline_worker.as_mut().and_then(BackgroundWorker::take_result);
         let Some(result) = result else {
+            if self.timeline_worker.as_mut().is_some_and(BackgroundWorker::is_done) {
+                self.timeline_worker = None;
+            }
             return;
         };
         // result is Option<TimelineExtension> — None means cancelled
@@ -1231,6 +1240,11 @@ impl Game {
             return;
         };
         let Some(refined) = worker.take_result() else {
+            // Worker still running, or finished without result (panic).
+            // If done but no result, clear the worker so a new one can start.
+            if worker.is_done() {
+                self.refine_worker = None;
+            }
             return;
         };
         if let GameState::TransferSelect {
@@ -2036,6 +2050,70 @@ mod tests {
             // fuel_max should not have grown beyond ship fuel
             assert!(fuel_max <= g.ship.fuel + 0.01);
         }
+    }
+
+    #[test]
+    fn poll_destination_worker_clears_after_panic() {
+        let mut g = test_game();
+        g.state = GameState::TransferSelect {
+            to: 1,
+            options: vec![],
+            selected: 0,
+            computed_at: 0.0,
+            fuel_slider: 0.0,
+            fuel_min: 0.0,
+            fuel_max: g.ship.fuel,
+        };
+        g.destination_worker = Some(crate::worker::BackgroundWorker::spawn(|_| {
+            panic!("destination crash");
+        }));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        g.poll_destination_worker();
+        assert!(g.destination_worker.is_none());
+    }
+
+    #[test]
+    fn poll_suggestions_worker_clears_after_panic() {
+        let mut g = test_game();
+        g.suggestions_worker = Some(crate::worker::BackgroundWorker::spawn(|_| {
+            panic!("suggestions crash");
+        }));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        g.poll_suggestions_worker();
+        assert!(g.suggestions_worker.is_none());
+    }
+
+    #[test]
+    fn poll_timeline_worker_clears_after_panic() {
+        let mut g = test_game();
+        g.timeline_worker = Some(crate::worker::BackgroundWorker::spawn(|_| {
+            panic!("timeline crash");
+        }));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        g.poll_timeline_worker();
+        assert!(g.timeline_worker.is_none());
+    }
+
+    #[test]
+    fn poll_refine_worker_clears_after_panic() {
+        let mut g = test_game();
+        g.state = GameState::TransferSelect {
+            to: 1,
+            options: make_options_with_times(&[1000.0]),
+            selected: 0,
+            computed_at: 0.0,
+            fuel_slider: 50.0,
+            fuel_min: 50.0,
+            fuel_max: g.ship.fuel,
+        };
+        // Spawn a worker that panics
+        g.refine_worker = Some(crate::worker::BackgroundWorker::spawn(|_| {
+            panic!("worker crashed");
+        }));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // poll should detect the disconnected channel and clear the worker
+        g.poll_refine_worker();
+        assert!(g.refine_worker.is_none());
     }
 
     // === frontier_fill / proactive_refine ===

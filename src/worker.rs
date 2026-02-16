@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, TryRecvError};
 use std::sync::Arc;
 use std::thread;
 
@@ -87,7 +87,13 @@ impl<T: Send + 'static> BackgroundWorker<T> {
                 self.result = Some(val);
                 self.result.as_ref()
             }
-            Err(_) => None,
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                // Sender dropped (thread panicked or finished without sending).
+                // Mark as done so we don't poll forever.
+                self.done = true;
+                None
+            }
         }
     }
 
@@ -100,7 +106,11 @@ impl<T: Send + 'static> BackgroundWorker<T> {
                     self.done = true;
                     return Some(val);
                 }
-                Err(_) => return None,
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => {
+                    self.done = true;
+                    return None;
+                }
             }
         }
         self.result.take()
@@ -268,8 +278,11 @@ mod tests {
         });
         // Wait for thread to finish (panic is caught, no result sent)
         std::thread::sleep(std::time::Duration::from_millis(50));
+        // Channel disconnected → try_recv returns None, marks done
         assert!(worker.try_recv().is_none());
-        assert!(!worker.is_done());
+        assert!(worker.is_done());
+        // No result available
+        assert!(worker.take_result().is_none());
     }
 
     #[test]
@@ -279,5 +292,17 @@ mod tests {
         });
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(worker.try_recv().is_none());
+        assert!(worker.is_done());
+    }
+
+    #[test]
+    fn take_result_after_panic() {
+        let mut worker: BackgroundWorker<i32> = BackgroundWorker::spawn(|_| {
+            panic!("crash");
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // take_result detects disconnected channel and marks done
+        assert!(worker.take_result().is_none());
+        assert!(worker.is_done());
     }
 }
