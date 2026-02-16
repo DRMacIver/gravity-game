@@ -3,7 +3,11 @@ use gravity_game::scenario_data::{inspect_scenario, registered_scenarios};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let name = args.get(1).map_or("slingshot", String::as_str);
+    let Some(name) = args.get(1).map(String::as_str) else {
+        eprintln!("Usage: inspect-scenario <name>");
+        eprintln!("Available: {:?}", registered_scenarios());
+        std::process::exit(1);
+    };
 
     if !registered_scenarios().contains(&name) {
         eprintln!("Unknown scenario: {name}");

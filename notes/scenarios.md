@@ -94,3 +94,63 @@ Documentation of scenarios removed during the minimalist core pare-down.
 **Constraints** (17): 8 spacing (consecutive radii differ by >= 0.5 AU), 8 affordability (each good-route hop affordable), 1 short_wait (first leg departs within 1 day)
 
 **Key design**: Many planets create routing challenge. Zigzag "good" route (1->3->5->7->9->8->6->4->2) vs sequential "bad" route (1->2->...->9). Objective maximizes bad_route_time / good_route_time.
+
+---
+
+## slingshot
+
+**Name**: Slingshot Demo
+**Description**: 3-planet system with gas giant flyby, direct transfer requires too much fuel.
+
+**System layout** (4 bodies):
+- Body 0: "Sol" — Star, mass=1.989e30
+- Body 1: "Kepler Station" — Rocky, inhabited (Colony), orbit=1.0 AU
+- Body 2: "Jove" — GasGiant, mass=jove_mass_mult × Jupiter, orbit=jove_dist_au AU
+- Body 3: "Frontier Post" — Rocky, inhabited (TechHub), orbit=frontier_dist_au AU
+
+**Parameters** (5 floats): `jove_dist_au`, `frontier_dist_au`, `jove_anomaly`, `frontier_anomaly`, `jove_mass_mult`
+
+**Optimized values** (`data/scenarios/slingshot.json`):
+```json
+{
+  "jove_dist_au": 5.000000,
+  "frontier_dist_au": 12.802294,
+  "jove_anomaly": 1.745715,
+  "frontier_anomaly": 4.255159,
+  "jove_mass_mult": 9.172796
+}
+```
+
+**Objective**: Maximize margin gap `(direct_fuel - ship_fuel)/ship_fuel + (ship_fuel - sling_fuel)/ship_fuel`
+
+**Constraints** (3):
+1. `sling_affordable`: slingshot transfer fuel <= 90% of ship fuel
+2. `direct_unaffordable`: direct transfer fuel >= 110% of ship fuel
+3. `short_wait`: first leg departure within 1 day
+
+**Route**: Kepler Station → Jove (gravity assist) → Frontier Post
+
+**Key design**: Ship config is engine_level=2, fuel_tank_level=1, fuel_fraction=1.0. Scenario parameters come from constrained optimizer (augmented Lagrangian). The gas giant provides a gravity assist that makes the outer transfer affordable when direct transfer is not.
+
+---
+
+## Removed Route Planning Code
+
+During the scenario pare-down, the following route planning code was also removed because no current scenario exercises it:
+
+### Single-flyby Phase 5 N-body propagation (planner.rs)
+- **What**: ~100-line code path for single-flyby (one gas giant) gravity assist trajectory propagation in Phase 5.
+- **Why removed**: The basic scenario has no gas giants, so no single-flyby routes are generated. The code was unreachable.
+- **What it did**: Propagated a two-leg trajectory (departure→flyby→destination) under N-body gravity with mid-course Lambert corrections on leg 2.
+- **Restore when**: Adding a scenario with a single gas giant (the original slingshot scenario used this).
+
+### Star-flyby fuel computation (planner.rs)
+- **What**: ~10-line branch using Phase 4 analytical fuel for star-flyby (Oberth) routes, skipping the endpoint accuracy check.
+- **Why removed**: Oberth scenario removed; no route has a star as a flyby body in production.
+- **What it did**: Used `route.fuel_consumed` (from Phase 4 Oberth calculation) instead of N-body delta-v for star-flyby routes, because MIN_BODY_DISTANCE prevents accurate simulation near the star.
+- **Restore when**: Adding Oberth/star-flyby scenarios back.
+
+### `star_oberth_dv()` function (planner.rs, removed in earlier commit)
+- **What**: ~40-line function computing analytical delta-v for a powered perihelion flyby of the star.
+- **Why removed**: Only used by Oberth scenario; no tests exercised it after scenario removal.
+- **What it did**: Computed hyperbolic excess velocity, perihelion velocity (vis-viva), and the prograde burn delta-v at perihelion for an Oberth maneuver.

@@ -226,13 +226,11 @@ pub mod test_support {
     pub use crate::rebound_ffi::RebSimulation;
 
     // --- scenario ---
-    pub use crate::scenario::{build_slingshot_scenario, scenarios, Scenario};
+    pub use crate::scenario::{scenarios, Scenario};
 
     // --- scenario_data ---
     pub use crate::scenario_data::{
-        build_system_from_params, inspect_scenario, load_slingshot_params, optimize_scenario,
-        optimize_scenario_with_progress, registered_scenarios, BodySummary, ConstraintStatus,
-        HopCost, ScenarioParams, ScenarioReport, ScoreResult,
+        BodySummary, ConstraintStatus, HopCost, ScenarioReport, ScoreResult,
     };
 
     // --- timeline ---
@@ -263,7 +261,7 @@ pub mod test_harness {
         wrap_text, FrameResult, MenuChoice, NewGameConfigResult, ScenarioListResult,
     };
     pub use crate::route::{Route, RouteHop};
-    pub use crate::scenario::{build_slingshot_scenario, scenarios, Scenario};
+    pub use crate::scenario::{scenarios, Scenario};
     pub use crate::ship::ShipConfig;
     pub use crate::timeline::WorldTimeline;
     pub use crate::transfer::{BurnMarker, Trajectory, TransferOption};
