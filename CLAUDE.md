@@ -1,6 +1,6 @@
 # gravity-game
 
-A space trading game with realistic orbital mechanics, set in a procedurally generated solar system.
+A space navigation game with realistic orbital mechanics. Scenario-based: each game starts from a hand-crafted solar system with specific goals.
 
 ## Architecture
 
@@ -11,21 +11,30 @@ Rust library + feature-gated GUI binary. Game logic compiles and tests without t
 | Module | Purpose |
 |--------|---------|
 | `orbit.rs` | Keplerian orbital mechanics (Kepler solver, vis-viva, positions) |
-| `world.rs` | Procedural solar system generation (~300 bodies, ~200 inhabited) |
-| `economy.rs` | Resources (14 types), settlement types (10), market generation |
-| `ship.rs` | Ship stats, Tsiolkovsky fuel equation, upgrades (4 types) |
-| `transfer.rs` | Hohmann-like transfer planning, waypoints, interpolation |
-| `events.rs` | Random events (passengers, deliveries, broadcasts, rare finds) |
-| `game.rs` | Game state machine (Docked/TransferSelect/InTransit), actions |
+| `world.rs` | Solar system data structures and hand-crafted systems |
+| `economy.rs` | Settlement types (10 variants) |
+| `ship.rs` | Ship stats, Tsiolkovsky fuel equation, engine/tank levels |
+| `transfer.rs` | Lambert solver, N-body trajectory simulation, waypoints |
+| `planner.rs` | Unified transfer planner (grid search + Pareto + N-body) |
+| `ephemeris.rs` | Precomputed REBOUND N-body positions as Hermite splines |
+| `orrery.rs` | N-body integrator (REBOUND IAS15 for massive bodies) |
+| `route.rs` | Multi-hop route finding between inhabited bodies |
+| `game.rs` | Game state machine (Docked/TransferSelect/InTransit) |
 | `render.rs` | macroquad wireframe rendering (gui feature only) |
-| `rng.rs` | Thin wrapper around `rand::SmallRng` for deterministic generation |
+| `scenario.rs` | Scenario definitions (currently: basic two-station) |
+| `scenario_data.rs` | Scenario evaluation, optimizer framework |
+| `timeline.rs` | Time-indexed body positions for rendering |
+| `worker.rs` | Background thread management for async physics |
+| `rng.rs` | Thin wrapper around `rand::SmallRng` |
 
 ### Key Design Decisions
 
+- **Scenario-based**: No random world generation. Each scenario is a hand-crafted `SolarSystem` with specific pedagogical goals. `notes/scenarios.md` documents removed scenarios for future reference.
 - **glam 0.27** for vector math (must match macroquad's internal glam version)
 - **Private modules** (`mod` not `pub mod`) — only `VERSION` and `run()` are public
 - **`#![allow(dead_code)]`** at crate level — items used in tests or only via gui feature
 - **Feature-gated rendering** — `cargo llvm-cov --lib` tests logic without gui dependencies
+- **REBOUND IAS15** — vendored N-body integrator in `vendor/rebound/` (GPL-3.0)
 
 ## Development Commands
 
@@ -41,10 +50,9 @@ just run             # Run the game (requires gui feature)
 
 **A feature is NOT done until it is playable in the game.** Backend logic alone is worthless — every feature MUST include:
 
-1. **UI in `render.rs`** — buttons, panels, modals, or overlays so the player can interact with it
+1. **UI in `render.rs`** — buttons, panels, or overlays so the player can interact with it
 2. **Integration in `game.rs`** — wired into the game state machine so actions have effects
-3. **Accessible from menus** — reachable from the main menu or in-game panels without hidden keypresses
-4. **Save/load support in `save.rs`** — if the feature has persistent state
+3. **Accessible from the scenario list** — reachable without hidden keypresses
 
 Code that cannot be played is not relevant code. Do not mark features as complete until they are fully playable.
 

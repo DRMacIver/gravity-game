@@ -154,3 +154,32 @@ During the scenario pare-down, the following route planning code was also remove
 - **What**: ~40-line function computing analytical delta-v for a powered perihelion flyby of the star.
 - **Why removed**: Only used by Oberth scenario; no tests exercised it after scenario removal.
 - **What it did**: Computed hyperbolic excess velocity, perihelion velocity (vis-viva), and the prograde burn delta-v at perihelion for an Oberth maneuver.
+
+---
+
+## What Was Kept
+
+### basic scenario
+**Name**: Basic Transfer
+**Description**: Minimal scenario — one star, two stations in circular orbits. Player must plan a Hohmann-like direct transfer.
+
+**System layout** (3 bodies):
+- Body 0: "Sol" — Star, mass=1.989e30
+- Body 1: "Inner Station" — Rocky, mass=1.0 (negligible), orbit=inner_r AU, inhabited (Colony)
+- Body 2: "Outer Station" — Rocky, mass=1.0 (negligible), orbit=outer_r AU, inhabited (TechHub)
+
+**Parameters** (4 floats): `inner_r`, `outer_r`, `inner_a`, `outer_a`
+
+**Objective**: Maximize average orbital separation over 1 year.
+
+**Constraints**: Transfer inner→outer affordable at t=0.
+
+### Generic optimizer framework (scenario_data.rs)
+Kept for future scenarios: `ScoreResult`, `ConstrainedProblem`, `ConstrainedConfig`, `constrained_optimize*`, `random_search`, `sweep_parameter`, `augmented_objective`, `BodySummary`, `HopCost`, `ConstraintStatus`, `ScenarioReport`.
+
+### Other removed code
+- **Random world generation** (`SolarSystem::generate()`, name generators, `WorldConfig`): Replaced by scenario-based and hand-crafted test systems (`generate_tutorial()`, `generate_test_system()`).
+- **Main menu + new game config screen**: Replaced by scenario list as the app entry point.
+- **PlayerAge, GameStats**: Tracking/stats removed for simplicity.
+- **Modals** (ship info, stats): Removed from UI.
+- **`gradient_ascent()` optimizer**: Dead code, only `random_search` + constrained optimizer remain.
