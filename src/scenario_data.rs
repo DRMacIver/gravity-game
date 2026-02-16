@@ -2,8 +2,9 @@
 
 use crate::economy::SettlementType;
 use crate::ephemeris::EphemerisCache;
-use crate::orbit::{sphere_of_influence, OrbitalElements, AU};
-use crate::planner::{quick_transfer_cost, PlannerConfig};
+use crate::orbit::{propagate_kepler, sphere_of_influence, OrbitalElements, AU, G};
+use crate::planner::{porkchop_scan, quick_transfer_cost, PlannerConfig};
+use crate::planner_types::PorkChopPoint;
 use crate::ship::{Ship, ShipConfig};
 use crate::world::{Body, BodyType, SolarSystem};
 
@@ -459,15 +460,15 @@ fn jovian_bounds() -> Vec<(f64, f64)> {
         (0.0, std::f64::consts::TAU), // inner_a: inner station anomaly
         (0.0, std::f64::consts::TAU), // outer_a: outer station anomaly
         (0.0, std::f64::consts::TAU), // jovian_a: Jovian anomaly
-        (0.8, 1.2),                   // inner_r: inner station radius (AU)
-        (3.5, 5.0),                   // outer_r: outer station radius (AU)
-        (1.5, 3.0),                   // jovian_r: Jovian orbital radius (AU)
+        (0.5, 1.5),                   // inner_r: inner station radius (AU)
+        (2.5, 6.0),                   // outer_r: outer station radius (AU)
+        (1.0, 4.0),                   // jovian_r: Jovian orbital radius (AU)
         (0.3, 3.0),                   // jovian_mass: mass in Jupiter masses
     ]
 }
 
-const JOVIAN_CONSTRAINT_NAMES: [&str; 3] =
-    ["direct_affordable", "jovian_between", "hill_sphere_gap"];
+const JOVIAN_CONSTRAINT_NAMES: [&str; 4] =
+    ["direct_affordable", "jovian_between", "hill_sphere_gap", "routes_split"];
 
 const JOVIAN_KEYS: [&str; 7] =
     ["inner_a", "outer_a", "jovian_a", "inner_r", "outer_r", "jovian_r", "jovian_mass"];
@@ -534,27 +535,137 @@ fn build_jovian_system(v: &[f64]) -> (SolarSystem, Ship) {
     (system, ship)
 }
 
+/// Find the closest approach of a Lambert trajectory to the Jovian (body 2).
+///
+/// Returns `(vector_from_jovian_to_nearest_point, closest_distance)`.
+fn trajectory_nearest_to_jovian(
+    system: &SolarSystem,
+    from_idx: usize,
+    point: &PorkChopPoint,
+) -> (glam::DVec2, f64) {
+    let mu = G * system.star_mass;
+    let dep_pos = system.body_position(from_idx, point.t_dep);
+
+    let tof = point.t_arr - point.t_dep;
+    let n_samples = 40_u32;
+    let mut best_dist_sq = f64::MAX;
+    let mut best_from_jovian = glam::DVec2::ZERO;
+
+    for i in 0..=n_samples {
+        let frac = f64::from(i) / f64::from(n_samples);
+        let dt = tof * frac;
+        let t = point.t_dep + dt;
+        let (pos, _vel) = propagate_kepler(mu, dep_pos, point.v_lambert_dep, dt);
+        let jovian_pos = system.body_position(2, t);
+        let from_jovian = pos - jovian_pos;
+        let dist_sq = from_jovian.length_squared();
+        if dist_sq < best_dist_sq {
+            best_dist_sq = dist_sq;
+            best_from_jovian = from_jovian;
+        }
+    }
+
+    (best_from_jovian, best_dist_sq.sqrt())
+}
+
+/// Evaluate the routes-split constraint from pre-scanned affordable points.
+///
+/// Finds each extreme trajectory's closest point to the Jovian. If the
+/// vectors from the Jovian to these points are in opposite directions
+/// (dot product < 0), the Jovian is sandwiched.
+fn routes_split_from_affordable(system: &SolarSystem, affordable: &[&PorkChopPoint]) -> f64 {
+    if affordable.len() < 2 {
+        return -1.0;
+    }
+
+    let cheapest = affordable
+        .iter()
+        .min_by(|a, b| a.fuel_required.partial_cmp(&b.fuel_required).unwrap())
+        .unwrap();
+    let fastest = affordable
+        .iter()
+        .min_by(|a, b| {
+            let ta = a.t_arr - a.t_dep;
+            let tb = b.t_arr - b.t_dep;
+            ta.partial_cmp(&tb).unwrap()
+        })
+        .unwrap();
+
+    let (vec_cheap, _) = trajectory_nearest_to_jovian(system, 1, cheapest);
+    let (vec_fast, _) = trajectory_nearest_to_jovian(system, 1, fastest);
+
+    let len_product = vec_cheap.length() * vec_fast.length();
+    if len_product < 1.0 {
+        return -1.0;
+    }
+    // cos < 0 means angle > 90° — sandwiched. Return -cos so positive = good.
+    -(vec_cheap.dot(vec_fast) / len_product)
+}
+
+/// Compute Jovian scenario objective combining:
+/// 1. Distortion contrast — middle routes close to Jovian, extremes far away
+/// 2. Trajectory range — wide spread of travel times among affordable routes
+///
+/// Both terms are positive-good. The distortion term uses
+/// `ln(extreme_dist / middle_dist)` and the range term uses
+/// `ln(max_time / min_time)` across the Pareto frontier.
+fn jovian_objective(system: &SolarSystem, affordable: &[&PorkChopPoint]) -> f64 {
+    if affordable.len() < 3 {
+        return 0.0;
+    }
+
+    let cheapest = affordable
+        .iter()
+        .min_by(|a, b| a.fuel_required.partial_cmp(&b.fuel_required).unwrap())
+        .unwrap();
+    let fastest = affordable
+        .iter()
+        .min_by(|a, b| {
+            let ta = a.t_arr - a.t_dep;
+            let tb = b.t_arr - b.t_dep;
+            ta.partial_cmp(&tb).unwrap()
+        })
+        .unwrap();
+
+    // --- Distortion contrast ---
+    let (_, dist_cheap) = trajectory_nearest_to_jovian(system, 1, cheapest);
+    let (_, dist_fast) = trajectory_nearest_to_jovian(system, 1, fastest);
+    let extreme_dist = dist_cheap.min(dist_fast);
+
+    let fuel_a = cheapest.fuel_required;
+    let fuel_b = fastest.fuel_required;
+    let (f_lo, f_hi) = if fuel_a < fuel_b { (fuel_a, fuel_b) } else { (fuel_b, fuel_a) };
+
+    let min_middle_dist = affordable
+        .iter()
+        .filter(|p| p.fuel_required > f_lo && p.fuel_required < f_hi)
+        .map(|p| trajectory_nearest_to_jovian(system, 1, p).1)
+        .fold(f64::INFINITY, f64::min);
+
+    let distortion = if min_middle_dist.is_finite() && min_middle_dist > 0.0 {
+        (extreme_dist / min_middle_dist).ln()
+    } else {
+        0.0
+    };
+
+    // --- Trajectory range: spread of travel times ---
+    let min_time = affordable.iter().map(|p| p.t_arr - p.t_dep).fold(f64::INFINITY, f64::min);
+    let max_time = affordable.iter().map(|p| p.t_arr - p.t_dep).fold(0.0_f64, f64::max);
+    let range = if min_time > 0.0 { (max_time / min_time).ln() } else { 0.0 };
+
+    distortion + range
+}
+
 fn jovian_eval_with_cache(
     system: &SolarSystem,
     ship: &Ship,
     cache: &EphemerisCache,
+    config: &PlannerConfig,
     v: &[f64],
 ) -> ScoreResult {
     let inner_r = v[3];
     let outer_r = v[4];
     let jovian_r = v[5];
-
-    // Score = average distance between Inner (1) and Outer (3) over 1 year
-    let mut total_dist = 0.0;
-    let year = 86_400.0 * 365.0;
-    let n = 365;
-    for i in 0..n {
-        let t = year * f64::from(i) / f64::from(n);
-        let p1 = system.body_position(1, t);
-        let p3 = system.body_position(3, t);
-        total_dist += (p3 - p1).length();
-    }
-    let avg_dist = total_dist / f64::from(n);
 
     // Constraint 1: direct transfer 1→3 affordable at t=0
     let c_affordable = if let Some((_time, fuel, _affordable)) =
@@ -576,7 +687,24 @@ fn jovian_eval_with_cache(
     let c_hill =
         ((jovian_r - inner_r).abs() - hill_r_au).min((outer_r - jovian_r).abs() - hill_r_au);
 
-    ScoreResult { objective: avg_dist / AU, constraints: vec![c_affordable, c_between, c_hill] }
+    // Porkchop scan for constraint 4 and objective (use larger grid for
+    // better trajectory sampling)
+    let scan_config = PlannerConfig {
+        n_depart: config.n_depart.max(20),
+        n_arrive: config.n_arrive.max(20),
+        ..*config
+    };
+    let points = porkchop_scan(system, ship, 1, 3, 0.0, &scan_config);
+    let affordable: Vec<&PorkChopPoint> =
+        points.iter().filter(|p| p.fuel_required <= ship.fuel).collect();
+
+    // Constraint 4: cheapest and fastest routes pass on opposite sides of the Jovian
+    let c_split = routes_split_from_affordable(system, &affordable);
+
+    // Objective: distortion contrast + trajectory range
+    let objective = jovian_objective(system, &affordable);
+
+    ScoreResult { objective, constraints: vec![c_affordable, c_between, c_hill, c_split] }
 }
 
 fn jovian_eval(v: &[f64]) -> ScoreResult {
@@ -589,7 +717,7 @@ fn jovian_eval(v: &[f64]) -> ScoreResult {
         std::f64::consts::TAU * (r2.powi(3) / (crate::orbit::G * system.star_mass)).sqrt();
     let horizon = config.horizon.max(dest_period * 1.5);
     let cache = EphemerisCache::precompute(&system, 0.0, horizon, config.ephemeris_dt);
-    jovian_eval_with_cache(&system, &ship, &cache, v)
+    jovian_eval_with_cache(&system, &ship, &cache, &config, v)
 }
 
 fn parse_jovian_params(json: &str) -> Vec<f64> {
@@ -640,7 +768,12 @@ fn optimize_jovian_progress(
     let constraints = JOVIAN_CONSTRAINT_NAMES.map(|name| Constraint { name });
     let problem =
         ConstrainedProblem { bounds: &bounds, constraints: &constraints, scorer: &jovian_eval };
-    let config = ConstrainedConfig::default();
+    let config = ConstrainedConfig {
+        outer_iters: 10,
+        initial_penalty: 10.0,
+        penalty_growth: 3.0,
+        ..ConstrainedConfig::default()
+    };
     let mut progress_cb = |v: &[f64], r: &ScoreResult| {
         let json = jovian_to_json(v);
         on_progress(&json, r);
@@ -697,7 +830,8 @@ fn inspect_jovian() -> ScenarioReport {
         }
     }
 
-    let result = jovian_eval_with_cache(&system, &ship, &cache, &params);
+    let config = PlannerConfig::coverage().for_transfer(&system, 1, 3);
+    let result = jovian_eval_with_cache(&system, &ship, &cache, &config, &params);
     let constraint_status: Vec<ConstraintStatus> = JOVIAN_CONSTRAINT_NAMES
         .iter()
         .zip(result.constraints.iter())
@@ -1061,7 +1195,7 @@ mod tests {
     fn test_jovian_eval_structure() {
         let v = load_jovian_params();
         let result = jovian_eval(&v);
-        assert_eq!(result.constraints.len(), 3);
+        assert_eq!(result.constraints.len(), 4);
         assert!(result.objective.is_finite());
     }
 
@@ -1087,5 +1221,21 @@ mod tests {
         let v = load_jovian_params();
         let result = jovian_eval(&v);
         assert!(result.is_feasible());
+    }
+
+    #[test]
+    fn test_trajectory_nearest_to_jovian_returns_finite() {
+        let v = load_jovian_params();
+        let (system, ship) = build_jovian_system(&v);
+        let config = PlannerConfig::coverage().for_transfer(&system, 1, 3);
+        let points = porkchop_scan(&system, &ship, 1, 3, 0.0, &config);
+        let affordable: Vec<&PorkChopPoint> =
+            points.iter().filter(|p| p.fuel_required <= ship.fuel).collect();
+        assert!(!affordable.is_empty());
+        let (vec_from_jovian, dist) = trajectory_nearest_to_jovian(&system, 1, affordable[0]);
+        assert!(vec_from_jovian.x.is_finite());
+        assert!(vec_from_jovian.y.is_finite());
+        assert!(dist.is_finite());
+        assert!(dist > 0.0);
     }
 }

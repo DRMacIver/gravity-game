@@ -2,6 +2,8 @@
 
 Design and iterate on optimized scenarios for the gravity-game space trading game.
 
+**When to use this skill:** Any time you are adding, modifying, or tuning scenario constraints, objectives, or parameters in `scenario_data.rs`. This includes adding new constraints (e.g., sandwich/split conditions, distortion scoring), adjusting existing constraint formulations, writing or debugging geometric tests on trajectories, choosing initial parameters, and running the optimizer. If the task involves `scenario_data.rs`, `data/scenarios/*.json`, or the optimizer/inspector binaries, use this skill.
+
 ## Overview
 
 Scenarios are hand-crafted solar systems with tunable parameters, optimized to create specific gameplay properties (e.g., "slingshot required", "route diversity"). Each scenario has:
