@@ -60,8 +60,6 @@ fn assert_not_main_thread(op: &str) {
 #[cfg(feature = "gui")]
 #[allow(missing_docs)]
 pub enum AppScreen {
-    MainMenu,
-    NewGameConfig(Box<game::NewGameSettings>),
     ScenarioList,
     Playing(Box<game::Game>),
 }
@@ -74,38 +72,11 @@ pub enum AppScreen {
 pub fn step_app(screen: &mut AppScreen, input: &input_state::InputState) -> bool {
     use macroquad::prelude::*;
 
-    use render::{
-        draw_main_menu, draw_new_game_config, draw_scenario_list, run_game_frame, FrameResult,
-        MenuChoice, NewGameConfigResult, ScenarioListResult,
-    };
+    use render::{draw_scenario_list, run_game_frame, FrameResult, ScenarioListResult};
 
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
 
     match screen {
-        AppScreen::MainMenu => {
-            let choice = draw_main_menu(input);
-            match choice {
-                MenuChoice::NewGame => {
-                    *screen = AppScreen::NewGameConfig(Box::default());
-                }
-                MenuChoice::Scenarios => {
-                    *screen = AppScreen::ScenarioList;
-                }
-                MenuChoice::Quit => {
-                    return true;
-                }
-                MenuChoice::None => {}
-            }
-        }
-        AppScreen::NewGameConfig(ref mut settings) => match draw_new_game_config(settings, input) {
-            NewGameConfigResult::Start(config) => {
-                *screen = AppScreen::Playing(Box::new(game::Game::new_with_config(config)));
-            }
-            NewGameConfigResult::Back => {
-                *screen = AppScreen::MainMenu;
-            }
-            NewGameConfigResult::None => {}
-        },
         AppScreen::ScenarioList => match draw_scenario_list(input) {
             ScenarioListResult::Launch(idx) => {
                 let all = scenario::scenarios();
@@ -113,8 +84,8 @@ pub fn step_app(screen: &mut AppScreen, input: &input_state::InputState) -> bool
                     *screen = AppScreen::Playing(Box::new((all[idx].build)()));
                 }
             }
-            ScenarioListResult::Back => {
-                *screen = AppScreen::MainMenu;
+            ScenarioListResult::Quit => {
+                return true;
             }
             ScenarioListResult::None => {}
         },
@@ -122,7 +93,7 @@ pub fn step_app(screen: &mut AppScreen, input: &input_state::InputState) -> bool
             let result = run_game_frame(game, input);
             match result {
                 FrameResult::BackToMenu => {
-                    *screen = AppScreen::MainMenu;
+                    *screen = AppScreen::ScenarioList;
                 }
                 FrameResult::Continue => {}
             }
@@ -142,7 +113,7 @@ pub async fn run() {
     env_logger::init();
     register_main_thread();
     render::init_font();
-    let mut screen = AppScreen::MainMenu;
+    let mut screen = AppScreen::ScenarioList;
     let max_frames: u64 =
         std::env::var("GRAVITY_GAME_MAX_FRAMES").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
     let mut frame_count: u64 = 0;
@@ -197,8 +168,8 @@ pub mod test_support {
 
     // --- game ---
     pub use crate::game::{
-        Camera, CameraFollow, DragState, Game, GameConfig, GameState, Modal, NewGameSettings,
-        NotificationLevel, SuggestedTransfer,
+        Camera, CameraFollow, DragState, Game, GameConfig, GameState, NotificationLevel,
+        SuggestedTransfer,
     };
 
     // --- economy ---
@@ -248,17 +219,17 @@ pub mod test_harness {
     pub use crate::economy::SettlementType;
     pub use crate::ephemeris::EphemerisCache;
     pub use crate::game::{
-        Camera, CameraFollow, DestinationResult, DragState, Game, GameConfig, GameState, Modal,
-        NewGameSettings, NotificationLevel, SuggestedTransfer,
+        Camera, CameraFollow, DestinationResult, DragState, Game, GameConfig, GameState,
+        NotificationLevel, SuggestedTransfer,
     };
     pub use crate::input_state::InputState;
     pub use crate::orbit::AU;
     pub use crate::orrery::Orrery;
     pub use crate::planner::{plan_route, PlannerConfig};
     pub use crate::render::{
-        drain_text_rects, draw_arrowhead, draw_main_menu, draw_new_game_config, draw_scenario_list,
-        gravity_color, init_font, menu_button, run_game_frame, set_collect_text_rects, text_width,
-        wrap_text, FrameResult, MenuChoice, NewGameConfigResult, ScenarioListResult,
+        drain_text_rects, draw_arrowhead, draw_scenario_list, gravity_color, init_font,
+        menu_button, run_game_frame, set_collect_text_rects, text_width, wrap_text, FrameResult,
+        ScenarioListResult,
     };
     pub use crate::route::{Route, RouteHop};
     pub use crate::scenario::{scenarios, Scenario};

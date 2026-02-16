@@ -144,14 +144,6 @@ impl Camera {
     }
 }
 
-/// Modal windows that can be opened over the map.
-#[allow(missing_docs)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Modal {
-    Ship,
-    Stats,
-}
-
 /// Full configuration for creating a new game.
 #[allow(missing_docs)]
 #[derive(Clone, Debug)]
@@ -164,29 +156,6 @@ pub struct GameConfig {
 impl Default for GameConfig {
     fn default() -> Self {
         Self { seed: 42, world: WorldConfig::default(), ship: ShipConfig::default() }
-    }
-}
-
-/// Configuration for a new game, used by the config screen.
-#[allow(missing_docs)]
-#[derive(Clone, Debug)]
-pub struct NewGameSettings {
-    pub seed_text: String,
-    pub config: GameConfig,
-    pub scroll_offset: f32,
-    pub focused_field: Option<usize>,
-    pub edit_buffer: String,
-}
-
-impl Default for NewGameSettings {
-    fn default() -> Self {
-        Self {
-            seed_text: String::new(),
-            config: GameConfig::default(),
-            scroll_offset: 0.0,
-            focused_field: None,
-            edit_buffer: String::new(),
-        }
     }
 }
 
@@ -346,8 +315,6 @@ pub struct Game {
     pub selected_body: Option<usize>,
     pub notifications: Vec<Notification>,
     pub rng: Rng,
-    /// Currently open modal window (rendered over the map).
-    pub active_modal: Option<Modal>,
     pub drag: DragState,
     pub suggested_transfers: Vec<SuggestedTransfer>,
     pub show_suggestions: bool,
@@ -460,9 +427,7 @@ impl Game {
             docked_at: Some(start),
             selected_body: None,
             notifications: Vec::new(),
-
             rng,
-            active_modal: None,
             drag: DragState::new(),
             suggested_transfers: Vec::new(),
             show_suggestions: false,
@@ -519,9 +484,7 @@ impl Game {
             docked_at: Some(start),
             selected_body: None,
             notifications: Vec::new(),
-
             rng,
-            active_modal: None,
             drag: DragState::new(),
             suggested_transfers: Vec::new(),
             show_suggestions: false,
@@ -1593,14 +1556,6 @@ mod tests {
         // Anchor is at center, so center should not change
         assert!((camera.center.x - old_center.x).abs() < 1e-6);
         assert!((camera.center.y - old_center.y).abs() < 1e-6);
-    }
-
-    // === NewGameSettings ===
-
-    #[test]
-    fn new_game_settings_default() {
-        let s = NewGameSettings::default();
-        assert!(s.seed_text.is_empty());
     }
 
     // === Notification ===

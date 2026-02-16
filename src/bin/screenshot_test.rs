@@ -6,12 +6,11 @@
 
 use glam::DVec2;
 use gravity_game::test_harness::{
-    drain_text_rects, draw_arrowhead, draw_main_menu, draw_new_game_config, gravity_color,
-    init_font, menu_button, run_game_frame, set_collect_text_rects, step_app, text_width,
-    window_conf, wrap_text, AppScreen, BackgroundWorker, BodyType, BurnMarker, Camera,
-    CameraFollow, DestinationResult, DragState, FrameResult, Game, GameConfig, GameState,
-    InputState, MenuChoice, Modal, NewGameConfigResult, NewGameSettings, NotificationLevel, Route,
-    SolarSystem, Trajectory, TransferOption,
+    drain_text_rects, draw_arrowhead, draw_scenario_list, gravity_color, init_font, menu_button,
+    run_game_frame, set_collect_text_rects, step_app, text_width, window_conf, wrap_text,
+    AppScreen, BackgroundWorker, BodyType, BurnMarker, Camera, CameraFollow, DestinationResult,
+    DragState, FrameResult, Game, GameConfig, GameState, InputState, NotificationLevel, Route,
+    ScenarioListResult, SolarSystem, Trajectory, TransferOption,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -219,17 +218,12 @@ async fn main() {
     let mut screenshots: Vec<Snapshot> = Vec::new();
 
     // =========================================================
-    // PHASE A: Main Menu coverage
+    // PHASE A: Menu button coverage
     // =========================================================
-    phase_main_menu(&mut screenshots).await;
+    phase_menu_buttons(&mut screenshots).await;
 
     // =========================================================
-    // PHASE B: New Game Config screen
-    // =========================================================
-    phase_new_game_config(&mut screenshots).await;
-
-    // =========================================================
-    // PHASE C: Basic gameplay (docked, ship stats)
+    // PHASE C: Basic gameplay (docked)
     // =========================================================
     phase_basic_gameplay(&mut screenshots).await;
 
@@ -244,11 +238,6 @@ async fn main() {
     phase_arrival(&mut screenshots).await;
 
     // =========================================================
-    // PHASE G: Ship stats panel (Ship modal shows ship info)
-    // =========================================================
-    phase_upgrades(&mut screenshots).await;
-
-    // =========================================================
     // PHASE H: Route planning
     // =========================================================
     phase_route_planning(&mut screenshots).await;
@@ -259,47 +248,37 @@ async fn main() {
     Box::pin(phase_step_app(&mut screenshots)).await;
 
     // =========================================================
-    // PHASE K: NEW - Modal interactions (open, dismiss)
-    // =========================================================
-    phase_modal_interactions(&mut screenshots).await;
-
-    // =========================================================
-    // PHASE L: NEW - Map click interactions (select bodies, divert)
+    // PHASE L: Map click interactions (select bodies, divert)
     // =========================================================
     phase_map_clicks(&mut screenshots).await;
 
     // =========================================================
-    // PHASE M: NEW - Suggestion interactions (click, dismiss)
+    // PHASE M: Suggestion interactions (click, dismiss)
     // =========================================================
     phase_suggestion_clicks(&mut screenshots).await;
 
     // =========================================================
-    // PHASE N: NEW - Route switching and clearing
+    // PHASE N: Route switching and clearing
     // =========================================================
     phase_route_interactions(&mut screenshots).await;
 
     // =========================================================
-    // PHASE P: NEW - Body rendering variations (gas/ice giants, highlighted)
+    // PHASE P: Body rendering variations (gas/ice giants, highlighted)
     // =========================================================
     phase_body_variations(&mut screenshots).await;
 
     // =========================================================
-    // PHASE R: NEW - Transit escape and diversion
+    // PHASE R: Transit escape and diversion
     // =========================================================
     phase_transit_escape(&mut screenshots).await;
 
     // =========================================================
-    // PHASE S: NEW - Keyboard and mouse input coverage
+    // PHASE S: Keyboard and mouse input coverage
     // =========================================================
     phase_input_coverage(&mut screenshots).await;
 
     // =========================================================
-    // PHASE T: NEW - Player age states (retired, dead)
-    // =========================================================
-    phase_player_age(&mut screenshots).await;
-
-    // =========================================================
-    // PHASE U: NEW - Remaining render.rs coverage gaps
+    // PHASE U: Remaining render.rs coverage gaps
     // =========================================================
     phase_render_coverage_gaps(&mut screenshots).await;
 
@@ -325,17 +304,10 @@ async fn main() {
     generate_html_report(&screenshots);
 }
 
-// === Phase A: Main Menu ===
+// === Phase A: Menu Button Coverage ===
 
-async fn phase_main_menu(screenshots: &mut Vec<Snapshot>) {
+async fn phase_menu_buttons(screenshots: &mut Vec<Snapshot>) {
     let input = InputState::empty(0.016);
-
-    // Main menu
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    let choice = draw_main_menu(&input);
-    assert!(matches!(choice, MenuChoice::None));
-    capture_screenshot(screenshots, "menu_main");
-    next_frame().await;
 
     // Menu button coverage: disabled, enabled non-hovered, hovered, clicked
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
@@ -353,336 +325,6 @@ async fn phase_main_menu(screenshots: &mut Vec<Snapshot>) {
     assert!(result);
     capture_screenshot(screenshots, "menu_buttons");
     next_frame().await;
-
-    // Click on NEW GAME button (1st button)
-    let sw = screen_width();
-    let sh = screen_height();
-    let cx = sw / 2.0;
-    let cy = sh / 2.0;
-    let btn_x = cx - 130.0;
-    let btn_y = cy - 20.0;
-    let click_input = InputState::empty(0.016)
-        .with_mouse_pos(btn_x + 130.0, btn_y + 22.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    let choice = draw_main_menu(&click_input);
-    assert!(matches!(choice, MenuChoice::NewGame));
-    next_frame().await;
-
-    // Click on SCENARIOS button (2nd button)
-    let scenarios_y = btn_y + 46.0 + 12.0;
-    let click_input = InputState::empty(0.016)
-        .with_mouse_pos(btn_x + 130.0, scenarios_y + 22.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    let choice = draw_main_menu(&click_input);
-    assert!(matches!(choice, MenuChoice::Scenarios));
-    next_frame().await;
-
-    // Click on QUIT button (3rd button)
-    let quit_y = 2.0_f32.mul_add(46.0 + 12.0, btn_y);
-    let click_input = InputState::empty(0.016)
-        .with_mouse_pos(btn_x + 130.0, quit_y + 22.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    let choice = draw_main_menu(&click_input);
-    assert!(matches!(choice, MenuChoice::Quit));
-    next_frame().await;
-}
-
-// === Phase B: New Game Config ===
-
-async fn phase_new_game_config(screenshots: &mut Vec<Snapshot>) {
-    let mut settings = NewGameSettings::default();
-    let empty = InputState::empty(0.016);
-
-    // Default config screen
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    let result = draw_new_game_config(&mut settings, &empty);
-    assert!(matches!(result, NewGameConfigResult::None));
-    capture_screenshot(screenshots, "new_game_config");
-    next_frame().await;
-
-    // Click BACK button (20..120 x 20..56)
-    let back_click = InputState::empty(0.016)
-        .with_mouse_pos(50.0, 40.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    let result = draw_new_game_config(&mut settings, &back_click);
-    assert!(matches!(result, NewGameConfigResult::Back));
-    next_frame().await;
-
-    // Click START GAME button with a seed (button is at bottom of screen)
-    settings.seed_text = "42".to_string();
-    let sw = screen_width();
-    let sh = screen_height();
-    let cx = sw / 2.0;
-    let start_y = sh - 60.0;
-    let click_input = InputState::empty(0.016)
-        .with_mouse_pos(cx, start_y + 22.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    let result = draw_new_game_config(&mut settings, &click_input);
-    let NewGameConfigResult::Start(ref config) = result else { unreachable!() };
-    assert_eq!(config.seed, 42);
-    next_frame().await;
-
-    // Click START with empty seed_text to trigger SystemTime::now fallback
-    settings.seed_text = String::new();
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    let result = draw_new_game_config(&mut settings, &click_input);
-    assert!(matches!(result, NewGameConfigResult::Start(_)));
-    next_frame().await;
-
-    // --- Exercise all config fields via direct state manipulation ---
-    // Reset settings for field coverage tests
-    let mut settings = NewGameSettings::default();
-
-    // Test apply_config_field for every field via focus+enter pattern.
-    // Field IDs: 0=seed, 1=system_scale, 2=inhabited_density, 3=outer_extent,
-    // 4-5=inner min/max, 6-7=asteroid min/max, 8-9=gas min/max,
-    // 10-11=ice min/max, 12-13=outer min/max, 14=fuel_frac,
-    // 15=engine_lvl, 16=fuel_lvl
-    let enter = InputState::empty(0.016).with_key_pressed(KeyCode::Enter);
-
-    // Cover each field: set focused_field + edit_buffer, then render with Enter
-    let field_values: &[(usize, &str)] = &[
-        (0, "12345"), // seed
-        (1, "2.0"),   // system_scale
-        (2, "1.5"),   // inhabited_density
-        (3, "80"),    // outer_extent
-        (4, "3"),     // inner_min
-        (5, "6"),     // inner_max
-        (6, "20"),    // asteroid_min
-        (7, "60"),    // asteroid_max
-        (8, "1"),     // gas_min
-        (9, "4"),     // gas_max
-        (10, "2"),    // ice_min
-        (11, "5"),    // ice_max
-        (12, "10"),   // outer_min
-        (13, "30"),   // outer_max
-        (14, "0.50"), // fuel_frac
-        (15, "3"),    // engine_lvl
-        (16, "2"),    // fuel_lvl
-    ];
-
-    for &(field_id, value) in field_values {
-        settings.focused_field = Some(field_id);
-        settings.edit_buffer = value.to_string();
-        clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-        draw_new_game_config(&mut settings, &enter);
-        next_frame().await;
-    }
-
-    // Verify values were applied
-    assert_eq!(settings.seed_text, "12345");
-    assert!((settings.config.world.system_scale - 2.0).abs() < 0.01);
-    assert!((settings.config.world.inhabited_density - 1.5).abs() < 0.01);
-    assert!((settings.config.world.outer_extent_au - 80.0).abs() < 0.01);
-    assert_eq!(settings.config.world.inner_planets, (3, 6));
-    assert_eq!(settings.config.world.gas_giants, (1, 4));
-    assert_eq!(settings.config.world.ice_giants, (2, 5));
-    assert_eq!(settings.config.ship.engine_level, 3);
-    capture_screenshot(screenshots, "config_fields_applied");
-    next_frame().await;
-
-    // Test typing characters into a focused field (seed allows all ascii_graphic)
-    settings.focused_field = Some(0); // FIELD_SEED
-    settings.edit_buffer = "abc".to_string();
-    let type_input = InputState::empty(0.016).with_typed_chars(vec!['X', 'Y']);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_new_game_config(&mut settings, &type_input);
-    assert_eq!(settings.edit_buffer, "abcXY");
-    next_frame().await;
-
-    // Test typing digits into a numeric field
-    settings.focused_field = Some(1); // FIELD_SYSTEM_SCALE
-    settings.edit_buffer = "1".to_string();
-    let digit_input = InputState::empty(0.016).with_typed_chars(vec!['.', '5']);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_new_game_config(&mut settings, &digit_input);
-    assert_eq!(settings.edit_buffer, "1.5");
-    next_frame().await;
-
-    // Test backspace
-    settings.focused_field = Some(1);
-    settings.edit_buffer = "1.5".to_string();
-    let bs_input = InputState::empty(0.016).with_key_pressed(KeyCode::Backspace);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_new_game_config(&mut settings, &bs_input);
-    assert_eq!(settings.edit_buffer, "1.");
-    next_frame().await;
-
-    // Test typing into range row field (min_field)
-    settings.focused_field = Some(4); // FIELD_INNER_MIN
-    settings.edit_buffer = String::new();
-    let digit_input = InputState::empty(0.016).with_typed_chars(vec!['2']);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_new_game_config(&mut settings, &digit_input);
-    assert_eq!(settings.edit_buffer, "2");
-    next_frame().await;
-
-    // Commit range field with Enter
-    let enter = InputState::empty(0.016).with_key_pressed(KeyCode::Enter);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_new_game_config(&mut settings, &enter);
-    assert!(settings.focused_field.is_none());
-    next_frame().await;
-
-    // Test range row backspace
-    settings.focused_field = Some(5); // FIELD_INNER_MAX
-    settings.edit_buffer = "10".to_string();
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_new_game_config(&mut settings, &bs_input);
-    assert_eq!(settings.edit_buffer, "1");
-    next_frame().await;
-
-    // Test clicking a text field to focus it (config_row click)
-    settings.focused_field = None;
-    settings.edit_buffer.clear();
-    // The seed field is at lx + 220, y ~ 128. lx = sw/2 - 270.
-    let field_x = sw / 2.0 - 270.0 + 220.0 + 10.0;
-    let field_y = 128.0 + 10.0;
-    let click_field = InputState::empty(0.016)
-        .with_mouse_pos(field_x, field_y)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_new_game_config(&mut settings, &click_field);
-    // Should have focused on seed field (field 0)
-    assert!(settings.focused_field.is_some());
-    next_frame().await;
-
-    // Test unfocus on click outside field region
-    settings.focused_field = Some(1);
-    settings.edit_buffer = "2.0".to_string();
-    let outside_click = InputState::empty(0.016)
-        .with_mouse_pos(10.0, 200.0) // far left, outside field region
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_new_game_config(&mut settings, &outside_click);
-    assert!(settings.focused_field.is_none());
-    assert!((settings.config.world.system_scale - 2.0).abs() < 0.01);
-    next_frame().await;
-
-    // Test clicking a range row field to focus it
-    settings.focused_field = None;
-    // Inner planets range row: lx + 220, y depends on scroll
-    // With scroll 0: seed section: y=100+28=128 (seed row), +36=164
-    // System section: y=164+28=192 (system_scale), +32=224 (inhabited_density), +32=256 (outer_extent), +40=296
-    // Planets section: y=296+28=324 (inner_planets row)
-    // Range fields at field_x = lx+220, first field 55px, gap, second at field_x+71
-    let range_field_x = sw / 2.0 - 270.0 + 220.0 + 80.0; // inside max field
-    let range_field_y = 324.0 + 10.0;
-    let click_range = InputState::empty(0.016)
-        .with_mouse_pos(range_field_x, range_field_y)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_new_game_config(&mut settings, &click_range);
-    // Might have focused on inner_max
-    capture_screenshot(screenshots, "config_range_click");
-    next_frame().await;
-
-    // Test slider clicks for all 6 slider-enabled fields.
-    // Slider x: lx + 220 + 120 + 10 = lx + 350, middle at lx + 350 + 70 = lx + 420
-    // lx = sw/2 - 270, so slider_mid_x = sw/2 - 270 + 420 = sw/2 + 150
-    let slider_mid_x = sw / 2.0 + 150.0;
-
-    // Row y positions at scroll_offset=0:
-    // system_scale=192, inhabited_density=224, outer_extent=256
-    // fuel_fraction=520 (after SHIP heading at y=492)
-    // Slider bar_y = row_y + 6, bar_h = 12, click at row_y + 12
-    let slider_rows: &[(f32, f32)] = &[
-        (192.0, 0.0),   // system_scale, scroll=0
-        (224.0, 0.0),   // inhabited_density, scroll=0
-        (256.0, 0.0),   // outer_extent, scroll=0
-        (520.0, 240.0), // fuel_fraction, scroll=240 → effective y=292
-    ];
-
-    for &(base_y, scroll) in slider_rows {
-        settings.focused_field = None;
-        settings.scroll_offset = scroll;
-        let effective_y = base_y - scroll + 12.0;
-        let slider_click = InputState::empty(0.016)
-            .with_mouse_pos(slider_mid_x, effective_y)
-            .with_mouse_btn_pressed(MouseButton::Left);
-        clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-        draw_new_game_config(&mut settings, &slider_click);
-        next_frame().await;
-    }
-    capture_screenshot(screenshots, "config_sliders_clicked");
-    next_frame().await;
-
-    // Test scrolling with mouse wheel
-    settings.scroll_offset = 0.0;
-    let scroll_down = InputState::empty(0.016).with_scroll_y(-3.0);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_new_game_config(&mut settings, &scroll_down);
-    assert!(settings.scroll_offset > 0.0);
-    next_frame().await;
-
-    // Test scrolling with Up/Down keys
-    let up_key = InputState::empty(0.016).with_key_down(KeyCode::Up);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_new_game_config(&mut settings, &up_key);
-    next_frame().await;
-
-    let down_key = InputState::empty(0.016).with_key_down(KeyCode::Down);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_new_game_config(&mut settings, &down_key);
-    capture_screenshot(screenshots, "config_scrolled");
-    next_frame().await;
-
-    // Test Start with focused field (commits field before starting)
-    settings.focused_field = Some(14); // FIELD_FUEL_FRAC
-    settings.edit_buffer = "0.75".to_string();
-    settings.seed_text = "42".to_string();
-    let start_click = InputState::empty(0.016)
-        .with_mouse_pos(cx, start_y + 22.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    let result = draw_new_game_config(&mut settings, &start_click);
-    if let NewGameConfigResult::Start(ref config) = result {
-        assert!((config.ship.fuel_fraction - 0.75).abs() < 0.01);
-    }
-    next_frame().await;
-
-    // Test switching focus from config_row field to another config_row field
-    // This exercises the "commit previous" path in draw_config_row (lines ~1517-1518)
-    settings = NewGameSettings::default();
-    settings.focused_field = Some(1); // system_scale
-    settings.edit_buffer = "3.0".to_string();
-    settings.scroll_offset = 0.0;
-    // Click on seed text field: at lx+220, y=128, w=120, h=24
-    // lx = sw/2 - 270, so field at sw/2 - 50
-    let seed_field_x = sw / 2.0 - 50.0 + 10.0; // inside the field
-    let seed_field_y = 128.0 + 10.0;
-    let switch_click = InputState::empty(0.016)
-        .with_mouse_pos(seed_field_x, seed_field_y)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_new_game_config(&mut settings, &switch_click);
-    // Previous field (system_scale) should have been committed
-    assert!((settings.config.world.system_scale - 3.0).abs() < 0.01);
-    // New field (seed) should be focused
-    assert_eq!(settings.focused_field, Some(0));
-    next_frame().await;
-
-    // Test switching focus from config_row to a range_row field
-    // This exercises the "commit previous" path in draw_range_row (lines ~1614-1615)
-    settings.focused_field = Some(1); // system_scale (config_row field)
-    settings.edit_buffer = "2.5".to_string();
-    settings.scroll_offset = 0.0;
-    // Click on inner_planets min field (range row): at lx+220, y=324, w=55, h=24
-    let range_min_x = sw / 2.0 - 50.0 + 10.0;
-    let range_min_y = 324.0 + 10.0;
-    let range_switch_click = InputState::empty(0.016)
-        .with_mouse_pos(range_min_x, range_min_y)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_new_game_config(&mut settings, &range_switch_click);
-    // Previous field (system_scale) should have been committed
-    assert!((settings.config.world.system_scale - 2.5).abs() < 0.01);
-    next_frame().await;
 }
 
 // === Phase C: Basic Gameplay ===
@@ -697,21 +339,6 @@ async fn phase_basic_gameplay(screenshots: &mut Vec<Snapshot>) {
     assert!(matches!(result, FrameResult::Continue));
     capture_screenshot(screenshots, "game_docked");
     next_frame().await;
-
-    // Open Ship modal
-    game.active_modal = Some(Modal::Ship);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &input);
-    capture_screenshot(screenshots, "game_ship_stats");
-    next_frame().await;
-
-    // Open Stats modal
-    game.active_modal = Some(Modal::Stats);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &input);
-    capture_screenshot(screenshots, "game_stats");
-    next_frame().await;
-    game.active_modal = None;
 
     // Paused state
     game.paused = true;
@@ -823,32 +450,6 @@ async fn phase_arrival(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 }
 
-// === Phase G: Ship Stats (Ship modal) ===
-
-async fn phase_upgrades(screenshots: &mut Vec<Snapshot>) {
-    let mut game = fast_game();
-    let input = InputState::empty(0.016);
-
-    // Open Ship modal which shows ship stats
-    game.active_modal = Some(Modal::Ship);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &input);
-    capture_screenshot(screenshots, "game_ship_modal");
-    next_frame().await;
-
-    // Also render Stats modal for broader coverage
-    game.active_modal = Some(Modal::Stats);
-    // Set some stats so the display has data
-    game.stats.fuel_consumed = 500.0;
-    game.stats.play_time = 3600.0;
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &input);
-    capture_screenshot(screenshots, "game_stats_complete");
-    next_frame().await;
-
-    game.active_modal = None;
-}
-
 // === Phase H: Route Planning ===
 
 async fn phase_route_planning(screenshots: &mut Vec<Snapshot>) {
@@ -890,69 +491,11 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
 
     let input = InputState::empty(0.016);
 
-    // MainMenu screen
-    let mut screen = AppScreen::MainMenu;
+    // ScenarioList screen
+    let mut screen = AppScreen::ScenarioList;
     let quit = step_app(&mut screen, &input);
     assert!(!quit);
     capture_screenshot(screenshots, "step_app_menu");
-    next_frame().await;
-
-    // Compute button positions
-    let sw = screen_width();
-    let sh = screen_height();
-    let cx = sw / 2.0;
-    let cy = sh / 2.0;
-    let btn_x = cx - 130.0;
-    let btn_y = cy - 20.0;
-
-    // MainMenu -> NewGameConfig via NEW GAME click
-    let new_game_click = InputState::empty(0.016)
-        .with_mouse_pos(btn_x + 130.0, btn_y + 22.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    step_app(&mut screen, &new_game_click);
-    assert!(matches!(screen, AppScreen::NewGameConfig(_)));
-    next_frame().await;
-
-    // NewGameConfig -> Back to MainMenu
-    let back_input = InputState::empty(0.016)
-        .with_mouse_pos(50.0, 40.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    step_app(&mut screen, &back_input);
-    assert!(matches!(screen, AppScreen::MainMenu));
-    next_frame().await;
-
-    // NewGameConfig -> Start Game
-    step_app(&mut screen, &new_game_click);
-    if let AppScreen::NewGameConfig(ref mut settings) = screen {
-        settings.seed_text = "42".to_string();
-    }
-    let start_y = sh - 60.0;
-    let start_click = InputState::empty(0.016)
-        .with_mouse_pos(cx, start_y + 22.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    step_app(&mut screen, &start_click);
-    assert!(matches!(screen, AppScreen::Playing(_)));
-    next_frame().await;
-
-    // Playing — run a normal frame
-    step_app(&mut screen, &input);
-    capture_screenshot(screenshots, "step_app_playing");
-    next_frame().await;
-
-    // Escape while docked -> BackToMenu
-    let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
-    step_app(&mut screen, &esc_input);
-    assert!(matches!(screen, AppScreen::MainMenu));
-    next_frame().await;
-
-    // Scenarios button click
-    screen = AppScreen::MainMenu;
-    let scenarios_y = btn_y + 46.0 + 12.0;
-    let scenarios_click = InputState::empty(0.016)
-        .with_mouse_pos(btn_x + 130.0, scenarios_y + 22.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    step_app(&mut screen, &scenarios_click);
-    assert!(matches!(screen, AppScreen::ScenarioList));
     next_frame().await;
 
     // Render scenario list with no input (covers ScenarioListResult::None)
@@ -962,14 +505,15 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // ScenarioList -> Launch basic scenario via click on Launch button
-    // Card starts at y=130, card_w=500. Button y depends on description text wrap.
+    // Card starts at y=175, card_w=500. Button y depends on description text wrap.
     // Scan y-positions to find the button (3-5 lines of description).
+    let sw = screen_width();
     let scenario_card_x = (sw - 500.0) / 2.0;
     let launch_btn_x = scenario_card_x + 500.0 - 100.0 + 44.0;
     for desc_lines in 2..=6 {
         let desc_height = desc_lines as f32 * 20.0;
         let card_h = 36.0 + desc_height + 10.0;
-        let btn_y = 130.0 + card_h - 34.0 + 13.0;
+        let btn_y = 175.0 + card_h - 34.0 + 13.0;
         screen = AppScreen::ScenarioList;
         let launch_click = InputState::empty(0.016)
             .with_mouse_pos(launch_btn_x, btn_y)
@@ -983,75 +527,28 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
             break;
         }
     }
-    screen = AppScreen::ScenarioList;
     next_frame().await;
 
-    // ScenarioList -> Back to MainMenu via Esc
+    // Playing — run a normal frame
+    screen = AppScreen::Playing(Box::new(fast_game()));
+    step_app(&mut screen, &input);
+    capture_screenshot(screenshots, "step_app_playing");
+    next_frame().await;
+
+    // Escape while docked -> BackToScenarioList
     let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
     step_app(&mut screen, &esc_input);
-    assert!(matches!(screen, AppScreen::MainMenu));
+    assert!(matches!(screen, AppScreen::ScenarioList));
     next_frame().await;
 
-    // Quit path (now 2 buttons down from NEW GAME: NEW GAME + SCENARIOS + QUIT)
-    screen = AppScreen::MainMenu;
-    let quit_y = 2.0_f32.mul_add(46.0 + 12.0, btn_y);
-    let quit_click = InputState::empty(0.016)
-        .with_mouse_pos(btn_x + 130.0, quit_y + 22.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    let quit = step_app(&mut screen, &quit_click);
+    // Quit path via QUIT button on scenario list
+    screen = AppScreen::ScenarioList;
+    let quit_esc = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
+    let quit = step_app(&mut screen, &quit_esc);
     assert!(quit);
 
     capture_screenshot(screenshots, "step_app_coverage");
     next_frame().await;
-
-    // Cover NewGameConfigResult::None through step_app
-    screen = AppScreen::NewGameConfig(Box::default());
-    step_app(&mut screen, &input);
-    assert!(matches!(screen, AppScreen::NewGameConfig(_)));
-    next_frame().await;
-}
-
-// === Phase K: Modal interactions ===
-
-async fn phase_modal_interactions(screenshots: &mut Vec<Snapshot>) {
-    let mut game = fast_game();
-    game.ship.fuel = game.ship.fuel_capacity * 0.5;
-
-    // Open Ship modal
-    game.active_modal = Some(Modal::Ship);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &InputState::empty(0.016));
-    capture_screenshot(screenshots, "modal_ship");
-    next_frame().await;
-
-    // R key to refuel while modal is open (cover render.rs:403)
-    game.active_modal = Some(Modal::Ship);
-    let r_input = InputState::empty(0.016).with_key_pressed(KeyCode::R);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &r_input);
-    next_frame().await;
-
-    // Click inside modal area while modal is open (cover suppress_clicks render.rs:1035-1040)
-    game.active_modal = Some(Modal::Ship);
-    let sw = screen_width();
-    let sh = screen_height();
-    let inside_input = InputState::empty(0.016)
-        .with_mouse_pos(sw / 2.0, sh / 2.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &inside_input);
-    next_frame().await;
-
-    // Click outside modal to dismiss (click at top-left corner)
-    let outside_input = InputState::empty(0.016)
-        .with_mouse_pos(10.0, 10.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &outside_input);
-    capture_screenshot(screenshots, "modal_dismiss_click");
-    next_frame().await;
-
-    game.active_modal = None;
 }
 
 // === Phase L: Map click interactions ===
@@ -1291,6 +788,22 @@ async fn phase_body_variations(screenshots: &mut Vec<Snapshot>) {
     capture_screenshot(screenshots, "body_ice_giant");
     next_frame().await;
     game.system.bodies[ice_idx].body_type = BodyType::Rocky; // restore
+
+    // Moon rendering (covers Moon/Planetoid branch — inhabited)
+    game.system.bodies[gas_idx].body_type = BodyType::Moon;
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    next_frame().await;
+    game.system.bodies[gas_idx].body_type = BodyType::Rocky;
+
+    // Planetoid rendering (uninhabited path)
+    game.system.bodies[gas_idx].body_type = BodyType::Planetoid;
+    game.system.bodies[gas_idx].inhabited = false;
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    next_frame().await;
+    game.system.bodies[gas_idx].body_type = BodyType::Rocky;
+    game.system.bodies[gas_idx].inhabited = true;
 
     // Highlight a body (different from selected)
     let inhabited = game.system.inhabited_indices();
@@ -1611,31 +1124,6 @@ async fn phase_input_coverage(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 }
 
-// === Phase T: Player age states ===
-
-async fn phase_player_age(screenshots: &mut Vec<Snapshot>) {
-    let mut game = fast_game();
-
-    // Set player to retired state (65 years old)
-    game.player_age.bio_seconds = (65.0 - game.player_age.start_age) * 365.25 * 24.0 * 3600.0;
-    game.active_modal = Some(Modal::Stats);
-
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &InputState::empty(0.016));
-    capture_screenshot(screenshots, "player_retired");
-    next_frame().await;
-
-    // Set player to dead state (86 years old — is_dead() requires bio_age >= 85)
-    game.player_age.bio_seconds = (86.0 - game.player_age.start_age) * 365.25 * 24.0 * 3600.0;
-
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &InputState::empty(0.016));
-    capture_screenshot(screenshots, "player_dead");
-    next_frame().await;
-
-    game.active_modal = None;
-}
-
 // === Phase U: Remaining render.rs coverage gaps ===
 
 #[allow(clippy::too_many_lines)]
@@ -1665,29 +1153,6 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     game.highlighted_body = None;
     game.highlight_trajectory.clear();
     game.camera = Camera::default();
-
-    // (b) Action bar button click (Ship button)
-    game.active_modal = None;
-    let bar_y = sh - 28.0 - 44.0;
-    let btn_y = bar_y + (44.0 - 30.0) / 2.0;
-    let ship_btn_x = 240.0; // center of Ship button
-    let ship_btn_cy = btn_y + 15.0; // center of button height
-    let action_click = InputState::empty(0.016)
-        .with_mouse_pos(ship_btn_x, ship_btn_cy)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &action_click);
-    capture_screenshot(screenshots, "u_action_bar_click");
-    next_frame().await;
-
-    // (c) Action bar hover on Stats button (no click)
-    game.active_modal = None;
-    let stats_btn_x = 324.0; // center of Stats button
-    let hover_input = InputState::empty(0.016).with_mouse_pos(stats_btn_x, ship_btn_cy);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &hover_input);
-    capture_screenshot(screenshots, "u_action_bar_hover");
-    next_frame().await;
 
     // (i) TransferSelect with synthetic options including unaffordable ones
     let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
@@ -1792,16 +1257,6 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
 
     // Restore dock
     game.docked_at = Some(from);
-    game.active_modal = None;
-
-    // (o) Escape to close modal
-    game.active_modal = Some(Modal::Ship);
-    let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &esc_input);
-    assert!(game.active_modal.is_none());
-    capture_screenshot(screenshots, "u_esc_close_modal");
-    next_frame().await;
 
     // (r) Up arrow in TransferSelect with selected > 0 (render.rs:389)
     let two_options = vec![
@@ -1904,8 +1359,6 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
 // === Phase W: Scenario list coverage ===
 
 async fn phase_scenario_list(screenshots: &mut Vec<Snapshot>) {
-    use gravity_game::test_harness::{draw_scenario_list, ScenarioListResult};
-
     // (a) Draw scenario list with no interaction
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     let result = draw_scenario_list(&InputState::empty(0.016));
@@ -1917,7 +1370,7 @@ async fn phase_scenario_list(screenshots: &mut Vec<Snapshot>) {
     let esc_input = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     let result = draw_scenario_list(&esc_input);
-    assert!(matches!(result, ScenarioListResult::Back));
+    assert!(matches!(result, ScenarioListResult::Quit));
     next_frame().await;
 
     // (c) Launch basic scenario via click — scan y-positions for the button
@@ -1927,7 +1380,7 @@ async fn phase_scenario_list(screenshots: &mut Vec<Snapshot>) {
     for desc_lines in 2..=6 {
         let desc_height = desc_lines as f32 * 20.0;
         let card_h = 36.0 + desc_height + 10.0;
-        let btn_y = 130.0 + card_h - 34.0 + 13.0;
+        let btn_y = 175.0 + card_h - 34.0 + 13.0;
         clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
         let launch_input = InputState::empty(0.016)
             .with_mouse_pos(launch_btn_x, btn_y)
@@ -1997,12 +1450,12 @@ fn check_overlaps(rects: &[(f32, f32, f32, f32)], label: &str) {
 async fn phase_text_overlap(screenshots: &mut Vec<Snapshot>) {
     let input = InputState::empty(0.016);
 
-    // --- Main menu ---
+    // --- Scenario list ---
     set_collect_text_rects(true);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_main_menu(&input);
+    draw_scenario_list(&input);
     let rects = drain_text_rects();
-    check_overlaps(&rects, "main_menu");
+    check_overlaps(&rects, "scenario_list");
     capture_screenshot(screenshots, "x_overlap_menu");
     next_frame().await;
 
@@ -2014,16 +1467,6 @@ async fn phase_text_overlap(screenshots: &mut Vec<Snapshot>) {
     let rects = drain_text_rects();
     check_overlaps(&rects, "docked");
     capture_screenshot(screenshots, "x_overlap_docked");
-    next_frame().await;
-
-    // --- New game config ---
-    let mut settings = NewGameSettings::default();
-    set_collect_text_rects(true);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    draw_new_game_config(&mut settings, &input);
-    let rects = drain_text_rects();
-    check_overlaps(&rects, "new_game_config");
-    capture_screenshot(screenshots, "x_overlap_config");
     next_frame().await;
 
     // --- Cover text_width directly ---
