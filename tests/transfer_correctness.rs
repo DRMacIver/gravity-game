@@ -18,11 +18,11 @@ fn hohmann_departure(r1: f64, r2: f64) -> (DVec2, DVec2) {
     (pos, vel)
 }
 
-// --- Full system tests (SolarSystem::generate) ---
+// --- Tests using generate_test_system (has all body types) ---
 
 #[test]
 fn test_escape_delta_v_star_child() {
-    let system = SolarSystem::generate(42);
+    let system = SolarSystem::generate_test_system();
     let planetoid_idx =
         system.bodies.iter().position(|b| b.body_type == BodyType::Planetoid).unwrap();
     let dv = escape_delta_v(&system, planetoid_idx);
@@ -31,7 +31,7 @@ fn test_escape_delta_v_star_child() {
 
 #[test]
 fn test_escape_delta_v_moon() {
-    let system = SolarSystem::generate(42);
+    let system = SolarSystem::generate_test_system();
     let moon_idx = system
         .bodies
         .iter()
@@ -46,7 +46,7 @@ fn test_escape_delta_v_moon() {
 
 #[test]
 fn test_departure_velocity_planet() {
-    let system = SolarSystem::generate(42);
+    let system = SolarSystem::generate_test_system();
     let planet_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Rocky).unwrap();
     let vel = departure_velocity(&system, planet_idx, 0.0);
     assert!(vel.length() > 0.0);
@@ -54,7 +54,7 @@ fn test_departure_velocity_planet() {
 
 #[test]
 fn test_departure_velocity_moon() {
-    let system = SolarSystem::generate(42);
+    let system = SolarSystem::generate_test_system();
     let moon_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Moon).unwrap();
     let vel = departure_velocity(&system, moon_idx, 0.0);
     assert!(vel.length() > 0.0);
@@ -62,14 +62,14 @@ fn test_departure_velocity_moon() {
 
 #[test]
 fn test_departure_velocity_star() {
-    let system = SolarSystem::generate(42);
+    let system = SolarSystem::generate_test_system();
     let vel = departure_velocity(&system, 0, 0.0);
     assert!(vel.length() < 1e-6);
 }
 
 #[test]
 fn test_star_orbiting_ancestor_planet() {
-    let system = SolarSystem::generate(42);
+    let system = SolarSystem::generate_test_system();
     let planet_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Rocky).unwrap();
     let (anc_idx, _) = star_orbiting_ancestor(&system, planet_idx);
     assert_eq!(anc_idx, planet_idx);
@@ -77,7 +77,7 @@ fn test_star_orbiting_ancestor_planet() {
 
 #[test]
 fn test_star_orbiting_ancestor_moon() {
-    let system = SolarSystem::generate(42);
+    let system = SolarSystem::generate_test_system();
     let moon_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Moon).unwrap();
     let (anc_idx, _) = star_orbiting_ancestor(&system, moon_idx);
     let parent_idx = system.bodies[moon_idx].parent.unwrap();
@@ -86,14 +86,14 @@ fn test_star_orbiting_ancestor_moon() {
 
 #[test]
 fn test_star_orbiting_ancestor_star() {
-    let system = SolarSystem::generate(42);
+    let system = SolarSystem::generate_test_system();
     let (anc_idx, _) = star_orbiting_ancestor(&system, 0);
     assert_eq!(anc_idx, 0);
 }
 
 #[test]
 fn test_star_orbiting_ancestor_for_moon() {
-    let system = SolarSystem::generate(42);
+    let system = SolarSystem::generate_test_system();
     for (i, body) in system.bodies.iter().enumerate() {
         if body.body_type == BodyType::Moon {
             let (ancestor_idx, _ancestor_body) = star_orbiting_ancestor(&system, i);
@@ -170,8 +170,8 @@ fn test_orrery_simulate_near_star_only_for_tutorial() {
 }
 
 #[test]
-fn test_orrery_simulate_deflects_in_full_system() {
-    let system = SolarSystem::generate(42);
+fn test_orrery_simulate_deflects_with_gas_giant() {
+    let system = SolarSystem::generate_test_system();
     let (pos, vel) = hohmann_departure(AU, 5.0 * AU);
     let r1 = AU;
     let r2 = 5.0 * AU;

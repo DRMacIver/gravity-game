@@ -615,8 +615,8 @@ mod tests {
 
     #[test]
     fn test_passive_body_uses_keplerian() {
-        // Create a full system that has passive bodies (moons)
-        let system = SolarSystem::generate_with_config(42, &crate::world::WorldConfig::default());
+        // Create a system that has passive bodies (moons)
+        let system = SolarSystem::generate_test_system();
         // Find a passive body (moon)
         let passive_idx = system
             .bodies

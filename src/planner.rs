@@ -2966,4 +2966,26 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_nbody_position_passive_body() {
+        // Test that nbody_position works for passive bodies (moons)
+        let system = SolarSystem::generate_test_system();
+        let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0, 3600.0);
+        // Body 2 is a moon (passive) — nbody_position should use parent + Keplerian offset
+        let pos = nbody_position(&cache, &system, 2, 0.0);
+        assert!(pos.length() > 0.0);
+        assert!(pos.x.is_finite());
+    }
+
+    #[test]
+    fn test_nbody_velocity_passive_body() {
+        // Test that nbody_velocity works for passive bodies (moons)
+        let system = SolarSystem::generate_test_system();
+        let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0, 3600.0);
+        // Body 2 is a moon (passive) — nbody_velocity should use parent + Keplerian offset
+        let vel = nbody_velocity(&cache, &system, 2, 0.0);
+        assert!(vel.length() > 0.0);
+        assert!(vel.x.is_finite());
+    }
 }

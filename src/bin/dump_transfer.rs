@@ -1,5 +1,5 @@
 //! Dump orbit and transfer trajectory data as JSON for verification.
-use gravity_game::test_support::{planner_quick_transfers, EphemerisCache, Game};
+use gravity_game::test_support::{planner_quick_transfers, EphemerisCache, Game, GameConfig};
 
 const AU: f64 = 1.496e11;
 const G: f64 = 6.674e-11;
@@ -122,8 +122,13 @@ fn dump_scenario(
     print!("  }}");
 }
 
+fn tutorial_game() -> Game {
+    let system = gravity_game::test_support::SolarSystem::generate_tutorial();
+    Game::new_scenario(GameConfig::default(), system)
+}
+
 fn main() {
-    let game = Game::new(42);
+    let game = tutorial_game();
     let cache = EphemerisCache::precompute(&game.system, 0.0, FIVE_YEARS, 86_400.0);
     let inhabited = game.system.inhabited_indices();
 
@@ -141,13 +146,6 @@ fn main() {
 
     // Scenario 3: First and third inhabited
     dump_scenario("inhabited_far", &game, &cache, inhabited[0], inhabited[2], 0.0);
-    println!(",");
-
-    // Scenario 4: Different seed
-    let game2 = Game::new(99);
-    let cache2 = EphemerisCache::precompute(&game2.system, 0.0, FIVE_YEARS, 86_400.0);
-    let inhabited2 = game2.system.inhabited_indices();
-    dump_scenario("seed_99", &game2, &cache2, inhabited2[0], inhabited2[1], 0.0);
     println!();
 
     println!("  ]");

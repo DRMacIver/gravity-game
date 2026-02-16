@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn test_passive_body_position() {
-        let system = SolarSystem::generate_with_config(42, &crate::world::WorldConfig::default());
+        let system = SolarSystem::generate_test_system();
         let passive_idx = system
             .bodies
             .iter()

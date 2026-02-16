@@ -1,17 +1,14 @@
 //! Slow correctness tests for the route-finding module.
 //!
-//! These tests use `SolarSystem::generate(seed)` with a full ~300-body system
-//! and are too expensive for the coverage test suite.
+//! These tests use `SolarSystem::generate_test_system()` which creates a
+//! 7-body system with 4 inhabited bodies.
 
 use gravity_game::test_support::*;
 
 #[test]
-#[ignore = ">8min full-system route — run with `just test-slow`"]
+#[ignore = ">1min route on test system — run with `just test-slow`"]
 fn test_time_limit_bailout() {
-    // Use full system with many iterations so the 200ms time limit triggers.
-    // Keep max_neighbors low to limit per-iteration cost while still allowing
-    // enough iterations for the time check to fire.
-    let system = SolarSystem::generate(42);
+    let system = SolarSystem::generate_test_system();
     let inhabited = system.inhabited_indices();
     let mut ship = Ship::new_starter();
     ship.fuel_capacity = 2000.0;

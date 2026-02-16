@@ -2,7 +2,6 @@ use crate::game::{Camera, Game, GameConfig};
 use crate::orbit::AU;
 use crate::scenario_data::build_basic_from_data;
 use crate::ship::ShipConfig;
-use crate::world::WorldConfig;
 
 /// A playtest scenario with a hand-crafted game state.
 #[allow(missing_docs)]
@@ -30,7 +29,7 @@ pub const SCENARIO_SHIP: ShipConfig =
     ShipConfig { fuel_fraction: 1.0, engine_level: 2, fuel_tank_level: 1 };
 
 fn scenario_game(seed: u64, system: crate::world::SolarSystem, zoom_au: f64) -> Game {
-    let config = GameConfig { seed, world: WorldConfig::default(), ship: SCENARIO_SHIP };
+    let config = GameConfig { seed, ship: SCENARIO_SHIP };
     let mut game = Game::new_scenario(config, system);
     game.camera = Camera::new();
     game.camera.zoom = AU * zoom_au / 600.0;

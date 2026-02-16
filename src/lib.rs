@@ -160,11 +160,7 @@ pub mod test_support {
     pub use crate::orrery::{is_significant, Orrery};
 
     // --- world ---
-    pub use crate::world::{
-        generate_name, generate_planet_name, pick_str, roman, scale_count, unique_name,
-        unique_planet_name, Body, BodyType, SolarSystem, WorldConfig, PLANET_PREFIXES,
-        PLANET_SUFFIXES, SYLLABLES,
-    };
+    pub use crate::world::{Body, BodyType, SolarSystem};
 
     // --- game ---
     pub use crate::game::{
@@ -237,6 +233,6 @@ pub mod test_harness {
     pub use crate::timeline::WorldTimeline;
     pub use crate::transfer::{BurnMarker, Trajectory, TransferOption};
     pub use crate::worker::BackgroundWorker;
-    pub use crate::world::{BodyType, SolarSystem, WorldConfig};
+    pub use crate::world::{BodyType, SolarSystem};
     pub use crate::{step_app, window_conf, AppScreen};
 }

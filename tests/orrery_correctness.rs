@@ -1,29 +1,30 @@
 //! Slow correctness tests for the `Orrery` N-body integrator.
 //!
-//! These tests use `SolarSystem::generate(seed)` which creates ~300 bodies
-//! and are too expensive for the coverage test suite.
+//! These tests use `SolarSystem::generate_test_system()` which creates a
+//! 7-body system with all body types (Star, Rocky, Moon, `GasGiant`, `IceGiant`, Planetoid).
 
 use gravity_game::test_support::*;
 
 #[test]
-fn test_new_from_full_system() {
-    let system = SolarSystem::generate(42);
+fn test_new_from_test_system() {
+    let system = SolarSystem::generate_test_system();
     let orrery = Orrery::new(&system, 0.0);
     assert_eq!(orrery.body_count(), system.bodies.len());
 }
 
 #[test]
-fn test_full_system_significant_count() {
-    let system = SolarSystem::generate(42);
+fn test_system_significant_count() {
+    let system = SolarSystem::generate_test_system();
     let orrery = Orrery::new(&system, 0.0);
     let expected = system.bodies.iter().filter(|b| is_significant(b.body_type, b.parent)).count();
     assert_eq!(orrery.significant_count(), expected);
-    assert!(expected < 15);
+    // Star + GasGiant + IceGiant = 3 significant bodies
+    assert_eq!(expected, 3);
 }
 
 #[test]
 fn test_passive_body_follows_parent() {
-    let system = SolarSystem::generate(42);
+    let system = SolarSystem::generate_test_system();
     let mut orrery = Orrery::new(&system, 0.0);
 
     let moon_idx = system.bodies.iter().position(|b| b.body_type == BodyType::Moon).unwrap();
@@ -49,9 +50,9 @@ fn test_passive_body_follows_parent() {
 
 #[test]
 fn test_gravity_at_is_finite() {
-    let system = SolarSystem::generate(42);
+    let system = SolarSystem::generate_test_system();
     let orrery = Orrery::new(&system, 0.0);
-    for i in 0..system.bodies.len().min(20) {
+    for i in 0..system.bodies.len() {
         let pos = orrery.body_position(i);
         let g = orrery.gravity_at(pos);
         assert!(g.x.is_finite());

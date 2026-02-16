@@ -1343,4 +1343,20 @@ mod tests {
         let r = DVec2::new(AU, 0.0);
         assert!(lambert_uv(mu, r, -r, 86400.0 * 365.0, true).is_none());
     }
+
+    #[test]
+    fn test_escape_delta_v_moon() {
+        let system = SolarSystem::generate_test_system();
+        // Body 2 is a Moon orbiting Rocky (body 1) which orbits Star (body 0)
+        let dv = escape_delta_v(&system, 2);
+        assert!(dv > 0.0);
+    }
+
+    #[test]
+    fn test_star_orbiting_ancestor_moon() {
+        let system = SolarSystem::generate_test_system();
+        // Body 2 (Moon) → parent is body 1 (Rocky) → parent is body 0 (Star)
+        let (ancestor, _) = star_orbiting_ancestor(&system, 2);
+        assert_eq!(ancestor, 1);
+    }
 }

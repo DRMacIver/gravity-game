@@ -11,7 +11,7 @@ use crate::ship::{Ship, ShipConfig};
 use crate::timeline::{TimelineExtension, WorldTimeline};
 use crate::transfer::TransferOption;
 use crate::worker::{BackgroundWorker, CancelToken};
-use crate::world::{SolarSystem, WorldConfig};
+use crate::world::SolarSystem;
 
 #[allow(missing_docs)]
 /// Tracks mouse drag state to disambiguate clicks from drags.
@@ -147,13 +147,12 @@ impl Camera {
 #[derive(Clone, Debug)]
 pub struct GameConfig {
     pub seed: u64,
-    pub world: WorldConfig,
     pub ship: ShipConfig,
 }
 
 impl Default for GameConfig {
     fn default() -> Self {
-        Self { seed: 42, world: WorldConfig::default(), ship: ShipConfig::default() }
+        Self { seed: 42, ship: ShipConfig::default() }
     }
 }
 
@@ -308,17 +307,6 @@ fn round_to_nice(x: f64) -> f64 {
 
 #[allow(missing_docs)]
 impl Game {
-    pub fn new(seed: u64) -> Self {
-        Self::new_with_config(GameConfig { seed, ..GameConfig::default() })
-    }
-
-    pub fn new_with_config(config: GameConfig) -> Self {
-        let seed = config.seed;
-        debug!("Creating new game with seed {seed}");
-        let system = SolarSystem::generate_with_config(seed, &config.world);
-        Self::from_system(config, system)
-    }
-
     /// Create a game from a pre-built solar system (used by scenarios).
     pub fn new_scenario(config: GameConfig, system: SolarSystem) -> Self {
         Self::from_system(config, system)
@@ -1200,6 +1188,13 @@ impl Game {
 mod tests {
     use super::*;
 
+    /// Create a default game from the tutorial system for unit tests.
+    fn test_game() -> Game {
+        let system = crate::world::SolarSystem::generate_tutorial();
+        let config = GameConfig::default();
+        Game::from_system(config, system)
+    }
+
     /// Small 4-body game with boosted ship stats for transfer tests.
     /// Uses tutorial system geometry (~0.1s for `select_destination` vs ~6.5s with full system).
     /// `is_tutorial` is false so the planner's flyby search in `select_destination` and
@@ -1306,7 +1301,7 @@ mod tests {
 
     #[test]
     fn camera_follow_on_new_game() {
-        let g = Game::new(42);
+        let g = test_game();
         let docked = g.docked_at.unwrap();
         assert_eq!(g.camera_follow, Some(CameraFollow::Body(docked)));
     }
@@ -1338,7 +1333,7 @@ mod tests {
 
     #[test]
     fn crash_dump_docked() {
-        let g = Game::new(42);
+        let g = test_game();
         let path = g.crash_dump("test dump");
         let contents = std::fs::read_to_string(&path).unwrap();
         assert!(contents.contains("test dump"));
@@ -1477,9 +1472,8 @@ mod tests {
     // === Game creation ===
 
     #[test]
-    fn game_new() {
-        let g = Game::new(42);
-        assert_eq!(g.seed, 42);
+    fn game_from_system() {
+        let g = test_game();
         assert!(g.docked_at.is_some());
         assert!(matches!(g.state, GameState::Docked));
         assert!(g.paused);
@@ -1498,7 +1492,7 @@ mod tests {
 
     #[test]
     fn game_notify() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.notify("msg", NotificationLevel::Info, 3.0);
         assert_eq!(g.notifications.len(), 1);
         assert_eq!(g.notifications[0].message, "msg");
@@ -1506,7 +1500,7 @@ mod tests {
 
     #[test]
     fn game_default_time_warp() {
-        let g = Game::new(42);
+        let g = test_game();
         assert!(g.default_time_warp() > 0.0);
     }
 
@@ -1567,7 +1561,7 @@ mod tests {
 
     #[test]
     fn update_paused_no_time_advance() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.paused = true;
         let t = g.time;
         g.update(1.0);
@@ -1576,7 +1570,7 @@ mod tests {
 
     #[test]
     fn update_time_advance() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.paused = false;
         g.time_warp = 10.0;
         let t = g.time;
@@ -1586,7 +1580,7 @@ mod tests {
 
     #[test]
     fn update_notifications_fade() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.notify("fade", NotificationLevel::Info, 0.5);
         // First update decrements remaining past 0
         g.update(1.0);
@@ -1649,7 +1643,7 @@ mod tests {
 
     #[test]
     fn clear_highlight() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.highlighted_body = Some(5);
         g.highlight_trajectory.push(DVec2::ZERO);
         g.clear_highlight();
@@ -1669,7 +1663,7 @@ mod tests {
 
     #[test]
     fn set_highlight_none() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.highlighted_body = Some(3);
         g.set_highlight(None);
         assert!(g.highlighted_body.is_none());
@@ -1677,7 +1671,7 @@ mod tests {
 
     #[test]
     fn set_highlight_same_body() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         let docked = g.docked_at.unwrap();
         g.set_highlight(Some(docked));
         assert_eq!(g.highlighted_body, Some(docked));
@@ -1687,7 +1681,7 @@ mod tests {
 
     #[test]
     fn set_highlight_not_docked() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.docked_at = None;
         g.set_highlight(Some(5));
         assert_eq!(g.highlighted_body, Some(5));
@@ -1709,7 +1703,7 @@ mod tests {
 
     #[test]
     fn plan_route_not_docked() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.docked_at = None;
         g.plan_route(5);
         assert!(g.fastest_route.is_none());
@@ -1720,7 +1714,7 @@ mod tests {
 
     #[test]
     fn advance_route_no_route() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.planned_route = None;
         g.advance_route(5);
         assert!(g.planned_route.is_none());
@@ -1769,7 +1763,7 @@ mod tests {
 
     #[test]
     fn select_destination_same_body() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         let docked = g.docked_at.unwrap();
         g.select_destination(docked);
         assert!(matches!(g.state, GameState::Docked));
@@ -1777,7 +1771,7 @@ mod tests {
 
     #[test]
     fn select_destination_uninhabited() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         let uninhabited = g.system.bodies.iter().position(|b| !b.inhabited).unwrap();
         g.select_destination(uninhabited);
         assert!(matches!(g.state, GameState::Docked));
@@ -1814,7 +1808,7 @@ mod tests {
 
     #[test]
     fn select_destination_not_docked_at() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.docked_at = None;
         g.select_destination(5);
         assert!(matches!(g.state, GameState::Docked));
@@ -1842,7 +1836,7 @@ mod tests {
 
     #[test]
     fn cancel_transfer_when_docked() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.cancel_transfer();
         assert!(matches!(g.state, GameState::Docked));
     }
@@ -1885,7 +1879,7 @@ mod tests {
 
     #[test]
     fn is_in_transit_docked() {
-        let g = Game::new(42);
+        let g = test_game();
         assert!(!g.is_in_transit());
         assert!(g.transit_progress().abs() < 0.01);
     }
@@ -1947,7 +1941,7 @@ mod tests {
 
     #[test]
     fn refuel_success() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.ship.fuel = 100.0;
         g.refuel();
         assert!((g.ship.fuel - g.ship.fuel_capacity).abs() < 0.01);
@@ -1955,7 +1949,7 @@ mod tests {
 
     #[test]
     fn refuel_not_docked() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.docked_at = None;
         g.ship.fuel = 100.0;
         g.refuel();
@@ -1964,7 +1958,7 @@ mod tests {
 
     #[test]
     fn refuel_not_inhabited() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         let uninhabited = g.system.bodies.iter().position(|b| !b.inhabited).unwrap();
         g.docked_at = Some(uninhabited);
         g.ship.fuel = 100.0;
@@ -1976,7 +1970,7 @@ mod tests {
 
     #[test]
     fn ship_position_docked() {
-        let g = Game::new(42);
+        let g = test_game();
         let pos = g.ship_position();
         assert!(pos.length() > 0.0);
     }
@@ -1995,7 +1989,7 @@ mod tests {
 
     #[test]
     fn ship_position_no_dock() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.docked_at = None;
         let pos = g.ship_position();
         assert!(pos == DVec2::ZERO);
@@ -2014,7 +2008,7 @@ mod tests {
 
     #[test]
     fn compute_suggestions_not_docked() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.docked_at = None;
         g.compute_suggestions();
         assert!(g.suggested_transfers.is_empty());
@@ -2113,7 +2107,7 @@ mod tests {
     #[test]
     fn advance_route_mid_route() {
         use crate::route::{Route, RouteHop};
-        let mut g = Game::new(42);
+        let mut g = test_game();
         let inhabited = g.system.inhabited_indices();
         // Build a 3-hop route manually
         let hop_a = RouteHop {
@@ -2193,7 +2187,7 @@ mod tests {
 
     #[test]
     fn update_time_advances() {
-        let mut g = Game::new(42);
+        let mut g = test_game();
         g.paused = false;
         g.time_warp = 1000.0;
         g.update(10.0);
