@@ -2,7 +2,7 @@ use crate::game::{Camera, Game, GameConfig};
 use crate::orbit::AU;
 use crate::scenario_data::{
     build_grand_tour_from_data, build_jovian_from_data, build_system_from_params,
-    build_triple_giants_from_data, load_slingshot_params,
+    load_slingshot_params,
 };
 use crate::ship::ShipConfig;
 use crate::world::WorldConfig;
@@ -39,13 +39,6 @@ pub fn scenarios() -> Vec<Scenario> {
             description: "Two gas giants dominate this system. Inhabited planets orbit nearby — \
                            explore direct flights and slingshots via the giants.",
             build: build_jovian_moons_scenario,
-        },
-        Scenario {
-            id: "triple_giants",
-            name: "Triple Giants",
-            description: "Three massive gas giants perturb the orbits of three inhabited planets. \
-                           Gravitational chaos creates varied transfer windows — timing matters.",
-            build: build_triple_giants_scenario,
         },
     ]
 }
@@ -85,12 +78,6 @@ pub fn build_jovian_moons_scenario() -> Game {
     scenario_game(997, system, 30.0)
 }
 
-/// Build the Triple Giants scenario.
-pub fn build_triple_giants_scenario() -> Game {
-    let (system, _ship) = build_triple_giants_from_data();
-    scenario_game(996, system, 35.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,7 +109,7 @@ mod tests {
     #[test]
     fn test_scenario_count() {
         let all = scenarios();
-        assert!(all.len() >= 4);
+        assert!(all.len() >= 3);
         for s in &all {
             assert!(!s.id.is_empty());
             assert!(!s.name.is_empty());

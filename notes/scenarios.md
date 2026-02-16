@@ -41,3 +41,21 @@ Documentation of scenarios removed during the minimalist core pare-down.
 **Route**: Haven → Titan (gravity assist) → Sol (Oberth burn at perihelion) → Far Reach
 
 **Key design**: Extended planner horizon (3× Hohmann time, uncapped) needed because far-out destinations (40 AU) have Hohmann times ≈ 48 years. Large flyby sample counts (5000 single, 2000 double) for robust discovery. `start_time` parameter shifts all body anomalies to find favorable alignment.
+
+---
+
+## triple_giants
+
+**Name**: Triple Giants
+**Description**: Three massive gas giants perturb the orbits of three inhabited planets. Gravitational chaos creates varied transfer windows — timing matters.
+
+**System layout** (7 bodies):
+- Body 0: "Sol" — Star, mass=1.989e30
+- Bodies 1-3: 3 gas giants (GasGiant), mass=g_m × Jupiter, orbits=g_r AU
+- Bodies 4-6: 3 inhabited rocky planets (Colony, TechHub, MiningOutpost), orbits=p_r AU
+
+**Parameters** (15 floats): `g1_r`, `g2_r`, `g3_r`, `g1_a`, `g2_a`, `g3_a`, `g1_m`, `g2_m`, `g3_m`, `p1_r`, `p2_r`, `p3_r`, `p1_a`, `p2_a`, `p3_a`
+
+**Constraints** (10): affordability for all 6 directed pairs of inhabited bodies, plus 4 short-wait constraints.
+
+**Key design**: Uses a generic `binary_to_json` serialization for the 15-parameter vector with hardcoded key names.

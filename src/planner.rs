@@ -769,64 +769,6 @@ fn oberth_flyby_dv(
     dv_oberth.min(dv_naive)
 }
 
-/// Analytical Oberth delta-v for a star flyby.
-///
-/// `MIN_BODY_DISTANCE` prevents the simulation from resolving the deep gravity
-/// well near the star, so the simulated velocity at the "flyby point" is wrong.
-/// Instead, compute the delta-v analytically from orbital mechanics:
-///
-/// 1. From the leg departure state (far from star, where gravity IS accurate),
-///    compute the orbital energy and perihelion distance.
-/// 2. Convert incoming/outgoing heliocentric velocities to `v_infinity`.
-/// 3. Apply the Oberth formula at the analytical perihelion.
-///
-/// `r_ref` and `v_ref`: position/velocity at the leg departure (far from star)
-/// `v_in_helio`: simulated ship velocity at the flyby (used only for energy)
-/// `v_out_helio`: Lambert departure velocity for the next leg
-/// `star_radius`: physical radius of the star
-/// `star_mass`: mass of the star
-fn star_oberth_dv(
-    r_ref: DVec2,
-    v_ref: DVec2,
-    v_out_helio: DVec2,
-    r_at_flyby: f64,
-    star_radius: f64,
-    star_mass: f64,
-) -> f64 {
-    let mu = G * star_mass;
-
-    // Incoming orbit energy from the reference state (far from star)
-    let r_mag = r_ref.length().max(1.0);
-    let v_mag = v_ref.length();
-    let e_in = v_mag * v_mag / 2.0 - mu / r_mag;
-
-    // Angular momentum → perihelion
-    let ang_mom = r_ref.x.mul_add(v_ref.y, -(r_ref.y * v_ref.x));
-    let l_sq = ang_mom * ang_mom;
-    let ecc_sq = l_sq.mul_add(2.0 * e_in / (mu * mu), 1.0).max(0.0);
-    let ecc = ecc_sq.sqrt();
-    let r_peri =
-        if ecc > 1e-10 { (l_sq / (mu * (1.0 + ecc))).max(star_radius) } else { star_radius };
-
-    // v_infinity for incoming orbit
-    let v_inf_in = (2.0 * e_in).max(0.0).sqrt();
-
-    // Outgoing orbit energy from the Lambert departure at flyby position
-    let v_out_mag = v_out_helio.length();
-    let e_out = v_out_mag * v_out_mag / 2.0 - mu / r_at_flyby.max(1.0);
-    let v_inf_out = (2.0 * e_out).max(0.0).sqrt();
-
-    // Oberth maneuver at perihelion
-    let v_peri_in = v_inf_in.mul_add(v_inf_in, 2.0 * mu / r_peri).sqrt();
-    let v_peri_out = v_inf_out.mul_add(v_inf_out, 2.0 * mu / r_peri).sqrt();
-    let dv_oberth = (v_peri_out - v_peri_in).abs();
-
-    // Naive fallback: simple speed difference at infinity
-    let dv_naive = (v_inf_out - v_inf_in).abs();
-
-    dv_oberth.min(dv_naive)
-}
-
 // ============================================================================
 // Phase 3: Pareto Selection
 // ============================================================================
@@ -1184,7 +1126,7 @@ pub fn plan_route(
             let n_flybys = route.via_bodies.len();
             let has_flyby = n_flybys >= 1 && route.burn_sequence.len() >= 2;
 
-            let (final_vel, waypoints, dv_flyby_actual, mid_course_burns, _arr_override) =
+            let (final_vel, waypoints, dv_flyby_actual, mid_course_burns) =
                 if n_flybys >= 2 && route.burn_sequence.len() >= 3 {
                     // Double-flyby: 3-leg propagation (departure→via1→via2→destination)
                     let t_flyby1 = route.burn_sequence[1].time;
@@ -1217,31 +1159,17 @@ pub fn plan_route(
                         via1_vel,
                     );
 
-                    // Compute flyby1 delta-v.
-                    // Stars: analytical Oberth (simulation can't resolve deep well).
-                    let via1_is_star =
-                        system.bodies[via1_idx].body_type == crate::world::BodyType::Star;
+                    // Compute flyby1 delta-v via Oberth maneuver.
                     let (leg2_vel, dv_flyby1) = match leg2_sols.first() {
                         Some(&(v2_dep, _)) => {
-                            let dv = if via1_is_star {
-                                star_oberth_dv(
-                                    dep_pos,
-                                    dep_vel,
-                                    v2_dep,
-                                    leg1_end_pos.length(),
-                                    system.bodies[via1_idx].radius,
-                                    system.star_mass,
-                                )
-                            } else {
-                                let via1_body = &system.bodies[via1_idx];
-                                oberth_flyby_dv(
-                                    leg1_end_vel,
-                                    v2_dep,
-                                    via1_vel,
-                                    via1_body.radius,
-                                    via1_body.mass,
-                                )
-                            };
+                            let via1_body = &system.bodies[via1_idx];
+                            let dv = oberth_flyby_dv(
+                                leg1_end_vel,
+                                v2_dep,
+                                via1_vel,
+                                via1_body.radius,
+                                via1_body.mass,
+                            );
                             (v2_dep, dv)
                         }
                         None => unreachable!(),
@@ -1299,29 +1227,7 @@ pub fn plan_route(
                     }
 
                     // Lambert solve for leg 3 from flyby2 position to destination.
-                    // For star flybys: the simulated position is wrong because
-                    // MIN_BODY_DISTANCE prevents reaching the true perihelion.
-                    // Use the analytical perihelion position instead.
-                    let via2_is_star =
-                        system.bodies[via2_idx].body_type == crate::world::BodyType::Star;
-                    let leg3_start = if via2_is_star {
-                        let mu = G * system.star_mass;
-                        let r_ref = leg1_end_pos.length().max(1.0);
-                        let v_ref = leg2_vel.length();
-                        let energy = v_ref * v_ref / 2.0 - mu / r_ref;
-                        let ang_mom =
-                            leg1_end_pos.x.mul_add(leg2_vel.y, -(leg1_end_pos.y * leg2_vel.x));
-                        let l_sq = ang_mom * ang_mom;
-                        let ecc_sq = l_sq.mul_add(2.0 * energy / (mu * mu), 1.0).max(0.0);
-                        let ecc = ecc_sq.sqrt();
-                        let r_peri =
-                            (l_sq / (mu * (1.0 + ecc))).max(system.bodies[via2_idx].radius);
-                        // Place perihelion along the simulated direction from origin
-                        let dir = cur_pos.normalize_or_zero();
-                        dir * r_peri
-                    } else {
-                        cur_pos
-                    };
+                    let leg3_start = cur_pos;
                     let tof3 = arrival_time - t_flyby2;
                     let target_pos = nbody_position(&cache, system, to_idx, arrival_time);
                     let via2_vel = nbody_velocity(&cache, system, via2_idx, t_flyby2);
@@ -1335,27 +1241,17 @@ pub fn plan_route(
                         arrival_time,
                         via2_vel,
                     );
+                    // Compute flyby2 delta-v via Oberth maneuver.
                     let (leg3_vel, dv_flyby2) = match leg3_sols.first() {
                         Some(&(v3_dep, _v3_arr)) => {
-                            let dv = if via2_is_star {
-                                star_oberth_dv(
-                                    leg1_end_pos,
-                                    leg2_vel,
-                                    v3_dep,
-                                    leg3_start.length(),
-                                    system.bodies[via2_idx].radius,
-                                    system.star_mass,
-                                )
-                            } else {
-                                let via2_body = &system.bodies[via2_idx];
-                                oberth_flyby_dv(
-                                    cur_vel,
-                                    v3_dep,
-                                    via2_vel,
-                                    via2_body.radius,
-                                    via2_body.mass,
-                                )
-                            };
+                            let via2_body = &system.bodies[via2_idx];
+                            let dv = oberth_flyby_dv(
+                                cur_vel,
+                                v3_dep,
+                                via2_vel,
+                                via2_body.radius,
+                                via2_body.mass,
+                            );
                             (v3_dep, dv)
                         }
                         None => unreachable!(),
@@ -1410,21 +1306,9 @@ pub fn plan_route(
                         }
                     }
 
-                    // For star flybys, mid-course corrections near the star are
-                    // simulation artifacts (MIN_BODY_DISTANCE clamps gravity) —
-                    // exclude their dv. The analytical Oberth formula already
-                    // accounts for the true physics.
-                    let corr2 = if via1_is_star || via2_is_star { 0.0 } else { leg2_correction_dv };
-                    let corr3 = if via2_is_star { 0.0 } else { leg3_correction_dv };
-                    let total_flyby_dv = dv_flyby1 + dv_flyby2 + corr2 + corr3;
-                    // For star flybys, use Lambert arrival velocity (true physics)
-                    // because clamped gravity distorts the propagated arrival.
-                    let arr_override = if via1_is_star || via2_is_star {
-                        leg3_sols.first().map(|&(_, v_arr)| v_arr)
-                    } else {
-                        None
-                    };
-                    (cur_vel, wp_all, total_flyby_dv, correction_burns, arr_override)
+                    let total_flyby_dv =
+                        dv_flyby1 + dv_flyby2 + leg2_correction_dv + leg3_correction_dv;
+                    (cur_vel, wp_all, total_flyby_dv, correction_burns)
                 } else if has_flyby {
                     // Single-flyby: two-leg slingshot propagation
                     let t_flyby = route.burn_sequence[1].time;
@@ -1522,7 +1406,7 @@ pub fn plan_route(
                         }
                     }
 
-                    (cur_vel, wp_all, dv_flyby + leg2_correction_dv, correction_burns, None)
+                    (cur_vel, wp_all, dv_flyby + leg2_correction_dv, correction_burns)
                 } else {
                     // Direct transfer: propagate with periodic mid-course corrections
                     // to counteract N-body drift from the Lambert 2-body assumption.
@@ -1578,7 +1462,7 @@ pub fn plan_route(
                         }
                     }
 
-                    (cur_vel, wp_all, direct_correction_dv, correction_burns, None)
+                    (cur_vel, wp_all, direct_correction_dv, correction_burns)
                 };
 
             // For star-flyby routes, MIN_BODY_DISTANCE prevents accurate
