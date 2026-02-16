@@ -416,20 +416,20 @@ mod tests {
     use super::*;
     use crate::orbit::AU;
 
-    fn tutorial_system() -> SolarSystem {
-        SolarSystem::generate_tutorial()
+    fn simple_system() -> SolarSystem {
+        SolarSystem::generate_simple()
     }
 
     #[test]
     fn test_new_creates_splines() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0 * 30.0, 3600.0);
         assert!(tl.end_time() > 0.0);
     }
 
     #[test]
     fn test_positions_at_t0_match_system() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0 * 30.0, 3600.0);
         for i in 0..system.bodies.len() {
             let sys_pos = system.body_position(i, 0.0);
@@ -441,7 +441,7 @@ mod tests {
 
     #[test]
     fn test_positions_match_orrery() {
-        let system = tutorial_system();
+        let system = simple_system();
         let t_end = 86_400.0 * 30.0;
         let tl = WorldTimeline::new(&system, 0.0, t_end, 60.0);
 
@@ -462,7 +462,7 @@ mod tests {
 
     #[test]
     fn test_gravity_matches_orrery() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 60.0);
         let orrery = Orrery::new(&system, 0.0);
         let test_pos = DVec2::new(AU, 0.0);
@@ -476,7 +476,7 @@ mod tests {
 
     #[test]
     fn test_orbit_points_count() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0 * 365.0, 3600.0);
         let period = system.bodies[1].orbit.as_ref().unwrap().period;
         let points = tl.orbit_points(1, 0.0, period, 256);
@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn test_orbit_points_empty() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0 * 365.0, 3600.0);
         assert!(tl.orbit_points(1, 0.0, 0.0, 256).is_empty());
         assert!(tl.orbit_points(1, 0.0, 1000.0, 0).is_empty());
@@ -496,7 +496,7 @@ mod tests {
     #[test]
     fn test_orbit_points_with_coverage() {
         // After ensure_orbit_coverage_at, orbit_points covers a full period.
-        let system = tutorial_system();
+        let system = simple_system();
         let period = system.bodies[1].orbit.as_ref().unwrap().period;
         let mut tl = WorldTimeline::new(&system, 0.0, period * 0.25, 3600.0);
         tl.ensure_orbit_coverage_at(0.0);
@@ -512,7 +512,7 @@ mod tests {
 
     #[test]
     fn test_ensure_orbit_coverage_extends_buffer() {
-        let system = tutorial_system();
+        let system = simple_system();
         let max_period = system
             .bodies
             .iter()
@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn test_ensure_orbit_coverage_at_future_time() {
-        let system = tutorial_system();
+        let system = simple_system();
         let max_period = system
             .bodies
             .iter()
@@ -546,7 +546,7 @@ mod tests {
 
     #[test]
     fn test_max_orbit_period() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
         let max_p = tl.max_orbit_period();
         assert!(max_p > 86_400.0); // at least 1 day
@@ -554,7 +554,7 @@ mod tests {
 
     #[test]
     fn test_extend_increases_range() {
-        let system = tutorial_system();
+        let system = simple_system();
         let mut tl = WorldTimeline::new(&system, 0.0, 86_400.0 * 30.0, 3600.0);
         let old_end = tl.end_time();
         tl.extend(86_400.0 * 30.0);
@@ -563,7 +563,7 @@ mod tests {
 
     #[test]
     fn test_extend_positions_continuous() {
-        let system = tutorial_system();
+        let system = simple_system();
         let horizon = 86_400.0 * 30.0;
         let mut tl = WorldTimeline::new(&system, 0.0, horizon, 3600.0);
         let pos_before = tl.body_position(1, horizon);
@@ -576,7 +576,7 @@ mod tests {
 
     #[test]
     fn test_orrery_at() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
         let orrery = tl.orrery_at(0.0);
         assert!(orrery.time().abs() < 1.0);
@@ -584,7 +584,7 @@ mod tests {
 
     #[test]
     fn test_debug_impl() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
         let debug = format!("{tl:?}");
         assert!(debug.contains("WorldTimeline"));
@@ -592,7 +592,7 @@ mod tests {
 
     #[test]
     fn test_star_at_origin() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
         let pos = tl.body_position(0, 43_200.0);
         assert!(pos.length() < 1.0);
@@ -600,7 +600,7 @@ mod tests {
 
     #[test]
     fn test_body_velocity_nonzero() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 60.0);
         let vel = tl.body_velocity(1, 0.0);
         assert!(vel.length() > 1000.0);
@@ -608,7 +608,7 @@ mod tests {
 
     #[test]
     fn test_start_time() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 100.0, 86_400.0, 3600.0);
         assert!((tl.start_time() - 100.0).abs() < 1.0);
     }
@@ -631,7 +631,7 @@ mod tests {
 
     #[test]
     fn test_orrery_accessor() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
         let orrery = tl.orrery();
         assert!(orrery.body_count() > 0);
@@ -639,7 +639,7 @@ mod tests {
 
     #[test]
     fn test_orrery_mut_accessor() {
-        let system = tutorial_system();
+        let system = simple_system();
         let mut tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
         let orrery = tl.orrery_mut();
         orrery.step(60.0);
@@ -648,7 +648,7 @@ mod tests {
 
     #[test]
     fn test_system_accessor() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
         let sys = tl.system();
         assert_eq!(sys.bodies.len(), system.bodies.len());
@@ -656,7 +656,7 @@ mod tests {
 
     #[test]
     fn test_extend_with_dt_coarse() {
-        let system = tutorial_system();
+        let system = simple_system();
         let mut tl = WorldTimeline::new(&system, 0.0, 86_400.0 * 30.0, 3600.0);
         let old_end = tl.end_time();
         // Extend with daily sampling (coarser than initial hourly)
@@ -672,7 +672,7 @@ mod tests {
 
     #[test]
     fn test_ensure_coverage_noop_when_sufficient() {
-        let system = tutorial_system();
+        let system = simple_system();
         let max_period = system
             .bodies
             .iter()
@@ -689,14 +689,14 @@ mod tests {
 
     #[test]
     fn test_dt_accessor() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
         assert!((tl.dt() - 3600.0).abs() < 1.0);
     }
 
     #[test]
     fn test_index_map_and_n_massive() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
         let map = tl.index_map();
         assert_eq!(map.len(), system.bodies.len());
@@ -705,7 +705,7 @@ mod tests {
 
     #[test]
     fn test_timeline_extension_compute_and_apply() {
-        let system = tutorial_system();
+        let system = simple_system();
         let mut tl = WorldTimeline::new(&system, 0.0, 86_400.0 * 30.0, 3600.0);
         let old_end = tl.end_time();
 
@@ -732,7 +732,7 @@ mod tests {
 
     #[test]
     fn test_timeline_extension_cancelled() {
-        let system = tutorial_system();
+        let system = simple_system();
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
 
         let cancel = crate::worker::CancelToken::new_for_test();

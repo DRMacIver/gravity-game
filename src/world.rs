@@ -99,8 +99,8 @@ impl SolarSystem {
         self.bodies.iter().position(|b| b.inhabited)
     }
 
-    /// Generate a simplified tutorial solar system with 4 bodies.
-    pub fn generate_tutorial() -> Self {
+    /// Generate a simple 4-body system for tests and screenshot coverage.
+    pub fn generate_simple() -> Self {
         let bodies = vec![
             // Star
             Body {
@@ -266,16 +266,16 @@ mod tests {
     }
 
     #[test]
-    fn test_generate_tutorial() {
-        let system = SolarSystem::generate_tutorial();
+    fn test_generate_simple() {
+        let system = SolarSystem::generate_simple();
         assert_eq!(system.bodies.len(), 4);
         assert_eq!(system.bodies[0].body_type, BodyType::Star);
         assert_eq!(system.bodies[0].name, "Sol");
     }
 
     #[test]
-    fn test_tutorial_bodies_inhabited() {
-        let system = SolarSystem::generate_tutorial();
+    fn test_simple_bodies_inhabited() {
+        let system = SolarSystem::generate_simple();
         for i in 1..4 {
             assert!(system.bodies[i].inhabited);
             assert!(system.bodies[i].settlement.is_some());
@@ -283,16 +283,16 @@ mod tests {
     }
 
     #[test]
-    fn test_tutorial_first_inhabited() {
-        let system = SolarSystem::generate_tutorial();
+    fn test_simple_first_inhabited() {
+        let system = SolarSystem::generate_simple();
         let first = system.first_inhabited();
         assert!(first.is_some());
         assert_eq!(first.unwrap(), 1);
     }
 
     #[test]
-    fn test_tutorial_positions_valid() {
-        let system = SolarSystem::generate_tutorial();
+    fn test_simple_positions_valid() {
+        let system = SolarSystem::generate_simple();
         for i in 1..4 {
             let pos = system.body_position(i, 0.0);
             assert!(pos.length() > 0.0);
@@ -300,8 +300,8 @@ mod tests {
     }
 
     #[test]
-    fn test_tutorial_inhabited_indices() {
-        let system = SolarSystem::generate_tutorial();
+    fn test_simple_inhabited_indices() {
+        let system = SolarSystem::generate_simple();
         let inhabited = system.inhabited_indices();
         assert_eq!(inhabited.len(), 3);
     }
@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn test_approx_star_distance_units_are_meters() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let dist = system.approx_star_distance(1);
         let expected_meters = 0.8 * AU;
         let relative_err = (dist - expected_meters).abs() / expected_meters;
@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn test_body_position_changes_with_time() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let period = system.bodies[1].orbit.as_ref().unwrap().period;
         let pos_t0 = system.body_position(1, 0.0);
         let pos_t1 = system.body_position(1, period / 4.0);
@@ -348,31 +348,31 @@ mod tests {
     }
 
     #[test]
-    fn test_tutorial_settlement_types() {
-        let system = SolarSystem::generate_tutorial();
+    fn test_simple_settlement_types() {
+        let system = SolarSystem::generate_simple();
         assert_eq!(system.bodies[1].settlement, Some(SettlementType::IceHarvester));
         assert_eq!(system.bodies[2].settlement, Some(SettlementType::Colony));
         assert_eq!(system.bodies[3].settlement, Some(SettlementType::TechHub));
     }
 
     #[test]
-    fn test_tutorial_body_names() {
-        let system = SolarSystem::generate_tutorial();
+    fn test_simple_body_names() {
+        let system = SolarSystem::generate_simple();
         assert_eq!(system.bodies[1].name, "Alpha Station");
         assert_eq!(system.bodies[2].name, "Beta Colony");
         assert_eq!(system.bodies[3].name, "Gamma Hub");
     }
 
     #[test]
-    fn test_parent_mass_tutorial() {
-        let system = SolarSystem::generate_tutorial();
+    fn test_parent_mass_simple() {
+        let system = SolarSystem::generate_simple();
         assert_eq!(system.parent_mass(0), 0.0);
         assert!(system.parent_mass(1) > 0.0);
     }
 
     #[test]
     fn test_approx_star_distance_star_is_zero() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         assert_eq!(system.approx_star_distance(0), 0.0);
     }
 

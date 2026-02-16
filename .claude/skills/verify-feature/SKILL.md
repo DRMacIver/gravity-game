@@ -66,7 +66,7 @@ Edit `src/bin/verify.rs` to add a new async function:
 
 ```rust
 async fn scenario_my_feature() {
-    let mut game = Game::new_tutorial();
+    let mut game = Game::new_simple();
     // Set up game state...
     let input = InputState::empty(0.016);
     run_game_frame(&mut game, &input);

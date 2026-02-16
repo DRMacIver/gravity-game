@@ -223,8 +223,8 @@ mod tests {
     use crate::world::SolarSystem;
 
     #[test]
-    fn test_new_from_tutorial() {
-        let system = SolarSystem::generate_tutorial();
+    fn test_new_from_simple() {
+        let system = SolarSystem::generate_simple();
         let orrery = Orrery::new(&system, 0.0);
         assert_eq!(orrery.body_count(), 4);
         assert!(orrery.time().abs() < f64::EPSILON);
@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn test_star_at_origin() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let orrery = Orrery::new(&system, 0.0);
         let pos = orrery.body_position(0);
         assert!(pos.length() < 1.0);
@@ -240,7 +240,7 @@ mod tests {
 
     #[test]
     fn test_body_positions_match_keplerian_at_t0() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let orrery = Orrery::new(&system, 0.0);
         for i in 0..system.bodies.len() {
             let kep_pos = system.body_position(i, 0.0);
@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn test_body_positions_match_keplerian_at_nonzero_time() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let t = 1e7;
         let orrery = Orrery::new(&system, t);
         for i in 0..system.bodies.len() {
@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn test_step_advances_time() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let mut orrery = Orrery::new(&system, 0.0);
         orrery.step(3600.0);
         assert!((orrery.time() - 3600.0).abs() < 1.0);
@@ -273,7 +273,7 @@ mod tests {
 
     #[test]
     fn test_step_moves_bodies() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let mut orrery = Orrery::new(&system, 0.0);
         let pos_before = orrery.body_position(1);
         for _ in 0..100 {
@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn test_star_stays_fixed() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let mut orrery = Orrery::new(&system, 0.0);
         for _ in 0..100 {
             orrery.step(3600.0);
@@ -296,7 +296,7 @@ mod tests {
 
     #[test]
     fn test_gravity_at_origin_points_nowhere() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let orrery = Orrery::new(&system, 0.0);
         let g = orrery.gravity_at(DVec2::ZERO);
         assert!(g.length().is_finite());
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn test_gravity_at_far_point() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let orrery = Orrery::new(&system, 0.0);
         let far = DVec2::new(10.0 * AU, 0.0);
         let g = orrery.gravity_at(far);
@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn test_energy_conservation_short_integration() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let mut orrery = Orrery::new(&system, 0.0);
 
         let e0 = orrery.sim.energy();
@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn test_nbody_positions_near_keplerian_after_short_time() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let mut orrery = Orrery::new(&system, 0.0);
         let dt = 3600.0;
         let steps = 1000; // ~41 days
@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn test_clone_independence() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let mut orrery = Orrery::new(&system, 0.0);
         let clone = orrery.clone();
         orrery.step(3600.0);
@@ -371,7 +371,7 @@ mod tests {
 
     #[test]
     fn test_multiple_steps_vs_single_large_step() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let mut orrery_small = Orrery::new(&system, 0.0);
         let mut orrery_large = Orrery::new(&system, 0.0);
 
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn test_reconstruct_from_keplerian_resets_drift() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let mut orrery = Orrery::new(&system, 0.0);
 
         for _ in 0..10_000 {
@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn test_sim_with_test_particle() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let orrery = Orrery::new(&system, 0.0);
         let pos = DVec2::new(AU, 0.0);
         let vel = DVec2::new(0.0, 30_000.0);
@@ -420,7 +420,7 @@ mod tests {
 
     #[test]
     fn test_potential_decreases_closer_to_star() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let orrery = Orrery::new(&system, 0.0);
         let far = orrery.potential_at(DVec2::new(5.0 * AU, 0.0));
         let near = orrery.potential_at(DVec2::new(1.0 * AU, 0.0));
@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn test_potential_clamped_at_origin() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let orrery = Orrery::new(&system, 0.0);
         let phi = orrery.potential_at(DVec2::ZERO);
         assert!(phi.is_finite());
@@ -439,7 +439,7 @@ mod tests {
 
     #[test]
     fn test_potential_symmetry() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let orrery = Orrery::new(&system, 0.0);
         let left = orrery.potential_at(DVec2::new(-3.0 * AU, 0.0));
         let right = orrery.potential_at(DVec2::new(3.0 * AU, 0.0));
@@ -451,7 +451,7 @@ mod tests {
 
     #[test]
     fn test_potential_negative_everywhere() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let orrery = Orrery::new(&system, 0.0);
         for x in &[-2.0, 0.0, 2.0] {
             for y in &[-2.0, 0.0, 2.0] {
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn test_debug_impl() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let orrery = Orrery::new(&system, 0.0);
         let debug = format!("{orrery:?}");
         assert!(debug.contains("Orrery"));

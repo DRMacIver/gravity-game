@@ -995,21 +995,21 @@ mod tests {
 
     #[test]
     fn test_escape_delta_v_star_is_zero() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let dv = escape_delta_v(&system, 0);
         assert!(dv.abs() < f64::EPSILON);
     }
 
     #[test]
     fn test_escape_delta_v_planet_is_zero() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let dv = escape_delta_v(&system, 1);
         assert!(dv.abs() < f64::EPSILON);
     }
 
     #[test]
     fn test_star_orbiting_ancestor_for_planet() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let (idx, body) = star_orbiting_ancestor(&system, 1);
         assert_eq!(idx, 1);
         assert_eq!(body.name, "Alpha Station");
@@ -1017,7 +1017,7 @@ mod tests {
 
     #[test]
     fn test_departure_velocity_at_nonzero_time() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let period = system.bodies[1].orbit.as_ref().unwrap().period;
         let vel_t0 = departure_velocity(&system, 1, 0.0);
         let vel_t_half = departure_velocity(&system, 1, period / 2.0);
@@ -1028,7 +1028,7 @@ mod tests {
 
     #[test]
     fn test_departure_velocity_perpendicular_to_position() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let pos = system.body_position(1, 0.0);
         let vel = departure_velocity(&system, 1, 0.0);
         let dot = pos.normalize().dot(vel.normalize());
@@ -1037,7 +1037,7 @@ mod tests {
 
     #[test]
     fn test_prograde_direction_perpendicular() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let pos = system.body_position(1, 0.0);
         let vel = departure_velocity(&system, 1, 0.0);
         let prograde = prograde_direction(pos, vel);
@@ -1155,7 +1155,7 @@ mod tests {
 
     #[test]
     fn test_escape_delta_v_for_star_body() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let dv = escape_delta_v(&system, 0);
         assert!(dv.abs() < f64::EPSILON);
     }
@@ -1290,7 +1290,7 @@ mod tests {
 
     #[test]
     fn test_simulate_orrery_creates_trajectory() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let orrery = Orrery::new(&system, 0.0);
         let pos = DVec2::new(AU, 0.0);
         let vel = DVec2::new(0.0, 30_000.0);
@@ -1301,14 +1301,14 @@ mod tests {
 
     #[test]
     fn test_departure_velocity_star_returns_zero() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let vel = departure_velocity(&system, 0, 0.0);
         assert!(vel.length() < 1.0);
     }
 
     #[test]
     fn test_correct_departure_singular_jacobian() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let orrery = Orrery::new(&system, 0.0);
         let pos = DVec2::new(AU, 0.0);
         let vel = DVec2::new(0.0, 30_000.0);
@@ -1321,7 +1321,7 @@ mod tests {
     fn test_nbody_correction_newton_iterations() {
         // Use a velocity close to the Hohmann transfer but offset, so the
         // Newton iteration body executes (error > 1e6 but converging).
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let orrery = Orrery::new(&system, 0.0);
         let from_pos = orrery.body_position(1);
         let orbital_vel = departure_velocity(&system, 1, 0.0);

@@ -406,8 +406,8 @@ pub fn try_direct(
 mod tests {
     use super::*;
 
-    fn tutorial_system_and_ship() -> (SolarSystem, Ship) {
-        let system = SolarSystem::generate_tutorial();
+    fn simple_system_and_ship() -> (SolarSystem, Ship) {
+        let system = SolarSystem::generate_simple();
         let mut ship = Ship::new_starter();
         ship.fuel = ship.fuel_capacity;
         ship.exhaust_velocity = 100_000.0;
@@ -417,7 +417,7 @@ mod tests {
 
     #[test]
     fn test_direct_route_affordable() {
-        let (system, ship) = tutorial_system_and_ship();
+        let (system, ship) = simple_system_and_ship();
         let inhabited = system.inhabited_indices();
         let from = inhabited[0];
         let to = inhabited[1];
@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn test_no_route_zero_fuel() {
-        let (system, mut ship) = tutorial_system_and_ship();
+        let (system, mut ship) = simple_system_and_ship();
         ship.fuel = 0.0;
         ship.fuel_capacity = 0.0;
         let inhabited = system.inhabited_indices();
@@ -442,8 +442,8 @@ mod tests {
 
     #[test]
     fn test_multi_hop_route() {
-        let (system, ship) = tutorial_system_and_ship();
-        // Use tutorial system: Alpha(1) → Gamma(3) with limited fuel
+        let (system, ship) = simple_system_and_ship();
+        // Use simple system: Alpha(1) → Gamma(3) with limited fuel
         // to force multi-hop through Beta(2)
         let route = find_route(&system, &ship, 1, 3, 0.0, RouteMetric::Fastest);
         // May or may not find a route depending on geometry, but should not panic
@@ -455,7 +455,7 @@ mod tests {
 
     #[test]
     fn test_heuristic_positive() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let h = heuristic(&system, 1, 3, 0.0);
         assert!(h > 0.0);
     }
@@ -463,7 +463,7 @@ mod tests {
     #[test]
     fn test_heuristic_admissible() {
         // Heuristic should be <= actual transfer time for admissibility
-        let (system, ship) = tutorial_system_and_ship();
+        let (system, ship) = simple_system_and_ship();
         let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0 * 365.0, 3600.0);
         let options = planner::quick_transfers(&cache, &system, &ship, 1, 2, 0.0);
         let fastest = options.iter().map(|o| o.travel_time).fold(f64::INFINITY, f64::min);
@@ -473,7 +473,7 @@ mod tests {
 
     #[test]
     fn test_nearest_neighbors_includes_dest() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let inhabited = system.inhabited_indices();
         let neighbors = nearest_neighbors(&system, &inhabited, 1, 3, 0.0, 5);
         assert!(neighbors.contains(&3));
@@ -481,7 +481,7 @@ mod tests {
 
     #[test]
     fn test_nearest_neighbors_count() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let inhabited = system.inhabited_indices();
         let neighbors = nearest_neighbors(&system, &inhabited, 1, 2, 0.0, 10);
         assert!(!neighbors.contains(&1));
@@ -489,7 +489,7 @@ mod tests {
 
     #[test]
     fn test_max_iterations_bailout() {
-        let (system, ship) = tutorial_system_and_ship();
+        let (system, ship) = simple_system_and_ship();
         let config = RouteConfig { max_iterations: 1, ..RouteConfig::default() };
         let route =
             find_route_with_config(&system, &ship, 1, 3, 0.0, RouteMetric::Fastest, &config);
@@ -499,7 +499,7 @@ mod tests {
 
     #[test]
     fn test_max_hops_limit() {
-        let (system, ship) = tutorial_system_and_ship();
+        let (system, ship) = simple_system_and_ship();
         let config = RouteConfig { max_hops: 1, ..RouteConfig::default() };
         let route =
             find_route_with_config(&system, &ship, 1, 3, 0.0, RouteMetric::Fastest, &config);
@@ -520,7 +520,7 @@ mod tests {
 
     #[test]
     fn test_route_totals_match_hops() {
-        let (system, ship) = tutorial_system_and_ship();
+        let (system, ship) = simple_system_and_ship();
         let inhabited = system.inhabited_indices();
         let route =
             find_route(&system, &ship, inhabited[0], inhabited[1], 0.0, RouteMetric::Cheapest);
@@ -546,7 +546,7 @@ mod tests {
 
     #[test]
     fn test_both_metrics() {
-        let (system, ship) = tutorial_system_and_ship();
+        let (system, ship) = simple_system_and_ship();
         let inhabited = system.inhabited_indices();
         let fastest =
             find_route(&system, &ship, inhabited[0], inhabited[2], 0.0, RouteMetric::Fastest);
@@ -558,7 +558,7 @@ mod tests {
 
     #[test]
     fn test_find_route_same_body() {
-        let (system, ship) = tutorial_system_and_ship();
+        let (system, ship) = simple_system_and_ship();
         let result = find_route(&system, &ship, 1, 1, 0.0, RouteMetric::Fastest);
         assert!(result.is_none());
     }
@@ -584,7 +584,7 @@ mod tests {
     #[test]
     fn test_single_time_sample() {
         // time_samples=1 triggers the 0.0 branch in A* loop
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let ship = needs_refuel_ship();
         let config = RouteConfig { time_samples: 1, ..RouteConfig::default() };
         // May or may not find route, but should exercise the 0.0 branch
@@ -593,7 +593,7 @@ mod tests {
 
     #[test]
     fn test_max_iterations_forces_bailout() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let ship = needs_refuel_ship();
         // max_iterations=2: enough to start exploring but not enough to find dest
         let config = RouteConfig { max_iterations: 2, ..RouteConfig::default() };
@@ -605,7 +605,7 @@ mod tests {
 
     #[test]
     fn test_max_hops_forces_skip() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let ship = needs_refuel_ship();
         // max_hops=1: A* can only expand 1-hop nodes, so 2-hop routes are skipped
         let config = RouteConfig { max_hops: 1, max_iterations: 500, ..RouteConfig::default() };
@@ -619,7 +619,7 @@ mod tests {
     #[test]
     fn test_multiple_time_samples() {
         // time_samples=3 triggers the else branch (config.max_wait * sample / (time_samples-1))
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let ship = needs_refuel_ship();
         let config = RouteConfig { time_samples: 3, ..RouteConfig::default() };
         let _ = find_route_with_config(&system, &ship, 1, 3, 0.0, RouteMetric::Fastest, &config);
@@ -627,7 +627,7 @@ mod tests {
 
     #[test]
     fn test_nearest_neighbors_excludes_from() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let inhabited = system.inhabited_indices();
         let neighbors = nearest_neighbors(&system, &inhabited, 1, 3, 0.0, 10);
         assert!(!neighbors.contains(&1));
@@ -635,7 +635,7 @@ mod tests {
 
     #[test]
     fn test_nearest_neighbors_appends_dest() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let inhabited = system.inhabited_indices();
         // max_count=1: only closest neighbor included; dest=3 (farthest) must be appended
         let neighbors = nearest_neighbors(&system, &inhabited, 1, 3, 0.0, 1);
@@ -686,7 +686,7 @@ mod tests {
 
     #[test]
     fn test_heuristic_same_body() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let h = heuristic(&system, 1, 1, 0.0);
         // Same body → r1 == r2, but heuristic is still > 0 (it computes Hohmann time)
         assert!(h >= 0.0);
@@ -694,7 +694,7 @@ mod tests {
 
     #[test]
     fn test_nearest_neighbors_fewer_than_max() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let inhabited = system.inhabited_indices();
         // Tutorial has only 3 inhabited bodies. Ask for max_count=100
         let neighbors =
@@ -707,7 +707,7 @@ mod tests {
 
     #[test]
     fn test_route_cheapest_vs_fastest_different_costs() {
-        let (system, ship) = tutorial_system_and_ship();
+        let (system, ship) = simple_system_and_ship();
         let inhabited = system.inhabited_indices();
         let fastest =
             find_route(&system, &ship, inhabited[0], inhabited[1], 0.0, RouteMetric::Fastest);
@@ -724,7 +724,7 @@ mod tests {
 
     #[test]
     fn test_route_hops_have_positive_times() {
-        let (system, ship) = tutorial_system_and_ship();
+        let (system, ship) = simple_system_and_ship();
         let inhabited = system.inhabited_indices();
         let route =
             find_route(&system, &ship, inhabited[0], inhabited[1], 0.0, RouteMetric::Fastest);
@@ -740,7 +740,7 @@ mod tests {
 
     #[test]
     fn test_route_hops_chain_correctly() {
-        let (system, ship) = tutorial_system_and_ship();
+        let (system, ship) = simple_system_and_ship();
         let inhabited = system.inhabited_indices();
         // Use a config with multiple time samples to test chaining
         let config = RouteConfig { time_samples: 3, ..RouteConfig::default() };
@@ -765,7 +765,7 @@ mod tests {
 
     #[test]
     fn test_route_with_zero_fuel_falls_back_to_multihop() {
-        let (system, mut ship) = tutorial_system_and_ship();
+        let (system, mut ship) = simple_system_and_ship();
         ship.fuel = 0.0;
         let inhabited = system.inhabited_indices();
         // Direct transfer fails (no fuel), but A* assumes refueling at each hop
@@ -780,7 +780,7 @@ mod tests {
 
     #[test]
     fn test_route_total_matches_hop_sums() {
-        let (system, ship) = tutorial_system_and_ship();
+        let (system, ship) = simple_system_and_ship();
         let inhabited = system.inhabited_indices();
         let route =
             find_route(&system, &ship, inhabited[0], inhabited[1], 0.0, RouteMetric::Cheapest);
@@ -794,7 +794,7 @@ mod tests {
 
     #[test]
     fn test_heuristic_different_bodies_different_values() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let inhabited = system.inhabited_indices();
         // Heuristic from body 1 to body 2 vs body 1 to body 3 (different distances)
         let h1 = heuristic(&system, inhabited[0], inhabited[1], 0.0);
@@ -805,7 +805,7 @@ mod tests {
 
     #[test]
     fn test_nearest_neighbors_dest_always_in_result() {
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let inhabited = system.inhabited_indices();
         // Even with max_count=1, dest should be included
         let neighbors = nearest_neighbors(&system, &inhabited, inhabited[0], inhabited[2], 0.0, 1);
@@ -814,7 +814,7 @@ mod tests {
 
     #[test]
     fn test_route_config_with_many_samples() {
-        let (system, ship) = tutorial_system_and_ship();
+        let (system, ship) = simple_system_and_ship();
         let inhabited = system.inhabited_indices();
         let config = RouteConfig { time_samples: 5, max_wait: 1e6, ..RouteConfig::default() };
         let route = find_route_with_config(
@@ -837,7 +837,7 @@ mod tests {
         // quick_transfers generates multiple options per hop.
         // A high exhaust_velocity + fuel_capacity ensures most are affordable,
         // so min_by actually compares 2+ Cheapest-keyed elements.
-        let system = SolarSystem::generate_tutorial();
+        let system = SolarSystem::generate_simple();
         let mut ship = Ship::new_starter();
         ship.fuel = 0.0;
         ship.fuel_capacity = 100_000.0;
@@ -869,7 +869,7 @@ mod tests {
 
     #[test]
     fn test_try_direct_same_body() {
-        let (system, ship) = tutorial_system_and_ship();
+        let (system, ship) = simple_system_and_ship();
         // try_direct calls plan_route which should return empty for same body
         let result = try_direct(&system, &ship, 1, 1, 0.0);
         assert!(result.is_none());
@@ -877,7 +877,7 @@ mod tests {
 
     #[test]
     fn test_try_direct_finds_route() {
-        let (system, ship) = tutorial_system_and_ship();
+        let (system, ship) = simple_system_and_ship();
         let inhabited = system.inhabited_indices();
         let result = try_direct(&system, &ship, inhabited[0], inhabited[1], 0.0);
         assert!(result.is_some());

@@ -255,8 +255,6 @@ pub struct Game {
     pub fastest_route: Option<Route>,
     pub cheapest_route: Option<Route>,
     pub prev_mouse_pos: Option<(f32, f32)>,
-    /// Whether this is a tutorial game (small system, no slingshots).
-    pub is_tutorial: bool,
     /// The configuration used to create this game.
     pub config: GameConfig,
     /// Pre-computed body positions as Hermite splines.
@@ -356,7 +354,6 @@ impl Game {
             fastest_route: None,
             cheapest_route: None,
             prev_mouse_pos: None,
-            is_tutorial: false,
             config,
             timeline,
             label_rects: Vec::new(),
@@ -371,9 +368,9 @@ impl Game {
         game
     }
 
-    pub fn new_tutorial() -> Self {
-        debug!("Creating tutorial game");
-        let system = SolarSystem::generate_tutorial();
+    pub fn new_simple() -> Self {
+        debug!("Creating simple test game");
+        let system = SolarSystem::generate_simple();
         let start = system.first_inhabited().unwrap_or(1);
         let rng = Rng::new(100);
         let orrery = Orrery::new(&system, 0.0);
@@ -383,7 +380,7 @@ impl Game {
         let mut ship = Ship::new_starter();
         ship.fuel = ship.fuel_capacity; // Start with full fuel
 
-        // Tighter zoom for the small tutorial system
+        // Tighter zoom for the small system
         let mut camera = Camera::new();
         camera.zoom = AU * 4.0 / 600.0;
         camera.target_zoom = AU * 4.0 / 600.0;
@@ -411,7 +408,6 @@ impl Game {
             fastest_route: None,
             cheapest_route: None,
             prev_mouse_pos: None,
-            is_tutorial: true,
             config: GameConfig::default(),
             timeline,
             label_rects: Vec::new(),
@@ -1239,23 +1235,21 @@ impl Game {
 mod tests {
     use super::*;
 
-    /// Create a default game from the tutorial system for unit tests.
+    /// Create a default game from the simple system for unit tests.
     fn test_game() -> Game {
-        let system = crate::world::SolarSystem::generate_tutorial();
+        let system = crate::world::SolarSystem::generate_simple();
         let config = GameConfig::default();
         Game::from_system(config, system)
     }
 
     /// Small 4-body game with boosted ship stats for transfer tests.
-    /// Uses tutorial system geometry (~0.1s for `select_destination` vs ~6.5s with full system).
-    /// `is_tutorial` is false so the planner's flyby search in `select_destination` and
-    /// `update` is exercised (the tutorial system has no gas giants, so
-    /// `identify_flyby_candidates` returns empty immediately).
+    /// Uses simple system geometry (~0.1s for `select_destination` vs ~6.5s with full system).
+    /// The simple system has no gas giants, so `identify_flyby_candidates` returns empty
+    /// immediately — slingshot search is exercised but returns no results.
     fn setup_transit_game() -> Game {
-        let system = crate::world::SolarSystem::generate_tutorial();
+        let system = crate::world::SolarSystem::generate_simple();
         let config = GameConfig { seed: 0, ..GameConfig::default() };
         let mut game = Game::from_system(config, system);
-        game.is_tutorial = false;
         game.ship.fuel = 100_000.0;
         game.ship.fuel_capacity = 100_000.0;
         game.ship.exhaust_velocity = 500_000.0;
@@ -1529,14 +1523,12 @@ mod tests {
         assert!(matches!(g.state, GameState::Docked));
         assert!(g.paused);
         assert!(g.time_warp > 0.0);
-        assert!(!g.is_tutorial);
         assert!(g.label_rects.is_empty());
     }
 
     #[test]
-    fn game_new_tutorial() {
-        let g = Game::new_tutorial();
-        assert!(g.is_tutorial);
+    fn game_new_simple() {
+        let g = Game::new_simple();
         assert!(g.docked_at.is_some());
         assert!(g.ship.fuel > 0.0);
     }
@@ -1869,7 +1861,7 @@ mod tests {
 
     #[test]
     fn cancel_transfer_in_select() {
-        let mut g = Game::new_tutorial();
+        let mut g = Game::new_simple();
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
@@ -2078,7 +2070,7 @@ mod tests {
 
     #[test]
     fn compute_suggestions_no_fuel() {
-        let mut g = Game::new_tutorial();
+        let mut g = Game::new_simple();
         g.ship.fuel = 0.0;
         g.ship.exhaust_velocity = 100.0;
         g.compute_suggestions();
@@ -2119,8 +2111,8 @@ mod tests {
     // === Tutorial-specific select_destination (no slingshots) ===
 
     #[test]
-    fn select_destination_tutorial_no_slingshots() {
-        let mut g = Game::new_tutorial();
+    fn select_destination_simple_no_slingshots() {
+        let mut g = Game::new_simple();
         g.ship.fuel = 100_000.0;
         g.ship.fuel_capacity = 100_000.0;
         g.ship.exhaust_velocity = 500_000.0;
@@ -2135,8 +2127,8 @@ mod tests {
     // === Tutorial-specific update (no slingshots in recompute) ===
 
     #[test]
-    fn update_transfer_recompute_tutorial() {
-        let mut g = Game::new_tutorial();
+    fn update_transfer_recompute_simple() {
+        let mut g = Game::new_simple();
         g.paused = false;
         g.ship.fuel = 100_000.0;
         g.ship.fuel_capacity = 100_000.0;
@@ -2228,7 +2220,7 @@ mod tests {
     #[test]
     fn route_cheapest_metric() {
         use crate::route::find_route;
-        // Use tutorial system — 3 bodies, route planning is instant
+        // Use simple system — 3 bodies, route planning is instant
         let g = setup_transit_game();
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();

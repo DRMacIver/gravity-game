@@ -178,7 +178,7 @@ During the scenario pare-down, the following route planning code was also remove
 Kept for future scenarios: `ScoreResult`, `ConstrainedProblem`, `ConstrainedConfig`, `constrained_optimize*`, `random_search`, `sweep_parameter`, `augmented_objective`, `BodySummary`, `HopCost`, `ConstraintStatus`, `ScenarioReport`.
 
 ### Other removed code
-- **Random world generation** (`SolarSystem::generate()`, name generators, `WorldConfig`): Replaced by scenario-based and hand-crafted test systems (`generate_tutorial()`, `generate_test_system()`).
+- **Random world generation** (`SolarSystem::generate()`, name generators, `WorldConfig`): Replaced by scenario-based and hand-crafted test systems (`generate_simple()`, `generate_test_system()`).
 - **Main menu + new game config screen**: Replaced by scenario list as the app entry point.
 - **PlayerAge, GameStats**: Tracking/stats removed for simplicity.
 - **Modals** (ship info, stats): Removed from UI.

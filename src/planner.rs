@@ -1678,11 +1678,11 @@ mod tests {
     use super::*;
     use crate::orbit::AU;
 
-    fn tutorial_system() -> SolarSystem {
-        SolarSystem::generate_tutorial()
+    fn simple_system() -> SolarSystem {
+        SolarSystem::generate_simple()
     }
 
-    fn tutorial_cache(system: &SolarSystem) -> EphemerisCache {
+    fn simple_cache(system: &SolarSystem) -> EphemerisCache {
         let horizon = 86_400.0 * 365.0 * 2.0;
         EphemerisCache::precompute(system, 0.0, horizon, 3600.0)
     }
@@ -1693,7 +1693,7 @@ mod tests {
 
     #[test]
     fn test_sample_direct_transfers_returns_candidates() {
-        let system = tutorial_system();
+        let system = simple_system();
         let ship = Ship::new_from_config(&crate::ship::ShipConfig {
             engine_level: 3,
             fuel_fraction: 1.0,
@@ -1716,7 +1716,7 @@ mod tests {
 
     #[test]
     fn test_sample_direct_transfers_short_horizon_skips() {
-        let system = tutorial_system();
+        let system = simple_system();
         let ship = Ship::new_from_config(&crate::ship::ShipConfig {
             engine_level: 3,
             fuel_fraction: 1.0,
@@ -1773,9 +1773,9 @@ mod tests {
     }
 
     #[test]
-    fn test_plan_route_tutorial_system() {
-        let system = tutorial_system();
-        let cache = tutorial_cache(&system);
+    fn test_plan_route_simple_system() {
+        let system = simple_system();
+        let cache = simple_cache(&system);
         let ship = Ship::new_from_config(&crate::ship::ShipConfig {
             engine_level: 3,
             fuel_fraction: 1.0,
@@ -1795,8 +1795,8 @@ mod tests {
 
     #[test]
     fn test_plan_route_sorted_by_fuel() {
-        let system = tutorial_system();
-        let cache = tutorial_cache(&system);
+        let system = simple_system();
+        let cache = simple_cache(&system);
         let ship = Ship::new_from_config(&crate::ship::ShipConfig {
             engine_level: 3,
             fuel_fraction: 1.0,
@@ -1813,8 +1813,8 @@ mod tests {
 
     #[test]
     fn test_plan_route_no_fuel_returns_empty() {
-        let system = tutorial_system();
-        let cache = tutorial_cache(&system);
+        let system = simple_system();
+        let cache = simple_cache(&system);
         let mut ship = Ship::new_starter();
         ship.fuel = 0.0;
         let config = coverage_config();
@@ -1860,8 +1860,8 @@ mod tests {
 
     #[test]
     fn test_lambert_multi_mu_returns_solutions() {
-        let system = tutorial_system();
-        let cache = tutorial_cache(&system);
+        let system = simple_system();
+        let cache = simple_cache(&system);
 
         let from_pos = DVec2::new(AU, 0.0);
         let to_pos = DVec2::new(0.0, 2.0 * AU);
@@ -2426,8 +2426,8 @@ mod tests {
 
     #[test]
     fn test_plan_route_brachistochrone_path() {
-        let system = tutorial_system();
-        let cache = tutorial_cache(&system);
+        let system = simple_system();
+        let cache = simple_cache(&system);
         let ship = well_fueled_ship();
 
         let config = coverage_config();
@@ -2443,7 +2443,7 @@ mod tests {
 
     #[test]
     fn test_refine_candidate_no_burns_returns_none() {
-        let system = tutorial_system();
+        let system = simple_system();
         let ship = Ship::new_starter();
         let config = coverage_config();
 
@@ -2463,7 +2463,7 @@ mod tests {
 
     #[test]
     fn test_refine_candidate_too_much_fuel_returns_none() {
-        let system = tutorial_system();
+        let system = simple_system();
         let ship = Ship::new_starter();
         let config = coverage_config();
 
@@ -2483,7 +2483,7 @@ mod tests {
 
     #[test]
     fn test_refine_candidate_success() {
-        let system = tutorial_system();
+        let system = simple_system();
         let ship = well_fueled_ship();
         let config = coverage_config();
 
@@ -2580,8 +2580,8 @@ mod tests {
 
     #[test]
     fn test_quick_transfer_cost_returns_estimate() {
-        let system = tutorial_system();
-        let cache = tutorial_cache(&system);
+        let system = simple_system();
+        let cache = simple_cache(&system);
         let ship = crate::ship::Ship::new_from_config(&crate::ship::ShipConfig::default());
         let inhabited = system.inhabited_indices();
         let from = inhabited[0];
@@ -2595,7 +2595,7 @@ mod tests {
 
     #[test]
     fn test_quick_transfer_cost_short_cache() {
-        let system = tutorial_system();
+        let system = simple_system();
         // Very short cache — arrival will exceed cache end
         let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0, 600.0);
         let ship = crate::ship::Ship::new_from_config(&crate::ship::ShipConfig::default());
@@ -2946,15 +2946,15 @@ mod tests {
     }
 
     #[test]
-    fn test_no_pareto_dominated_routes_tutorial() {
-        let system = tutorial_system();
+    fn test_no_pareto_dominated_routes_simple() {
+        let system = simple_system();
         let ship = Ship::new_from_config(&crate::ship::ShipConfig {
             engine_level: 2,
             fuel_fraction: 1.0,
             fuel_tank_level: 1,
         });
         let config = coverage_config();
-        let cache = tutorial_cache(&system);
+        let cache = simple_cache(&system);
         let inhabited = system.inhabited_indices();
         for &from in &inhabited {
             for &to in &inhabited {

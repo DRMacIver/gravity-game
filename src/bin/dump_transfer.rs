@@ -122,13 +122,13 @@ fn dump_scenario(
     print!("  }}");
 }
 
-fn tutorial_game() -> Game {
-    let system = gravity_game::test_support::SolarSystem::generate_tutorial();
+fn simple_game() -> Game {
+    let system = gravity_game::test_support::SolarSystem::generate_simple();
     Game::new_scenario(GameConfig::default(), system)
 }
 
 fn main() {
-    let game = tutorial_game();
+    let game = simple_game();
     let cache = EphemerisCache::precompute(&game.system, 0.0, FIVE_YEARS, 86_400.0);
     let inhabited = game.system.inhabited_indices();
 

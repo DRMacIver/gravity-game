@@ -407,13 +407,13 @@ mod tests {
     use super::*;
     use crate::orbit::AU;
 
-    fn tutorial_system() -> SolarSystem {
-        SolarSystem::generate_tutorial()
+    fn simple_system() -> SolarSystem {
+        SolarSystem::generate_simple()
     }
 
     #[test]
     fn test_precompute_massive_creates_splines() {
-        let system = tutorial_system();
+        let system = simple_system();
         let cache = EphemerisCache::precompute_massive(&system, 0.0, 86_400.0, 60.0);
         assert!(cache.massive_count() > 0);
         // Tutorial has 4 bodies, all are significant (Rocky orbiting star)
@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn test_positions_at_t0_match_system() {
-        let system = tutorial_system();
+        let system = simple_system();
         let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0, 60.0);
         for i in 0..system.bodies.len() {
             let sys_pos = system.body_position(i, 0.0);
@@ -434,7 +434,7 @@ mod tests {
 
     #[test]
     fn test_massive_positions_match_orrery() {
-        let system = tutorial_system();
+        let system = simple_system();
         let t_end = 86_400.0 * 30.0; // 30 days
         let cache = EphemerisCache::precompute_massive(&system, 0.0, t_end, 60.0);
 
@@ -468,7 +468,7 @@ mod tests {
 
     #[test]
     fn test_star_at_origin_throughout() {
-        let system = tutorial_system();
+        let system = simple_system();
         let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0, 60.0);
         let (pos, _) = cache.body_state_at(0, 43_200.0);
         assert!(pos.length() < 1.0);
@@ -476,7 +476,7 @@ mod tests {
 
     #[test]
     fn test_gravity_matches_orrery() {
-        let system = tutorial_system();
+        let system = simple_system();
         let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0, 60.0);
         let orrery = Orrery::new(&system, 0.0);
         let test_pos = DVec2::new(AU, 0.0);
@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn test_gravity_finite_everywhere() {
-        let system = tutorial_system();
+        let system = simple_system();
         let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0, 60.0);
         let g = cache.compute_gravity(DVec2::ZERO, 0.0);
         assert!(g.length().is_finite());
@@ -498,7 +498,7 @@ mod tests {
 
     #[test]
     fn test_propagate_circular_orbit() {
-        let system = tutorial_system();
+        let system = simple_system();
         let t_end = 86_400.0 * 365.0; // 1 year
         let cache = EphemerisCache::precompute(&system, 0.0, t_end, 3600.0);
 
@@ -517,7 +517,7 @@ mod tests {
 
     #[test]
     fn test_propagate_with_burn() {
-        let system = tutorial_system();
+        let system = simple_system();
         let t_end = 86_400.0;
         let cache = EphemerisCache::precompute(&system, 0.0, t_end, 60.0);
 
@@ -536,7 +536,7 @@ mod tests {
 
     #[test]
     fn test_unpowered_trajectory() {
-        let system = tutorial_system();
+        let system = simple_system();
         let t_end = 86_400.0 * 30.0;
         let cache = EphemerisCache::precompute(&system, 0.0, t_end, 600.0);
 
@@ -554,8 +554,8 @@ mod tests {
     }
 
     #[test]
-    fn test_flyby_candidates_tutorial_no_giants() {
-        let system = tutorial_system();
+    fn test_flyby_candidates_simple_no_giants() {
+        let system = simple_system();
         let t_end = 86_400.0 * 365.0;
         let cache = EphemerisCache::precompute(&system, 0.0, t_end, 3600.0);
         let ship = Ship::new_starter();
@@ -577,15 +577,15 @@ mod tests {
 
     #[test]
     fn test_cache_time_range() {
-        let system = tutorial_system();
+        let system = simple_system();
         let cache = EphemerisCache::precompute(&system, 100.0, 5000.0, 60.0);
         assert!((cache.t_start() - 100.0).abs() < 1.0);
         assert!((cache.t_end() - 5000.0).abs() < 60.0);
     }
 
     #[test]
-    fn test_small_body_count_tutorial() {
-        let system = tutorial_system();
+    fn test_small_body_count_simple() {
+        let system = simple_system();
         let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0, 60.0);
         // Tutorial system: all 4 bodies are significant (star + 3 rocky planets)
         assert_eq!(cache.small_count(), 0);
@@ -594,7 +594,7 @@ mod tests {
 
     #[test]
     fn test_propagate_matches_orrery_simulation() {
-        let system = tutorial_system();
+        let system = simple_system();
         let t_end = 86_400.0 * 10.0; // 10 days
         let cache = EphemerisCache::precompute(&system, 0.0, t_end, 60.0);
 

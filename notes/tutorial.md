@@ -46,8 +46,8 @@ Main state struct with fields:
 - Main menu had `MenuChoice::Tutorial` option
 
 ### `game.rs`
-- `Game::new_tutorial()` created a small tutorial solar system
-- `is_tutorial: bool` field on Game used to guarantee mission events
+- `Game::new_simple()` created a small test solar system (renamed from `new_tutorial()`)
+- `is_tutorial: bool` field removed (was unused for behavior)
 - `generate_tutorial_events()` called instead of `generate_events()` when tutorial
 
 ### `render.rs`
@@ -66,5 +66,5 @@ Main state struct with fields:
 4. Add `MenuChoice::Tutorial` to main menu rendering
 5. Add `run_tutorial_frame()` back to `render.rs`
 6. Wire `step_app()` to handle the Tutorial screen variant
-7. Restore `Game::new_tutorial()` constructor if removed
+7. Restore `Game::new_simple()` constructor if removed (was `new_tutorial()`)
 8. Re-export `TutorialPhase`, `TutorialState`, `TutorialStep` in `test_harness`

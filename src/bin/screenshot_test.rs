@@ -18,9 +18,9 @@ use std::path::Path;
 const SNAPSHOT_DIR: &str = "tests/snapshots";
 
 /// Create a fast small-system game for screenshot testing.
-/// Uses tutorial geometry (4 bodies) — exercises all render paths.
+/// Uses simple geometry (4 bodies) — exercises all render paths.
 fn fast_game() -> Game {
-    let system = SolarSystem::generate_tutorial();
+    let system = SolarSystem::generate_simple();
     let config = GameConfig { seed: 0, ..GameConfig::default() };
     Game::new_scenario(config, system)
 }
@@ -882,7 +882,7 @@ async fn phase_body_variations(screenshots: &mut Vec<Snapshot>) {
     let mut game = fast_game();
 
     // Temporarily change body types to cover gas/ice giant rendering paths.
-    // The tutorial system only has Rocky bodies, so we reassign two of them.
+    // The simple system only has Rocky bodies, so we reassign two of them.
     let gas_idx = 1; // Alpha Station — temporarily make it a gas giant
     let ice_idx = 2; // Beta Colony — temporarily make it an ice giant
 

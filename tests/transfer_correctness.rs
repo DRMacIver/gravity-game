@@ -108,7 +108,7 @@ fn test_star_orbiting_ancestor_for_moon() {
 
 #[test]
 fn test_find_min_energy_time() {
-    let system = SolarSystem::generate_tutorial();
+    let system = SolarSystem::generate_simple();
     let from_pos = system.body_position(1, 0.0);
     let r1 = from_pos.length();
     let r2 = system.approx_star_distance(2);
@@ -136,7 +136,7 @@ fn test_find_min_energy_time() {
 
 #[test]
 fn test_find_min_energy_time_returns_valid_result() {
-    let system = SolarSystem::generate_tutorial();
+    let system = SolarSystem::generate_simple();
     let star_mass = system.star_mass;
     let from_pos = system.body_position(1, 0.0);
     let r1 = from_pos.length();
@@ -154,8 +154,8 @@ fn test_find_min_energy_time_returns_valid_result() {
 // --- N-body simulation tests ---
 
 #[test]
-fn test_orrery_simulate_near_star_only_for_tutorial() {
-    let system = SolarSystem::generate_tutorial();
+fn test_orrery_simulate_near_star_only_for_simple() {
+    let system = SolarSystem::generate_simple();
     let (pos, vel) = hohmann_departure(AU, 2.0 * AU);
     let travel_time = 1e7;
 
@@ -190,7 +190,7 @@ fn test_orrery_simulate_deflects_with_gas_giant() {
 
 #[test]
 fn test_orrery_simulate_returns_final_velocity() {
-    let system = SolarSystem::generate_tutorial();
+    let system = SolarSystem::generate_simple();
     let r = AU;
     let speed = orbital_speed(system.star_mass, r, r);
     let pos = DVec2::new(r, 0.0);
@@ -206,7 +206,7 @@ fn test_orrery_simulate_returns_final_velocity() {
 
 #[test]
 fn test_orrery_simulate_energy_conservation() {
-    let system = SolarSystem::generate_tutorial();
+    let system = SolarSystem::generate_simple();
     let r = AU;
     let speed = orbital_speed(system.star_mass, r, r);
     let pos = DVec2::new(r, 0.0);
@@ -227,7 +227,7 @@ fn test_orrery_simulate_energy_conservation() {
 
 #[test]
 fn test_trajectory_simulate_orrery() {
-    let system = SolarSystem::generate_tutorial();
+    let system = SolarSystem::generate_simple();
     let (pos, vel) = hohmann_departure(AU, 2.0 * AU);
     let orrery = Orrery::new(&system, 0.0);
     let traj = Trajectory::simulate_orrery(&orrery, pos, vel, 1e7, NUM_SAMPLES);
@@ -239,7 +239,7 @@ fn test_trajectory_simulate_orrery() {
 
 #[test]
 fn test_trajectory_simulate_and_accessors() {
-    let system = SolarSystem::generate_tutorial();
+    let system = SolarSystem::generate_simple();
     let orrery = Orrery::new(&system, 0.0);
     let (pos, vel) = hohmann_departure(AU, 2.0 * AU);
     let traj = Trajectory::simulate_orrery(&orrery, pos, vel, 1e7, NUM_SAMPLES);
@@ -250,7 +250,7 @@ fn test_trajectory_simulate_and_accessors() {
 
 #[test]
 fn test_trajectory_stitch_continuity() {
-    let system = SolarSystem::generate_tutorial();
+    let system = SolarSystem::generate_simple();
     let orrery = Orrery::new(&system, 0.0);
     let (pos, vel) = hohmann_departure(AU, 1.5 * AU);
     let traj1 = Trajectory::simulate_orrery(&orrery, pos, vel, 5e6, NUM_SAMPLES);
@@ -266,7 +266,7 @@ fn test_trajectory_stitch_continuity() {
 
 #[test]
 fn test_trajectory_position_at_bounds() {
-    let system = SolarSystem::generate_tutorial();
+    let system = SolarSystem::generate_simple();
     let orrery = Orrery::new(&system, 0.0);
     let (pos, vel) = hohmann_departure(AU, 2.0 * AU);
     let traj = Trajectory::simulate_orrery(&orrery, pos, vel, 1e7, NUM_SAMPLES);
@@ -280,7 +280,7 @@ fn test_trajectory_position_at_bounds() {
 
 #[test]
 fn test_nbody_correction_converges() {
-    let system = SolarSystem::generate_tutorial();
+    let system = SolarSystem::generate_simple();
     let orrery = Orrery::new(&system, 0.0);
     let from_pos = orrery.body_position(1);
     let vel = DVec2::new(0.0, 35_000.0);
@@ -291,7 +291,7 @@ fn test_nbody_correction_converges() {
 
 #[test]
 fn test_nbody_correction_diverging_initial_guess() {
-    let system = SolarSystem::generate_tutorial();
+    let system = SolarSystem::generate_simple();
     let orrery = Orrery::new(&system, 0.0);
     let from_pos = orrery.body_position(1);
     let bad_vel = DVec2::new(-1e6, -1e6);
@@ -301,7 +301,7 @@ fn test_nbody_correction_diverging_initial_guess() {
 
 #[test]
 fn test_nbody_correction_singular_jacobian() {
-    let system = SolarSystem::generate_tutorial();
+    let system = SolarSystem::generate_simple();
     let orrery = Orrery::new(&system, 0.0);
     let from_pos = orrery.body_position(1);
     let vel = DVec2::new(1e-20, 1e-20);
@@ -313,7 +313,7 @@ fn test_nbody_correction_singular_jacobian() {
 fn test_nbody_correction_iterates_newton_step() {
     // Use a velocity that's close enough to avoid divergence but far
     // enough from the target that Newton iterations are needed.
-    let system = SolarSystem::generate_tutorial();
+    let system = SolarSystem::generate_simple();
     let orrery = Orrery::new(&system, 0.0);
     let from_pos = orrery.body_position(1);
     // Departure velocity roughly in prograde direction but 20% too fast
