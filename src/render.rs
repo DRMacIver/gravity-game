@@ -401,7 +401,13 @@ fn handle_input(game: &mut Game, input: &InputState) {
                     }
                     game.drag.record_click((sx, sy));
                     if game.navcomputer.is_some() {
-                        handle_body_click_navcomputer(game, body_idx);
+                        if body_idx.is_some() {
+                            handle_body_click_navcomputer(game, body_idx);
+                        } else if matches!(game.state, GameState::TransferSelect { .. }) {
+                            if let Some(opt_idx) = trajectory_at_screen_pos(game, sx, sy, sw, sh) {
+                                game.jump_to_option(opt_idx);
+                            }
+                        }
                     } else {
                         handle_body_click(game, body_idx);
                     }
@@ -446,6 +452,32 @@ fn body_at_screen_pos(game: &Game, mx: f32, my: f32, sw: f32, sh: f32) -> Option
     closest_idx
 }
 
+/// Find the closest transfer option trajectory to the given screen position.
+/// Returns the option index if any trajectory is within 15px.
+fn trajectory_at_screen_pos(game: &Game, mx: f32, my: f32, sw: f32, sh: f32) -> Option<usize> {
+    let GameState::TransferSelect { ref options, .. } = game.state else {
+        unreachable!();
+    };
+    let mut closest_idx = None;
+    let mut closest_dist = 15.0_f32;
+
+    for (i, opt) in options.iter().enumerate() {
+        let wps = opt.trajectory.waypoints();
+        // Sample a few waypoints (every 10th, plus endpoints)
+        let step = wps.len().max(1) / 10;
+        let step = step.max(1);
+        for j in (0..wps.len()).step_by(step) {
+            let (sx, sy) = game.camera.world_to_screen(wps[j], sw, sh);
+            let d = (mx - sx).hypot(my - sy);
+            if d < closest_dist {
+                closest_dist = d;
+                closest_idx = Some(i);
+            }
+        }
+    }
+    closest_idx
+}
+
 fn handle_body_click(game: &mut Game, closest_idx: Option<usize>) {
     if let Some(idx) = closest_idx {
         game.selected_body = Some(idx);
@@ -463,7 +495,7 @@ fn handle_body_click(game: &mut Game, closest_idx: Option<usize>) {
 /// Clicking an inhabited body changes the destination.
 fn handle_body_click_navcomputer(game: &mut Game, closest_idx: Option<usize>) {
     let Some(idx) = closest_idx else {
-        return;
+        unreachable!();
     };
     let body = &game.system.bodies[idx];
     if body.inhabited && game.docked_at != Some(idx) {
@@ -626,12 +658,19 @@ fn draw_system_map(game: &mut Game) {
     // Draw transfer trajectory
     match &game.state {
         GameState::TransferSelect { options, selected, .. } => {
-            // In navcomputer, show all trajectories dimmed
+            // In navcomputer, show capped set of affordable trajectories dimmed
             if game.navcomputer.is_some() {
                 let dim = Color::new(TRAJECTORY.r, TRAJECTORY.g, TRAJECTORY.b, 0.2);
-                for (i, opt) in options.iter().enumerate() {
-                    if i != *selected {
-                        draw_trajectory(opt.trajectory.waypoints(), game, dim);
+                let affordable: Vec<usize> = options
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| o.affordable)
+                    .map(|(i, _)| i)
+                    .collect();
+                let indices = crate::game::select_trajectory_indices(options, *selected, 10);
+                for &i in &indices {
+                    if i != *selected && affordable.contains(&i) {
+                        draw_trajectory(options[i].trajectory.waypoints(), game, dim);
                     }
                 }
             }
@@ -1016,49 +1055,6 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
         return;
     }
 
-    // --- Fuel slider ---
-    let slider_x = px + 8.0;
-    let slider_w = PANEL_W - 16.0;
-    let slider_h = 20.0;
-    let slider_y = y;
-
-    // Labels
-    bold_text("Economy", slider_x, slider_y + 12.0, FONT_SMALL, DIM_TEXT);
-    bold_text("Fast", slider_x + slider_w - 28.0, slider_y + 12.0, FONT_SMALL, DIM_TEXT);
-    y += 16.0;
-
-    // Track (thin horizontal line)
-    let track_y = y + slider_h / 2.0;
-    draw_line(slider_x, track_y, slider_x + slider_w, track_y, 2.0, BORDER);
-
-    // Handle position — guard against fuel_min > fuel_max
-    let slider_lo = fuel_min.min(fuel_max);
-    let slider_hi = fuel_min.max(fuel_max);
-    let fuel_range = (slider_hi - slider_lo).max(1.0);
-    let slider_frac = ((fuel_slider - slider_lo) / fuel_range).clamp(0.0, 1.0) as f32;
-    let handle_x = slider_frac.mul_add(slider_w, slider_x);
-    let handle_w = 12.0_f32;
-    let handle_h = slider_h;
-    draw_rectangle(handle_x - handle_w / 2.0, y, handle_w, handle_h, BRIGHT);
-
-    // Value label above handle
-    bold_text(&format!("{fuel_slider:.0} kg"), handle_x - 20.0, y - 2.0, FONT_SMALL, TEXT);
-
-    // Mouse interaction: click/drag on slider bar
-    if input.is_mouse_button_down(MouseButton::Left) {
-        let (mx, my) = input.mouse_position();
-        if mx >= slider_x
-            && mx <= slider_x + slider_w
-            && my >= y - 10.0
-            && my <= y + slider_h + 10.0
-        {
-            let frac = ((mx - slider_x) / slider_w).clamp(0.0, 1.0);
-            let new_fuel = f64::from(frac).mul_add(fuel_range, fuel_min);
-            game.update_fuel_slider(new_fuel);
-        }
-    }
-    y += slider_h + 8.0;
-
     // --- Selected option stats ---
     if let Some(&(dv, travel_time, wait_time, fuel_req, affordable)) = options_data.get(selected) {
         let total_time = travel_time + wait_time;
@@ -1102,31 +1098,34 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
     }
     y += 4.0;
 
-    // --- Fuel-vs-time chart ---
+    // --- Fuel-vs-time chart (interactive — acts as the slider) ---
     let chart_x = px + 8.0;
     let chart_w = PANEL_W - 16.0;
     let chart_h = 80.0;
     let chart_y = y;
+
+    // Compute slider fraction from fuel range
+    let slider_lo = fuel_min.min(fuel_max);
+    let slider_hi = fuel_min.max(fuel_max);
+    let fuel_range = (slider_hi - slider_lo).max(1.0);
+    let slider_frac = ((fuel_slider - slider_lo) / fuel_range).clamp(0.0, 1.0) as f32;
 
     // Chart background
     draw_rectangle(chart_x, chart_y, chart_w, chart_h, Color::new(0.0, 0.05, 0.02, 1.0));
     draw_rectangle_lines(chart_x, chart_y, chart_w, chart_h, 1.0, BORDER);
 
     if options_data.len() > 1 {
-        // Find data ranges
-        let fuel_min_data = options_data.iter().map(|o| o.3).fold(f64::INFINITY, f64::min);
-        let fuel_max_data = options_data.iter().map(|o| o.3).fold(f64::NEG_INFINITY, f64::max);
+        // Chart axes use the slider's fuel range (fuel_min to fuel_max)
         let time_min_data = options_data.iter().map(|o| o.1 + o.2).fold(f64::INFINITY, f64::min);
         let time_max_data =
             options_data.iter().map(|o| o.1 + o.2).fold(f64::NEG_INFINITY, f64::max);
 
-        let fuel_data_range = (fuel_max_data - fuel_min_data).max(1.0);
         let time_data_range = (time_max_data - time_min_data).max(1.0);
         let margin = 4.0;
 
-        // Plot each frontier point
+        // Plot each frontier point using slider fuel range for x-axis
         for (i, &(_, travel_time, wait_time, fuel_req, _)) in options_data.iter().enumerate() {
-            let fx = ((fuel_req - fuel_min_data) / fuel_data_range) as f32;
+            let fx = ((fuel_req - slider_lo) / fuel_range).clamp(0.0, 1.0) as f32;
             let fy = 1.0 - ((travel_time + wait_time - time_min_data) / time_data_range) as f32;
             let dot_x = fx.mul_add(2.0f32.mul_add(-margin, chart_w), chart_x + margin);
             let dot_y = fy.mul_add(2.0f32.mul_add(-margin, chart_h), chart_y + margin);
@@ -1136,7 +1135,7 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
             draw_circle(dot_x, dot_y, dot_r, dot_color);
         }
 
-        // Vertical slider line
+        // Vertical slider line (thicker since it's now the primary control)
         let slider_chart_x =
             slider_frac.mul_add(2.0f32.mul_add(-margin, chart_w), chart_x + margin);
         draw_line(
@@ -1144,36 +1143,53 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
             chart_y + 2.0,
             slider_chart_x,
             chart_y + chart_h - 2.0,
-            1.0,
-            BORDER,
+            2.0,
+            BRIGHT,
         );
 
-        // Axis labels
+        // Fuel value label above the slider line
         bold_text(
-            &format!("{fuel_min_data:.0}"),
+            &format!("{fuel_slider:.0} kg"),
+            (slider_chart_x - 20.0).max(chart_x),
+            chart_y - 4.0,
+            FONT_SMALL,
+            TEXT,
+        );
+
+        // Axis labels (use slider range, not data range)
+        bold_text(
+            &format!("{slider_lo:.0}"),
             chart_x + 2.0,
             chart_y + chart_h + 12.0,
             FONT_SMALL,
             DIM_TEXT,
         );
         bold_text(
-            &format!("{fuel_max_data:.0} kg"),
+            &format!("{slider_hi:.0} kg"),
             chart_x + chart_w - 40.0,
             chart_y + chart_h + 12.0,
             FONT_SMALL,
             DIM_TEXT,
         );
+
+        // Chart interaction: click/drag to set fuel position
+        if input.is_mouse_button_down(MouseButton::Left) {
+            let (mx, my) = input.mouse_position();
+            if mx >= chart_x
+                && mx <= chart_x + chart_w
+                && my >= chart_y - 5.0
+                && my <= chart_y + chart_h + 5.0
+            {
+                let frac =
+                    ((mx - chart_x - margin) / (2.0f32.mul_add(-margin, chart_w))).clamp(0.0, 1.0);
+                let new_fuel = f64::from(frac).mul_add(fuel_range, slider_lo);
+                game.update_fuel_slider(new_fuel);
+            }
+        }
     } else {
         bold_text("Single option", chart_x + 4.0, chart_y + chart_h / 2.0, FONT_SMALL, DIM_TEXT);
     }
     y += chart_h + 18.0;
-
-    // --- Optimizing indicator ---
-    if game.refine_worker.is_some() {
-        let dots = loading_dots();
-        bold_text(&format!("Optimizing{dots}"), px + 8.0, y + 14.0, FONT_SMALL, DIM_TEXT);
-        y += 16.0;
-    }
 
     // --- LAUNCH / not enough fuel ---
     let can_launch = options_data.get(selected).is_some_and(|&(_, _, _, _, affordable)| affordable);
@@ -1471,11 +1487,8 @@ fn draw_loading_indicator(game: &Game) {
     if !game.has_active_workers() {
         return;
     }
-    let sw = screen_width();
     let dots = loading_dots();
-    let text = format!("COMPUTING{dots}");
-    let tw = text_width(&text, FONT_BODY);
-    bold_text(&text, (sw - tw) / 2.0, 28.0, FONT_BODY, WARNING);
+    bold_text(&format!("COMPUTING{dots}"), 220.0, 28.0, FONT_BODY, WARNING);
 }
 
 #[allow(missing_docs)]

@@ -393,11 +393,11 @@ async fn phase_navigation(screenshots: &mut Vec<Snapshot>) {
     capture_screenshot(screenshots, "game_transfer_select");
     next_frame().await;
 
-    // Cover "Optimizing..." indicator by setting a dummy refine worker
+    // Cover "COMPUTING..." loading indicator with active refine worker
     game.refine_worker = Some(BackgroundWorker::spawn(|_| vec![]));
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &input);
-    capture_screenshot(screenshots, "game_transfer_optimizing");
+    capture_screenshot(screenshots, "game_transfer_computing");
     next_frame().await;
     game.refine_worker = None;
 
@@ -407,10 +407,16 @@ async fn phase_navigation(screenshots: &mut Vec<Snapshot>) {
     }
     game.launch_transfer();
     assert!(matches!(game.state, GameState::InTransit { .. }));
+    // Force waiting state: set elapsed negative so the WAITING branch renders
+    if let GameState::InTransit { ref mut elapsed, .. } = game.state {
+        *elapsed = -5000.0;
+    }
+    game.paused = true; // prevent update() from advancing elapsed past 0
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_in_transit_early");
     next_frame().await;
+    game.paused = false;
 
     // Advance past wait into transit
     if let GameState::InTransit { ref mut elapsed, .. } = game.state {
@@ -696,6 +702,54 @@ async fn phase_navcomputer(screenshots: &mut Vec<Snapshot>) {
     run_game_frame(&mut game, &empty_nc_click);
     assert!(game.navcomputer.is_some()); // navcomputer stays open
     next_frame().await;
+
+    // Click on a trajectory in the navcomputer to jump slider to it.
+    // Move camera far from any body so click doesn't hit a body circle.
+    // Clear stale label_rects so labels don't intercept the click.
+    game.camera.center = DVec2::new(1e13, 1e13);
+    game.label_rects.clear();
+    // Click left of the panel area (panel_x = sw - 405)
+    let cx = 100.0_f32;
+    let cy = sh / 2.0;
+    // Compute world position that maps to this screen point
+    let wp_world = game.camera.screen_to_world(cx, cy, sw, sh);
+    let trajectory_opt = TransferOption {
+        label: "Near click".into(),
+        delta_v: 3000.0,
+        fuel_required: 150.0,
+        travel_time: 86_400.0 * 90.0,
+        wait_time: 0.0,
+        affordable: true,
+        trajectory: Trajectory::from_waypoints(vec![wp_world, wp_world], 86_400.0 * 90.0),
+        departure_vel: DVec2::ZERO,
+        orbital_vel: DVec2::ZERO,
+        arrival_pos: wp_world,
+        via_bodies: vec![],
+        burns: vec![],
+        fuel_per_burn: vec![],
+        burn_fractions: vec![],
+    };
+    let far_opt = mock_transfer(DVec2::ZERO, DVec2::new(1e12, 1e12));
+    game.state = GameState::TransferSelect {
+        to: dest,
+        options: vec![trajectory_opt, far_opt], // sorted by fuel ascending: 150, 200
+        selected: 1,
+        computed_at: game.time,
+        fuel_slider: 150.0,
+        fuel_min: 150.0,
+        fuel_max: game.ship.fuel,
+    };
+    game.drag = DragState { start: Some((cx, cy)), dragging: false, ..DragState::new() };
+    let traj_click =
+        InputState::empty(0.016).with_mouse_pos(cx, cy).with_mouse_btn_released(MouseButton::Left);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &traj_click);
+    capture_screenshot(screenshots, "navcomputer_trajectory_click");
+    next_frame().await;
+
+    // Restore docked state for remaining tests
+    game.docked_at = Some(from);
+    game.state = GameState::Docked;
 
     // Close navcomputer via Escape and re-open via PLAN ROUTE button
     let esc = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
@@ -1000,12 +1054,14 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // Click launch button when affordable
-    // Layout with settlement+distance+1 option: LAUNCH at y=283, center=298
+    // Layout with settlement+distance+1 option (no separate slider):
+    //   header(30) + settlement(20) + distance(18) + sep(10) + stats(54) + gap(4)
+    //   + chart(80) + gap(18) = 234. LAUNCH at y=239, center=254
     game.ship.fuel = game.ship.fuel_capacity;
     game.docked_at = Some(from);
     set_transfer_select(&mut game, dest);
 
-    let launch_y = 298.0;
+    let launch_y = 254.0;
     let launch_input = InputState::empty(0.016)
         .with_mouse_pos(px + 200.0, launch_y)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -1015,12 +1071,12 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // Click cancel button in transfer select
-    // Layout: CANCEL at y=319, center=334
+    // CANCEL at y=275, center=290
     game.cancel_transfer();
     game.docked_at = Some(from);
     set_transfer_select(&mut game, dest);
 
-    let cancel_y = 334.0;
+    let cancel_y = 290.0;
     let cancel_input = InputState::empty(0.016)
         .with_mouse_pos(px + 200.0, cancel_y)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -1346,11 +1402,11 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
         fuel_min: 0.0,
         fuel_max: game.ship.fuel,
     };
-    // With no settlement, no distance: y = 5+30+10 = 45 (after sep)
-    // Slider labels(+16)=61, slider(+28)=89, stats(+54)=143, +4=147, chart(+98)=245
-    // LAUNCH button at y=245, center=260
+    // With no settlement, no distance (no separate slider):
+    //   y = 5+30+10 = 45 (header+sep), stats(+54+4)=103, chart(+98)=201
+    //   LAUNCH button at y=201, center=216
     let launch_input = InputState::empty(0.016)
-        .with_mouse_pos(px + 200.0, 260.0)
+        .with_mouse_pos(px + 200.0, 216.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &launch_input);
@@ -1367,9 +1423,9 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
         fuel_min: 0.0,
         fuel_max: game.ship.fuel,
     };
-    // Cancel button at y=281, center=296
+    // Cancel button at y=237, center=252
     let cancel_input = InputState::empty(0.016)
-        .with_mouse_pos(px + 200.0, 296.0)
+        .with_mouse_pos(px + 200.0, 252.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &cancel_input);

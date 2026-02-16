@@ -55,9 +55,21 @@ impl<T: Send + 'static> BackgroundWorker<T> {
         let token = cancel_token.clone();
 
         let handle = thread::spawn(move || {
-            let result = f(token);
-            // Ignore send error — receiver may have been dropped (cancelled).
-            let _ = sender.send(result);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(token)));
+            match result {
+                Ok(val) => {
+                    // Ignore send error — receiver may have been dropped (cancelled).
+                    let _ = sender.send(val);
+                }
+                Err(payload) => {
+                    let msg = payload
+                        .downcast_ref::<&str>()
+                        .copied()
+                        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                        .unwrap_or("(unknown panic)");
+                    eprintln!("[BackgroundWorker] thread panicked: {msg}");
+                }
+            }
         });
 
         Self { receiver, cancel_token, handle: Some(handle), done: false, result: None }
@@ -247,5 +259,25 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(10));
         // try_recv as FIRST check — hits the Ok(val) branch directly
         assert_eq!(worker.try_recv(), Some(&77));
+    }
+
+    #[test]
+    fn panic_is_caught_and_logged() {
+        let mut worker: BackgroundWorker<i32> = BackgroundWorker::spawn(|_| {
+            panic!("test panic message");
+        });
+        // Wait for thread to finish (panic is caught, no result sent)
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(worker.try_recv().is_none());
+        assert!(!worker.is_done());
+    }
+
+    #[test]
+    fn panic_with_string_message() {
+        let mut worker: BackgroundWorker<i32> = BackgroundWorker::spawn(|_| {
+            panic!("{}", "string panic".to_string());
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(worker.try_recv().is_none());
     }
 }

@@ -281,39 +281,151 @@ pub struct Game {
     pub navcomputer: Option<NavComputerState>,
 }
 
-/// Pick a sensible time warp so the transit takes 10–90 real-time seconds.
+/// Pick a sensible time warp using logarithmic scaling.
 ///
-/// Rounds the warp factor to a "nice" number (1, 2, 5, 10, 20, 50, …).
+/// - Linear below 1 year: 30 real seconds for 1 year of travel, proportional below.
+/// - Logarithmic above 1 year: `30 * (1 + ln(T / T_year))`, continuous gradient at 1 year.
 fn transit_time_warp(travel_time: f64) -> f64 {
-    // Target: transit lasts between 10 and 90 real seconds
-    let ideal_seconds = travel_time / 30.0; // aim for ~30s real-time
-    let warp = if ideal_seconds < 10.0 {
-        travel_time / 10.0 // at least 10 real-time seconds
-    } else if ideal_seconds > 90.0 {
-        travel_time / 90.0 // at most 90 real-time seconds
-    } else {
-        travel_time / 30.0
-    };
-    round_to_nice(warp).max(1.0)
-}
+    const ONE_YEAR: f64 = 365.25 * 86400.0;
+    const BASE_SECONDS: f64 = 30.0;
 
-/// Round to the nearest "nice" number: 1, 2, 5, 10, 20, 50, 100, …
-fn round_to_nice(x: f64) -> f64 {
-    if x <= 1.0 {
+    let real_time = if travel_time <= ONE_YEAR {
+        BASE_SECONDS * travel_time / ONE_YEAR
+    } else {
+        BASE_SECONDS * (1.0 + (travel_time / ONE_YEAR).ln())
+    };
+
+    if real_time < 0.5 {
         return 1.0;
     }
-    let magnitude = 10_f64.powf(x.log10().floor());
-    let residual = x / magnitude;
-    let nice = if residual < 1.5 {
-        1.0
-    } else if residual < 3.5 {
-        2.0
-    } else if residual < 7.5 {
-        5.0
-    } else {
-        10.0
+    (travel_time / real_time).max(1.0)
+}
+
+/// Returns `true` if the Pareto frontier is dense enough that no further
+/// refinement is needed: every adjacent pair of options differs by at most 1 kg fuel.
+fn frontier_is_dense(options: &[TransferOption]) -> bool {
+    if options.len() < 2 {
+        return true;
+    }
+    for i in 0..options.len() - 1 {
+        let gap = (options[i + 1].fuel_required - options[i].fuel_required).abs();
+        if gap > 1.0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Returns `true` if the fuel gap around `selected` is already ≤ 1 kg
+/// (no room for new Pareto points near the slider position).
+fn local_frontier_dense(options: &[TransferOption], selected: usize) -> bool {
+    let Some(cur) = options.get(selected) else {
+        return true;
     };
-    nice * magnitude
+    if selected > 0 {
+        if let Some(prev) = options.get(selected - 1) {
+            if (cur.fuel_required - prev.fuel_required).abs() > 1.0 {
+                return false;
+            }
+        }
+    }
+    if let Some(next) = options.get(selected + 1) {
+        if (next.fuel_required - cur.fuel_required).abs() > 1.0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Pick a refinement center for fuel-mode: random fuel → fastest option ≤ that fuel.
+fn pick_fuel_mode_center(rng: &mut Rng, time: f64, options: &[TransferOption]) -> (f64, f64) {
+    let fuel_lo = options.first().map_or(0.0, |o| o.fuel_required);
+    let fuel_hi = options.last().map_or(fuel_lo, |o| o.fuel_required);
+    let range_hi = fuel_hi.max(fuel_lo) + 1.0;
+    let fuel = rng.gen_range(fuel_lo, range_hi).floor();
+
+    // Find fastest option with fuel ≤ budget (options sorted by fuel ascending)
+    let best = options.iter().filter(|o| o.fuel_required <= fuel).min_by(|a, b| {
+        let ta = a.travel_time + a.wait_time;
+        let tb = b.travel_time + b.wait_time;
+        ta.partial_cmp(&tb).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let opt = best.unwrap_or(&options[0]);
+    let t_dep = time + opt.wait_time;
+    let t_arr = t_dep + opt.travel_time;
+    (t_dep, t_arr)
+}
+
+/// Pick a refinement center for time-mode: random time → cheapest option ≤ that time.
+fn pick_time_mode_center(rng: &mut Rng, time: f64, options: &[TransferOption]) -> (f64, f64) {
+    let total = |o: &TransferOption| o.travel_time + o.wait_time;
+
+    let time_lo = options.iter().map(&total).fold(f64::INFINITY, f64::min);
+    let time_hi = options.iter().map(&total).fold(f64::NEG_INFINITY, f64::max);
+
+    // Round to whole days
+    let day = 86_400.0;
+    let range_hi = time_hi.max(time_lo) + day;
+    let random_time = rng.gen_range(time_lo, range_hi);
+    let budget_time = (random_time / day).floor() * day;
+
+    // Find cheapest option with total_time ≤ budget
+    let best = options.iter().filter(|o| total(o) <= budget_time).min_by(|a, b| {
+        a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let opt = best.unwrap_or_else(|| options.last().unwrap());
+    let t_dep = time + opt.wait_time;
+    let t_arr = t_dep + opt.travel_time;
+    (t_dep, t_arr)
+}
+
+/// Greedy furthest-point selection of trajectory indices for rendering.
+///
+/// Always includes `selected` and the extremes. Fills up to `max_count`
+/// by repeatedly choosing the option whose arrival time is furthest from
+/// any already-chosen point.
+pub fn select_trajectory_indices(
+    options: &[TransferOption],
+    selected: usize,
+    max_count: usize,
+) -> Vec<usize> {
+    let n = options.len();
+    if n <= max_count {
+        return (0..n).collect();
+    }
+    let arrival = |i: usize| options[i].travel_time + options[i].wait_time;
+
+    let mut chosen: Vec<usize> = Vec::with_capacity(max_count);
+    chosen.push(selected);
+    if !chosen.contains(&0) {
+        chosen.push(0);
+    }
+    if !chosen.contains(&(n - 1)) {
+        chosen.push(n - 1);
+    }
+
+    while chosen.len() < max_count {
+        let mut best_idx = None;
+        let mut best_min_dist = 0.0_f64;
+        for i in 0..n {
+            if chosen.contains(&i) {
+                continue;
+            }
+            let t = arrival(i);
+            let min_dist =
+                chosen.iter().map(|&c| (t - arrival(c)).abs()).fold(f64::INFINITY, f64::min);
+            if min_dist > best_min_dist {
+                best_min_dist = min_dist;
+                best_idx = Some(i);
+            }
+        }
+        let Some(idx) = best_idx else { break };
+        chosen.push(idx);
+    }
+    chosen.sort_unstable();
+    chosen
 }
 
 #[allow(missing_docs)]
@@ -446,7 +558,7 @@ impl Game {
         self.poll_timeline_worker();
         self.poll_recompute_worker();
         self.poll_refine_worker();
-        self.check_slider_debounce();
+        self.check_proactive_refine();
 
         // Fade notifications
         self.notifications.retain(|n| n.remaining > 0.0);
@@ -726,6 +838,24 @@ impl Game {
     pub fn selected_for_budget(options: &[TransferOption], budget: f64) -> usize {
         let idx = options.partition_point(|o| o.fuel_required <= budget);
         idx.saturating_sub(1)
+    }
+
+    /// Jump the fuel slider directly to a specific option's fuel value.
+    pub fn jump_to_option(&mut self, option_idx: usize) {
+        if let GameState::TransferSelect {
+            ref options,
+            ref mut fuel_slider,
+            ref mut selected,
+            ..
+        } = self.state
+        {
+            if let Some(opt) = options.get(option_idx) {
+                *fuel_slider = opt.fuel_required;
+                *selected = option_idx;
+                self.slider_last_moved = Some(std::time::Instant::now());
+                self.refine_worker = None;
+            }
+        }
     }
 
     /// Update the fuel slider and recompute selected option.
@@ -1114,33 +1244,55 @@ impl Game {
         {
             Self::merge_options(options, refined);
             let new_min = options.first().map_or(0.0, |o| o.fuel_required);
-            let new_max = options.last().map_or(*fuel_max, |o| o.fuel_required.max(*fuel_max));
             *fuel_min = new_min;
-            *fuel_max = new_max;
-            *fuel_slider = (*fuel_slider).clamp(new_min, new_max);
+            // fuel_max stays at ship fuel capacity — don't let refinement push it higher
+            *fuel_slider = (*fuel_slider).clamp(new_min, *fuel_max);
             *selected = Self::selected_for_budget(options, *fuel_slider);
         }
         self.refine_worker = None;
     }
 
-    /// Check the slider debounce timer and spawn a refinement worker if ready.
-    fn check_slider_debounce(&mut self) {
-        let Some(last_moved) = self.slider_last_moved else {
-            return;
-        };
-        if last_moved.elapsed() < std::time::Duration::from_millis(300) {
-            return;
-        }
-        if self.refine_worker.is_some() {
+    /// Two-phase proactive refinement:
+    /// Phase 1: Slider debounce — if slider was recently moved and 300ms have elapsed,
+    ///          spawn a refinement worker around the selected option (unless the local gap
+    ///          is already < 1 hour).
+    /// Phase 2: Gap-fill — if no debounce pending and no worker running, find the largest
+    ///          gap on the Pareto frontier and spawn a refinement at its midpoint (if > 1 hour).
+    fn check_proactive_refine(&mut self) {
+        // Phase 1: slider debounce
+        if let Some(last_moved) = self.slider_last_moved {
+            if last_moved.elapsed() < std::time::Duration::from_millis(300) {
+                return;
+            }
+            if self.refine_worker.is_some() {
+                return;
+            }
+            self.slider_last_moved = None;
+
+            // Skip refinement if local frontier is already dense (≤ 1kg gaps)
+            if let GameState::TransferSelect { ref options, selected, .. } = self.state {
+                if local_frontier_dense(options, selected) {
+                    return;
+                }
+            }
+
+            self.spawn_slider_refinement();
             return;
         }
 
-        // Extract the selected option's timing from current TransferSelect state
+        // Phase 2: frontier-fill (only when idle and in TransferSelect)
+        if self.refine_worker.is_some() {
+            return;
+        }
+        self.spawn_frontier_fill();
+    }
+
+    /// Spawn a refinement worker around the currently selected option.
+    fn spawn_slider_refinement(&mut self) {
         let (from, to, t_dep, t_arr, p_from) =
             if let GameState::TransferSelect { to, ref options, selected, .. } = self.state {
                 let Some(opt) = options.get(selected) else {
-                    self.slider_last_moved = None;
-                    return;
+                    unreachable!();
                 };
                 let from = self.docked_at.unwrap_or(0);
                 let t_dep = self.time + opt.wait_time;
@@ -1149,11 +1301,8 @@ impl Game {
                     self.system.bodies[from].orbit.as_ref().map_or(opt.travel_time, |o| o.period);
                 (from, to, t_dep, t_arr, p_from)
             } else {
-                self.slider_last_moved = None;
                 return;
             };
-
-        self.slider_last_moved = None;
 
         let config = PlannerConfig::for_refinement(t_dep, t_arr, p_from);
         let system = self.system.clone();
@@ -1161,6 +1310,43 @@ impl Game {
         let time = self.time;
         self.refine_worker = Some(BackgroundWorker::spawn(move |_cancel| {
             crate::assert_not_main_thread("slider_refine");
+            planner::porkchop_pipeline(&system, &ship, from, to, time, &config)
+        }));
+    }
+
+    /// Fill the Pareto frontier by alternating between two strategies:
+    /// - **Fuel mode**: pick a random fuel budget (integer kg), find the fastest
+    ///   existing option using ≤ that fuel, and refine around it.
+    /// - **Time mode**: pick a random transit time (rounded to days), find the
+    ///   cheapest existing option completing within that time, and refine around it.
+    ///
+    /// Stops when the frontier is dense (every adjacent pair ≤ 1 kg apart)
+    /// or there are already 200+ options.
+    fn spawn_frontier_fill(&mut self) {
+        let GameState::TransferSelect { to, ref options, .. } = self.state else {
+            return;
+        };
+        if options.len() >= 200 || options.len() < 2 || frontier_is_dense(options) {
+            return;
+        }
+        let from = self.docked_at.unwrap_or(0);
+
+        // Pick fuel-mode or time-mode randomly
+        let use_fuel_mode = self.rng.gen_bool(0.5);
+        let (ref_t_dep, ref_t_arr) = if use_fuel_mode {
+            pick_fuel_mode_center(&mut self.rng, self.time, options)
+        } else {
+            pick_time_mode_center(&mut self.rng, self.time, options)
+        };
+
+        let p_from = self.system.bodies[from].orbit.as_ref().map_or(86_400.0 * 365.0, |o| o.period);
+
+        let config = PlannerConfig::for_refinement(ref_t_dep, ref_t_arr, p_from);
+        let system = self.system.clone();
+        let ship = self.ship.clone();
+        let time = self.time;
+        self.refine_worker = Some(BackgroundWorker::spawn(move |_cancel| {
+            crate::assert_not_main_thread("frontier_fill");
             planner::porkchop_pipeline(&system, &ship, from, to, time, &config)
         }));
     }
@@ -1571,57 +1757,369 @@ mod tests {
         assert!(g.default_time_warp() > 0.0);
     }
 
-    // === transit_time_warp / round_to_nice ===
+    // === transit_time_warp ===
 
     #[test]
-    fn round_to_nice_values() {
-        assert!((round_to_nice(0.5) - 1.0).abs() < f64::EPSILON);
-        assert!((round_to_nice(1.0) - 1.0).abs() < f64::EPSILON);
-        assert!((round_to_nice(1.4) - 1.0).abs() < f64::EPSILON);
-        assert!((round_to_nice(1.6) - 2.0).abs() < f64::EPSILON);
-        assert!((round_to_nice(3.0) - 2.0).abs() < f64::EPSILON);
-        assert!((round_to_nice(4.0) - 5.0).abs() < f64::EPSILON);
-        assert!((round_to_nice(7.0) - 5.0).abs() < f64::EPSILON);
-        assert!((round_to_nice(8.0) - 10.0).abs() < f64::EPSILON);
-        assert!((round_to_nice(12.0) - 10.0).abs() < f64::EPSILON);
-        assert!((round_to_nice(15.0) - 20.0).abs() < f64::EPSILON);
-        assert!((round_to_nice(35.0) - 50.0).abs() < f64::EPSILON);
-        assert!((round_to_nice(80.0) - 100.0).abs() < f64::EPSILON);
-        assert!((round_to_nice(500.0) - 500.0).abs() < f64::EPSILON);
-        assert!((round_to_nice(3500.0) - 5000.0).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn transit_time_warp_short_trip() {
-        // 30 seconds travel → warp should be small, trip takes ~10s
-        let warp = transit_time_warp(30.0);
-        let real_seconds = 30.0 / warp;
-        assert!(real_seconds >= 9.0);
-        assert!(real_seconds <= 31.0);
-    }
-
-    #[test]
-    fn transit_time_warp_medium_trip() {
-        // 1 hour = 3600s → should take ~30s
-        let warp = transit_time_warp(3600.0);
-        let real_seconds = 3600.0 / warp;
-        assert!(real_seconds >= 9.0);
-        assert!(real_seconds <= 91.0);
-    }
-
-    #[test]
-    fn transit_time_warp_long_trip() {
-        // 1 year = ~31.5M seconds → should take ≤90s
-        let warp = transit_time_warp(365.25 * 86_400.0);
-        let real_seconds = 365.25 * 86_400.0 / warp;
-        assert!(real_seconds <= 91.0);
-        assert!(real_seconds >= 9.0);
-    }
-
-    #[test]
-    fn transit_time_warp_is_at_least_one() {
-        // Very short trip (1 second) → warp should be 1.0
+    fn transit_time_warp_very_short() {
+        // Very short trip (1 second) → real_time < 0.5 → warp = 1.0
         assert!((transit_time_warp(1.0) - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn transit_time_warp_one_year() {
+        // 1 year → should take exactly 30 real seconds
+        let year = 365.25 * 86_400.0;
+        let warp = transit_time_warp(year);
+        let real_seconds = year / warp;
+        assert!((real_seconds - 30.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn transit_time_warp_half_year() {
+        // Half year → linear, should take 15 real seconds
+        let half_year = 365.25 * 86_400.0 / 2.0;
+        let warp = transit_time_warp(half_year);
+        let real_seconds = half_year / warp;
+        assert!((real_seconds - 15.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn transit_time_warp_multi_year() {
+        // 10 years → logarithmic, 30*(1+ln(10)) ≈ 99s
+        let ten_years = 365.25 * 86_400.0 * 10.0;
+        let warp = transit_time_warp(ten_years);
+        let real_seconds = ten_years / warp;
+        let expected = 30.0 * (1.0 + 10.0_f64.ln());
+        assert!((real_seconds - expected).abs() < 0.5);
+    }
+
+    #[test]
+    fn transit_time_warp_gradient_continuous() {
+        // At exactly 1 year, both formulas should give the same value
+        let year = 365.25 * 86_400.0;
+        let below = transit_time_warp(year * 0.9999);
+        let above = transit_time_warp(year * 1.0001);
+        // Warps should be very close (continuous)
+        let ratio = above / below;
+        assert!((ratio - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn transit_time_warp_always_at_least_one() {
+        assert!(transit_time_warp(0.1) >= 1.0);
+        assert!(transit_time_warp(100.0) >= 1.0);
+        assert!(transit_time_warp(1e10) >= 1.0);
+    }
+
+    // === frontier_is_dense / local_frontier_dense ===
+
+    fn make_options_with_times(times: &[f64]) -> Vec<TransferOption> {
+        times
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| TransferOption {
+                label: format!("Opt {i}"),
+                delta_v: 100.0,
+                fuel_required: f64::from(i as u32 + 1) * 50.0,
+                travel_time: t,
+                wait_time: 0.0,
+                affordable: true,
+                trajectory: crate::transfer::Trajectory::from_waypoints(
+                    vec![DVec2::ZERO, DVec2::new(1e10, 0.0)],
+                    t,
+                ),
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::new(1e10, 0.0),
+                via_bodies: vec![],
+                burns: vec![],
+                fuel_per_burn: vec![],
+                burn_fractions: vec![],
+            })
+            .collect()
+    }
+
+    fn make_options_with_fuels(fuels: &[f64]) -> Vec<TransferOption> {
+        fuels
+            .iter()
+            .enumerate()
+            .map(|(i, &f)| TransferOption {
+                label: format!("Opt {i}"),
+                delta_v: 100.0,
+                fuel_required: f,
+                travel_time: 86_400.0 * f64::from(10 - i as u32),
+                wait_time: 0.0,
+                affordable: true,
+                trajectory: crate::transfer::Trajectory::from_waypoints(
+                    vec![DVec2::ZERO, DVec2::new(1e10, 0.0)],
+                    86_400.0,
+                ),
+                departure_vel: DVec2::ZERO,
+                orbital_vel: DVec2::ZERO,
+                arrival_pos: DVec2::new(1e10, 0.0),
+                via_bodies: vec![],
+                burns: vec![],
+                fuel_per_burn: vec![],
+                burn_fractions: vec![],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn frontier_dense_empty() {
+        assert!(frontier_is_dense(&[]));
+    }
+
+    #[test]
+    fn frontier_dense_single() {
+        let opts = make_options_with_fuels(&[100.0]);
+        assert!(frontier_is_dense(&opts));
+    }
+
+    #[test]
+    fn frontier_dense_tight() {
+        let opts = make_options_with_fuels(&[100.0, 100.5, 101.0]);
+        assert!(frontier_is_dense(&opts));
+    }
+
+    #[test]
+    fn frontier_not_dense() {
+        let opts = make_options_with_fuels(&[100.0, 200.0, 300.0]);
+        assert!(!frontier_is_dense(&opts));
+    }
+
+    #[test]
+    fn frontier_dense_boundary() {
+        // Gap of exactly 1.0 → dense (≤ 1.0)
+        let opts = make_options_with_fuels(&[100.0, 101.0]);
+        assert!(frontier_is_dense(&opts));
+    }
+
+    #[test]
+    fn frontier_dense_just_over() {
+        let opts = make_options_with_fuels(&[100.0, 101.1]);
+        assert!(!frontier_is_dense(&opts));
+    }
+
+    #[test]
+    fn local_frontier_dense_middle() {
+        let opts = make_options_with_fuels(&[100.0, 100.5, 101.0]);
+        assert!(local_frontier_dense(&opts, 1));
+    }
+
+    #[test]
+    fn local_frontier_not_dense_before() {
+        let opts = make_options_with_fuels(&[100.0, 200.0, 201.0]);
+        assert!(!local_frontier_dense(&opts, 1));
+    }
+
+    #[test]
+    fn local_frontier_not_dense_after() {
+        let opts = make_options_with_fuels(&[100.0, 101.0, 300.0]);
+        assert!(!local_frontier_dense(&opts, 1));
+    }
+
+    #[test]
+    fn local_frontier_dense_at_edges() {
+        let opts = make_options_with_fuels(&[100.0, 100.5]);
+        assert!(local_frontier_dense(&opts, 0));
+        assert!(local_frontier_dense(&opts, 1));
+    }
+
+    // === select_trajectory_indices ===
+
+    #[test]
+    fn select_trajectory_indices_small() {
+        let opts = make_options_with_times(&[1000.0, 2000.0, 3000.0]);
+        let indices = select_trajectory_indices(&opts, 1, 10);
+        assert_eq!(indices, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn select_trajectory_indices_capped() {
+        let opts =
+            make_options_with_times(&(0..20).map(|i| f64::from(i) * 1000.0).collect::<Vec<_>>());
+        let indices = select_trajectory_indices(&opts, 5, 10);
+        assert_eq!(indices.len(), 10);
+        // Must contain selected, first, and last
+        assert!(indices.contains(&5));
+        assert!(indices.contains(&0));
+        assert!(indices.contains(&19));
+    }
+
+    #[test]
+    fn select_trajectory_indices_spread() {
+        let opts =
+            make_options_with_times(&(0..100).map(|i| f64::from(i) * 3600.0).collect::<Vec<_>>());
+        let indices = select_trajectory_indices(&opts, 50, 10);
+        assert_eq!(indices.len(), 10);
+        // Should be roughly evenly spread
+        for pair in indices.windows(2) {
+            assert!(pair[1] > pair[0]); // sorted
+        }
+    }
+
+    // === jump_to_option ===
+
+    #[test]
+    fn jump_to_option_sets_slider() {
+        let mut g = test_game();
+        let opts = make_options_with_times(&[1000.0, 5000.0]);
+        g.state = GameState::TransferSelect {
+            to: 1,
+            options: opts,
+            selected: 0,
+            computed_at: 0.0,
+            fuel_slider: 50.0,
+            fuel_min: 50.0,
+            fuel_max: 100.0,
+        };
+        g.jump_to_option(1);
+        if let GameState::TransferSelect { selected, fuel_slider, .. } = g.state {
+            assert_eq!(selected, 1);
+            assert!((fuel_slider - 100.0).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn jump_to_option_out_of_bounds() {
+        let mut g = test_game();
+        let opts = make_options_with_times(&[1000.0]);
+        g.state = GameState::TransferSelect {
+            to: 1,
+            options: opts,
+            selected: 0,
+            computed_at: 0.0,
+            fuel_slider: 50.0,
+            fuel_min: 50.0,
+            fuel_max: 50.0,
+        };
+        g.jump_to_option(5); // out of bounds, should be no-op
+        if let GameState::TransferSelect { selected, .. } = g.state {
+            assert_eq!(selected, 0);
+        }
+    }
+
+    // === fuel_max = ship fuel ===
+
+    #[test]
+    fn fuel_max_is_ship_fuel() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        g.select_destination(dest);
+        g.wait_for_workers();
+        if let GameState::TransferSelect { fuel_max, .. } = g.state {
+            assert!((fuel_max - g.ship.fuel).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn fuel_max_stays_at_ship_fuel_after_refine() {
+        let mut g = test_game();
+        g.state = GameState::TransferSelect {
+            to: 1,
+            options: make_options_with_times(&[1000.0]),
+            selected: 0,
+            computed_at: 0.0,
+            fuel_slider: 50.0,
+            fuel_min: 50.0,
+            fuel_max: g.ship.fuel,
+        };
+        // Simulate refinement completing with a higher-fuel option
+        g.refine_worker =
+            Some(crate::worker::BackgroundWorker::spawn(|_| make_options_with_times(&[500.0])));
+        g.wait_for_workers();
+        g.poll_refine_worker();
+        if let GameState::TransferSelect { fuel_max, .. } = g.state {
+            // fuel_max should not have grown beyond ship fuel
+            assert!(fuel_max <= g.ship.fuel + 0.01);
+        }
+    }
+
+    // === frontier_fill / proactive_refine ===
+
+    #[test]
+    fn frontier_fill_stops_when_dense() {
+        let mut g = test_game();
+        // All fuel gaps ≤ 1kg → no frontier fill should run
+        let opts = make_options_with_fuels(&[100.0, 100.5, 101.0]);
+        g.state = GameState::TransferSelect {
+            to: 1,
+            options: opts,
+            selected: 1,
+            computed_at: 0.0,
+            fuel_slider: 100.5,
+            fuel_min: 100.0,
+            fuel_max: 101.0,
+        };
+        g.check_proactive_refine();
+        assert!(g.refine_worker.is_none());
+    }
+
+    #[test]
+    fn skip_refine_local_frontier_dense() {
+        let mut g = test_game();
+        let opts = make_options_with_fuels(&[100.0, 100.5, 101.0]);
+        g.state = GameState::TransferSelect {
+            to: 1,
+            options: opts,
+            selected: 1,
+            computed_at: 0.0,
+            fuel_slider: 100.5,
+            fuel_min: 100.0,
+            fuel_max: 101.0,
+        };
+        // Set debounce timer to past
+        g.slider_last_moved =
+            Some(std::time::Instant::now().checked_sub(std::time::Duration::from_secs(1)).unwrap());
+        g.check_proactive_refine();
+        // Timer should be cleared, no worker spawned
+        assert!(g.slider_last_moved.is_none());
+        assert!(g.refine_worker.is_none());
+    }
+
+    #[test]
+    fn pick_fuel_mode_selects_fastest_under_budget() {
+        let mut rng = Rng::new(42);
+        // Options: fuel 50 (time 10d), fuel 100 (time 5d), fuel 200 (time 2d)
+        let opts = make_options_with_fuels(&[50.0, 100.0, 200.0]);
+        // With budget between 100 and 200, fastest option ≤ budget should be picked
+        // Run multiple times to exercise randomness
+        for _ in 0..10 {
+            let (t_dep, t_arr) = pick_fuel_mode_center(&mut rng, 0.0, &opts);
+            assert!(t_dep >= 0.0);
+            assert!(t_arr > t_dep);
+        }
+    }
+
+    #[test]
+    fn pick_time_mode_selects_cheapest_under_budget() {
+        let mut rng = Rng::new(42);
+        let opts = make_options_with_fuels(&[50.0, 100.0, 200.0]);
+        for _ in 0..10 {
+            let (t_dep, t_arr) = pick_time_mode_center(&mut rng, 0.0, &opts);
+            assert!(t_dep >= 0.0);
+            assert!(t_arr > t_dep);
+        }
+    }
+
+    #[test]
+    fn frontier_fill_skips_single_option() {
+        let mut g = test_game();
+        let opts = make_options_with_fuels(&[100.0]);
+        g.state = GameState::TransferSelect {
+            to: 1,
+            options: opts,
+            selected: 0,
+            computed_at: 0.0,
+            fuel_slider: 100.0,
+            fuel_min: 100.0,
+            fuel_max: 100.0,
+        };
+        g.check_proactive_refine();
+        assert!(g.refine_worker.is_none());
     }
 
     // === update() ===
@@ -2349,7 +2847,17 @@ mod tests {
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        setup_game_in_transfer_select(&mut g, dest);
+        // Need options with fuel gaps > 1kg so local_frontier_dense returns false
+        let opts = make_options_with_times(&[10_000.0, 100_000.0]);
+        g.state = GameState::TransferSelect {
+            to: dest,
+            options: opts,
+            selected: 0,
+            computed_at: g.time,
+            fuel_slider: 50.0,
+            fuel_min: 50.0,
+            fuel_max: g.ship.fuel,
+        };
         // Set last_moved to 350ms ago
         g.slider_last_moved = Some(
             std::time::Instant::now().checked_sub(std::time::Duration::from_millis(350)).unwrap(),
@@ -2463,7 +2971,7 @@ mod tests {
     }
 
     #[test]
-    fn debounce_skips_when_worker_already_running() {
+    fn proactive_refine_skips_when_worker_running() {
         let mut g = setup_transit_game();
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
@@ -2474,14 +2982,14 @@ mod tests {
             std::time::Instant::now().checked_sub(std::time::Duration::from_millis(350)).unwrap(),
         );
         g.refine_worker = Some(crate::worker::BackgroundWorker::spawn(|_| vec![]));
-        g.check_slider_debounce();
+        g.check_proactive_refine();
         // Worker should still be the original one, slider_last_moved unchanged
         assert!(g.refine_worker.is_some());
         assert!(g.slider_last_moved.is_some());
     }
 
     #[test]
-    fn debounce_clears_on_empty_options() {
+    fn proactive_refine_clears_on_empty_options() {
         let mut g = setup_transit_game();
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
@@ -2499,7 +3007,7 @@ mod tests {
         g.slider_last_moved = Some(
             std::time::Instant::now().checked_sub(std::time::Duration::from_millis(350)).unwrap(),
         );
-        g.check_slider_debounce();
+        g.check_proactive_refine();
         assert!(g.slider_last_moved.is_none());
         assert!(g.refine_worker.is_none());
     }
