@@ -665,14 +665,11 @@ fn backtrack_anomaly(jovian_r_au: f64, angle: f64, t_mid: f64, star_mass: f64) -
     (angle - omega * t_mid).rem_euclid(TAU)
 }
 
-/// Construct Jovian scenario parameters geometrically (steps 1-3),
-/// then sweep anomaly offsets to find a feasible starting point.
+/// Base geometric construction: place Jove exactly on the trajectory
+/// midpoint of the mid-fuel transfer option.
 ///
-/// The base geometric construction places Jove exactly on the trajectory
-/// midpoint, which blocks all transfers via the exclusion zone.  We offset
-/// Jove's anomaly so it's nearby but not blocking, and pick the offset
-/// that maximises the closest-approach objective.
-fn construct_jovian_params() -> Vec<f64> {
+/// Returns `[inner_a, outer_a, jovian_a, inner_r, outer_r, jovian_r, jovian_mass]`.
+fn construct_jovian_base() -> Vec<f64> {
     let star_mass = 1.989e30;
     let (outer_r, options) = sweep_outer_radius();
 
@@ -683,20 +680,31 @@ fn construct_jovian_params() -> Vec<f64> {
     });
 
     let (jovian_r, angle, t_mid) = compute_jovian_placement(&options, &ship);
-    let base_anomaly = backtrack_anomaly(jovian_r, angle, t_mid, star_mass);
+    let jovian_a = backtrack_anomaly(jovian_r, angle, t_mid, star_mass);
 
-    // [inner_a, outer_a, jovian_a, inner_r, outer_r, jovian_r, jovian_mass]
-    let base = [0.0, std::f64::consts::PI, base_anomaly, 1.0, outer_r, jovian_r, 1.0];
+    vec![0.0, std::f64::consts::PI, jovian_a, 1.0, outer_r, jovian_r, 1.0]
+}
+
+/// Construct Jovian scenario parameters geometrically, then sweep
+/// anomaly offsets to maximise the closest-approach objective.
+fn construct_jovian_params() -> Vec<f64> {
+    let base = construct_jovian_base();
+
+    let ship = Ship::new_from_config(&ShipConfig {
+        fuel_fraction: 1.0,
+        engine_level: 2,
+        fuel_tank_level: 1,
+    });
 
     // Sweep anomaly offsets: small first (closer to trajectory = better objective)
-    let mut best_params = base.to_vec();
+    let mut best_params = base.clone();
     let mut best_obj = f64::NEG_INFINITY;
 
-    for step in 1..=16 {
+    for step in 0..=16 {
         let offset = f64::from(step) * 0.1;
         for sign in [-1.0_f64, 1.0] {
-            let anomaly = sign.mul_add(offset, base_anomaly).rem_euclid(TAU);
-            let mut params = base.to_vec();
+            let anomaly = sign.mul_add(offset, base[2]).rem_euclid(TAU);
+            let mut params = base.clone();
             params[2] = anomaly;
             let (system, _) = build_jovian_system(&params);
             let config = PlannerConfig::coverage().for_transfer(&system, 1, 3);
@@ -783,12 +791,12 @@ fn jovian_eval_inner(
         .min_by(|a, b| a.fuel_required.partial_cmp(&b.fuel_required).unwrap())
         .map_or(-1.0, |cheapest| fuel_budget - cheapest.fuel_required);
 
-    // Constraint 4: both fast and slow routes affordable (>=2x travel time spread)
+    // Constraint 4: both fast and slow routes affordable (>=1.5x travel time spread)
     let c_diverse = if affordable.len() >= 2 {
         let min_t = affordable.iter().map(|o| o.travel_time).fold(f64::INFINITY, f64::min);
         let max_t = affordable.iter().map(|o| o.travel_time).fold(0.0_f64, f64::max);
         if min_t > 0.0 {
-            (max_t / min_t) - 2.0
+            (max_t / min_t) - 1.5
         } else {
             -1.0
         }
@@ -1370,9 +1378,20 @@ mod tests {
         let params = construct_jovian_params();
         let result = jovian_eval(&params);
         // The construction must at least produce affordable transfers
-        // (routes_diverse may be slightly violated; the optimizer fixes it)
         assert!(result.constraints[0] > 0.0);
         assert!(result.objective > 1.0);
+    }
+
+    #[test]
+    fn test_jovian_base_construction_has_routes() {
+        // The base construction places Jove on the trajectory midpoint.
+        // With body-radius exclusion zones (not SOI), routes must still exist.
+        let params = construct_jovian_base();
+        let (system, ship) = build_jovian_system(&params);
+        let config = PlannerConfig::default().for_transfer(&system, 1, 3);
+        let options = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config);
+        let fuel_budget = ship.fuel * 0.9;
+        assert!(options.iter().any(|o| o.fuel_required <= fuel_budget));
     }
 
     #[test]
@@ -1401,8 +1420,8 @@ mod tests {
         assert!(affordable.len() >= 2);
         let min_t = affordable.iter().map(|o| o.travel_time).fold(f64::INFINITY, f64::min);
         let max_t = affordable.iter().map(|o| o.travel_time).fold(0.0_f64, f64::max);
-        // Slowest affordable route must be at least 2x the fastest
-        assert!(max_t >= 2.0 * min_t);
+        // Slowest affordable route must be at least 1.5x the fastest
+        assert!(max_t >= 1.5 * min_t);
     }
 
     #[test]

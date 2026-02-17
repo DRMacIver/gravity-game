@@ -4,7 +4,7 @@ use std::time::Instant;
 use glam::DVec2;
 
 use crate::ephemeris::EphemerisCache;
-use crate::orbit::{sphere_of_influence, G};
+use crate::orbit::G;
 use crate::pareto::ParetoFrontier;
 use crate::planner_types::{PlannedBurn, PlannerRouteOption, TransferCandidate};
 use crate::ship::Ship;
@@ -1812,16 +1812,18 @@ fn extract_pareto(points: &[PorkChopPoint], t_now: f64) -> Vec<usize> {
 ///
 /// Returns `(body_index, hill_sphere_radius)` pairs for each gas/ice giant
 /// whose Hill sphere blocks direct transfers.
+/// Exclusion zones based on body physical radius (atmospheric collision avoidance).
+///
+/// Uses 10× the body's radius as a safety margin.  This prevents trajectories
+/// from flying through the body's atmosphere while still allowing close
+/// gravitational encounters.
 fn compute_exclusion_zones(system: &SolarSystem) -> Vec<(usize, f64)> {
     system
         .bodies
         .iter()
         .enumerate()
         .filter(|(_, b)| matches!(b.body_type, BodyType::GasGiant | BodyType::IceGiant))
-        .map(|(i, body)| {
-            let sma = body.orbit.as_ref().expect("giant has orbit").semi_major_axis;
-            (i, sphere_of_influence(sma, body.mass, system.star_mass))
-        })
+        .map(|(i, body)| (i, body.radius * 10.0))
         .collect()
 }
 
@@ -1905,7 +1907,7 @@ pub fn porkchop_pipeline(
                 prop_dt,
             );
 
-            // Reject trajectories passing through exclusion zones
+            // Reject trajectories that collide with a gas/ice giant
             let zone_ok = !violates_exclusion_zone(
                 &waypoints,
                 point.t_dep,
@@ -2031,10 +2033,12 @@ mod tests {
         let cache = EphemerisCache::precompute(&system, 0.0, 86_400.0 * 365.0, 86_400.0);
         let zones = compute_exclusion_zones(&system);
 
-        // Put a waypoint exactly at the gas giant's position
-        let jove_pos = cache.body_position_at(3, 0.0);
+        // Put a waypoint exactly at the gas giant's position at the time
+        // the zone check will evaluate it (waypoint 1 → t = base_dt)
+        let base_dt = 86_400.0;
+        let jove_pos = cache.body_position_at(3, base_dt);
         let waypoints = vec![DVec2::new(AU, 0.0), jove_pos, DVec2::new(-AU, 0.0)];
-        assert!(violates_exclusion_zone(&waypoints, 0.0, 86_400.0, &zones, &cache));
+        assert!(violates_exclusion_zone(&waypoints, 0.0, base_dt, &zones, &cache));
     }
 
     #[test]
