@@ -168,6 +168,34 @@ pub struct TransferOption {
     pub correction_steps: Vec<Vec<DVec2>>,
 }
 
+/// Sort transfer options by fuel ascending and retain only Pareto-optimal
+/// points (each successive option must have strictly shorter total time).
+///
+/// Used by both `porkchop_pipeline` and `merge_options` to maintain the
+/// Pareto frontier invariant.
+pub fn pareto_filter(options: &mut Vec<TransferOption>) {
+    options.sort_by(|a, b| {
+        a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut best_time = f64::INFINITY;
+    options.retain(|opt| {
+        let t = opt.travel_time + opt.wait_time;
+        if t < best_time {
+            best_time = t;
+            true
+        } else {
+            false
+        }
+    });
+    for (i, opt) in options.iter_mut().enumerate() {
+        opt.label = format!("Option {}", i + 1);
+    }
+    debug_assert!(options.windows(2).all(|w| {
+        w[0].fuel_required <= w[1].fuel_required
+            && (w[0].travel_time + w[0].wait_time) > (w[1].travel_time + w[1].wait_time)
+    }));
+}
+
 /// Number of waypoint samples for trajectory rendering.
 /// IAS15 internally uses adaptive stepping for accuracy; this only controls
 /// how many points are recorded for display.
@@ -1363,5 +1391,33 @@ mod tests {
         // Body 2 (Moon) → parent is body 1 (Rocky) → parent is body 0 (Star)
         let (ancestor, _) = star_orbiting_ancestor(&system, 2);
         assert_eq!(ancestor, 1);
+    }
+
+    #[test]
+    fn pareto_filter_removes_dominated() {
+        let mk = |fuel: f64, travel: f64, wait: f64| TransferOption {
+            label: String::new(),
+            delta_v: 100.0,
+            fuel_required: fuel,
+            travel_time: travel,
+            wait_time: wait,
+            affordable: true,
+            trajectory: Trajectory::from_waypoints(vec![DVec2::ZERO], 1.0),
+            departure_vel: DVec2::ZERO,
+            orbital_vel: DVec2::ZERO,
+            arrival_pos: DVec2::ZERO,
+            via_bodies: vec![],
+            burns: vec![],
+            fuel_per_burn: vec![],
+            burn_fractions: vec![],
+            correction_steps: vec![],
+        };
+        // opt1: cheap + slow, opt2: medium + fast, opt3: dominated by opt2
+        let mut opts = vec![mk(50.0, 1000.0, 0.0), mk(80.0, 500.0, 0.0), mk(90.0, 600.0, 0.0)];
+        pareto_filter(&mut opts);
+        assert_eq!(opts.len(), 2);
+        assert!(opts[0].fuel_required < opts[1].fuel_required);
+        assert_eq!(opts[0].label, "Option 1");
+        assert_eq!(opts[1].label, "Option 2");
     }
 }

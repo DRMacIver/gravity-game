@@ -235,8 +235,12 @@ check-bin-size:
 	fi
 	echo "All binary entry points are thin wrappers (≤$MAX_LINES lines)"
 
+# Check critical invariants (safety assertions that must never be removed)
+check-invariants:
+	uv run scripts/check-invariants.py
+
 # Run linter (clippy)
-lint: check-bin-size
+lint: check-bin-size check-invariants
 	cargo clippy --all-targets --all-features -- -D warnings
 	cargo fmt --check
 

@@ -2029,15 +2029,9 @@ pub fn porkchop_pipeline(
         })
         .collect();
 
-    // Sort by fuel ascending (natural Pareto order for slider)
-    options.sort_by(|a, b| {
-        a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    // Assign labels — cheapest to most expensive
-    for (i, opt) in options.iter_mut().enumerate() {
-        opt.label = format!("Option {}", i + 1);
-    }
+    // Re-extract Pareto after N-body corrections (which change fuel costs,
+    // so analytical Pareto points may now be dominated).
+    crate::transfer::pareto_filter(&mut options);
 
     options
 }

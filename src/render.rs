@@ -413,8 +413,14 @@ fn handle_input(game: &mut Game, input: &InputState) {
                     if game.navcomputer.is_some() {
                         if body_idx.is_some() {
                             handle_body_click_navcomputer(game, body_idx);
-                        } else if matches!(game.state, GameState::TransferSelect { .. }) {
-                            if let Some(opt_idx) = trajectory_at_screen_pos(game, sx, sy, sw, sh) {
+                        } else if let GameState::TransferSelect { ref options, selected, .. } =
+                            game.state
+                        {
+                            let rendered =
+                                crate::game::select_trajectory_indices(options, selected, 10);
+                            if let Some(opt_idx) =
+                                trajectory_at_screen_pos(game, sx, sy, sw, sh, &rendered)
+                            {
                                 game.jump_to_option(opt_idx);
                             }
                         }
@@ -463,16 +469,24 @@ fn body_at_screen_pos(game: &Game, mx: f32, my: f32, sw: f32, sh: f32) -> Option
 }
 
 /// Find the closest transfer option trajectory to the given screen position.
-/// Returns the option index if any trajectory is within 15px.
-fn trajectory_at_screen_pos(game: &Game, mx: f32, my: f32, sw: f32, sh: f32) -> Option<usize> {
+/// Only searches trajectories at the given `rendered_indices` (plus the selected one,
+/// which is always drawn). Returns the option index if any trajectory is within 15px.
+fn trajectory_at_screen_pos(
+    game: &Game,
+    mx: f32,
+    my: f32,
+    sw: f32,
+    sh: f32,
+    rendered_indices: &[usize],
+) -> Option<usize> {
     let GameState::TransferSelect { ref options, .. } = game.state else {
         unreachable!();
     };
     let mut closest_idx = None;
     let mut closest_dist = 15.0_f32;
 
-    for (i, opt) in options.iter().enumerate() {
-        let wps = opt.trajectory.waypoints();
+    for &i in rendered_indices {
+        let wps = options[i].trajectory.waypoints();
         // Sample a few waypoints (every 10th, plus endpoints)
         let step = wps.len().max(1) / 10;
         let step = step.max(1);

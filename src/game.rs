@@ -647,10 +647,23 @@ impl Game {
             }
 
             if *elapsed >= transfer.travel_time {
-                // The trajectory endpoint must be near where the timeline
-                // says the destination body actually is at arrival time.
-                // If this assertion fails, the ship didn't reach the
-                // destination and must not dock — that would be teleportation.
+                // ============================================================
+                // CRITICAL INVARIANT: ARRIVAL POSITION CHECK
+                // This assertion MUST NEVER be removed. It prevents ships from
+                // teleporting to destinations they didn't actually reach.
+                // If this assertion fires, the trajectory is broken — fix the
+                // trajectory, do NOT remove the check.
+                // Guarded by scripts/check-invariants.py (run in `just check`).
+                // ============================================================
+                let dest_pos = self.timeline.body_position(to, self.time);
+                let ship_pos = transfer.trajectory.endpoint();
+                let orbit_r = dest_pos.length().max(1.0);
+                let error_ratio = ship_pos.distance(dest_pos) / orbit_r;
+                assert!(
+                    error_ratio < 0.15,
+                    // DO NOT REMOVE: arrival teleport guard
+                );
+
                 debug!("Arrived at body {to}");
                 let dest = to;
                 self.docked_at = Some(dest);
@@ -1256,11 +1269,16 @@ impl Game {
             ..
         } = self.state
         {
+            // Remember the currently selected option's fuel value before merge.
+            // Merge re-indexes the list, so we restore selection by fuel value
+            // rather than by index, preventing the slider from jumping.
+            let old_fuel = options.get(*selected).map_or(*fuel_slider, |o| o.fuel_required);
+
             Self::merge_options(options, refined);
             let new_min = options.first().map_or(0.0, |o| o.fuel_required);
             *fuel_min = new_min;
             // fuel_max stays at ship fuel capacity — don't let refinement push it higher
-            *fuel_slider = (*fuel_slider).clamp(new_min, *fuel_max);
+            *fuel_slider = old_fuel.clamp(new_min, *fuel_max);
             *selected = Self::selected_for_budget(options, *fuel_slider);
         }
         self.refine_worker = None;
@@ -1376,23 +1394,7 @@ impl Game {
     /// Pareto-optimal points (each successive option must have shorter total time).
     pub fn merge_options(existing: &mut Vec<TransferOption>, refined: Vec<TransferOption>) {
         existing.extend(refined);
-        existing.sort_by(|a, b| {
-            a.fuel_required.partial_cmp(&b.fuel_required).unwrap_or(std::cmp::Ordering::Equal)
-        });
-        // Re-extract Pareto: keep only non-dominated in (fuel, total_time)
-        let mut best_time = f64::INFINITY;
-        existing.retain(|opt| {
-            let t = opt.travel_time + opt.wait_time;
-            if t < best_time {
-                best_time = t;
-                true
-            } else {
-                false
-            }
-        });
-        for (i, opt) in existing.iter_mut().enumerate() {
-            opt.label = format!("Option {}", i + 1);
-        }
+        crate::transfer::pareto_filter(existing);
     }
 
     /// Whether any user-initiated background worker is active.
