@@ -30,6 +30,7 @@ mod route;
 mod scenario;
 /// Externalized scenario parameters and optimizer.
 pub mod scenario_data;
+mod settings;
 mod ship;
 mod timeline;
 mod transfer;
@@ -205,6 +206,9 @@ pub mod test_support {
         BodySummary, ConstraintStatus, HopCost, ScenarioReport, ScoreResult,
     };
 
+    // --- settings ---
+    pub use crate::settings::{default_settings_path, load_settings, save_settings, SettingsError};
+
     // --- timeline ---
     pub use crate::timeline::{TimelineExtension, WorldTimeline};
 
@@ -235,6 +239,7 @@ pub mod test_harness {
         ScenarioListResult,
     };
     pub use crate::scenario::{scenarios, Scenario};
+    pub use crate::settings::{load_settings, save_settings};
     pub use crate::ship::ShipConfig;
     pub use crate::timeline::WorldTimeline;
     pub use crate::transfer::{BurnMarker, Trajectory, TransferOption};

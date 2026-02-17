@@ -6,6 +6,7 @@ use macroquad::text::{draw_text_ex, TextParams};
 
 use crate::game::{CameraFollow, Game, GameState};
 use crate::input_state::InputState;
+use crate::music::ScaleType;
 use crate::orbit::AU;
 use crate::transfer::BurnMarker;
 use crate::world::BodyType;
@@ -1524,7 +1525,10 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
     }
     let suggestions_consumed_esc = handle_suggestions_input(game, input);
 
-    // Draw and handle pause menu when it's already open (before ESC check)
+    // Draw and handle pause/settings menus when open (before ESC check)
+    if game.show_settings {
+        return draw_settings_menu(game, input);
+    }
     if game.show_pause_menu {
         return draw_pause_menu(game, input);
     }
@@ -1621,9 +1625,10 @@ fn draw_pause_menu(game: &mut Game, input: &InputState) -> FrameResult {
     }
     y += btn_h + gap;
 
-    // Settings (placeholder for now)
+    // Settings
     if simple_button(mx + 16.0, y, menu_w - 32.0, btn_h, "SETTINGS", input) {
-        // TODO: open settings screen
+        game.show_settings = true;
+        return FrameResult::Continue;
     }
     y += btn_h + gap;
 
@@ -1633,6 +1638,207 @@ fn draw_pause_menu(game: &mut Game, input: &InputState) -> FrameResult {
     }
 
     FrameResult::Continue
+}
+
+/// Draw a horizontal slider and return the new value if dragged.
+/// `range` is `(min, max)`.
+#[allow(clippy::too_many_arguments)]
+fn settings_slider(
+    x: f32,
+    y: f32,
+    w: f32,
+    label: &str,
+    value: f32,
+    range: (f32, f32),
+    fmt: &str,
+    input: &InputState,
+) -> f32 {
+    let (min, max) = range;
+    bold_text(label, x, y + 14.0, FONT_SMALL, TEXT);
+
+    let bar_x = x + 140.0;
+    let bar_w = w - 200.0;
+    let bar_h = 12.0_f32;
+    let bar_y = y + 6.0;
+    let span = max - min;
+
+    // Track background
+    draw_rectangle(bar_x, bar_y, bar_w, bar_h, Color::new(0.0, 0.1, 0.05, 1.0));
+    draw_rectangle_lines(bar_x, bar_y, bar_w, bar_h, 1.0, BORDER);
+
+    // Filled portion
+    let frac = ((value - min) / span).clamp(0.0, 1.0);
+    draw_rectangle(bar_x + 1.0, bar_y + 1.0, frac * (bar_w - 2.0), bar_h - 2.0, BORDER);
+
+    // Value text
+    let val_text = match fmt {
+        "pct" => format!("{:.0}%", value * 100.0),
+        "hz" => format!("{value:.0} Hz"),
+        "x" => format!("{value:.1}x"),
+        _ => format!("{value:.2}"),
+    };
+    bold_text(&val_text, bar_x + bar_w + 8.0, y + 14.0, FONT_SMALL, DIM_TEXT);
+
+    // Interaction: click/drag on slider bar
+    let (mx, my) = input.mouse_position();
+    if input.is_mouse_button_down(MouseButton::Left)
+        && mx >= bar_x
+        && mx <= bar_x + bar_w
+        && my >= bar_y - 4.0
+        && my <= bar_y + bar_h + 4.0
+    {
+        let new_frac = ((mx - bar_x) / bar_w).clamp(0.0, 1.0);
+        return new_frac.mul_add(span, min);
+    }
+    value
+}
+
+/// Draw the settings menu overlay. Returns the appropriate `FrameResult`.
+fn draw_settings_menu(game: &mut Game, input: &InputState) -> FrameResult {
+    let sw = screen_width();
+    let sh = screen_height();
+
+    // Dim overlay
+    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.6));
+
+    let menu_w = 440.0_f32;
+    let menu_h = 340.0_f32;
+    let mx = (sw - menu_w) / 2.0;
+    let my = (sh - menu_h) / 2.0;
+
+    // Panel background
+    draw_rectangle(mx, my, menu_w, menu_h, PANEL_BG);
+    draw_rectangle_lines(mx, my, menu_w, menu_h, 1.0, BORDER);
+
+    // Title
+    bold_text("SETTINGS", mx + menu_w / 2.0 - 52.0, my + 30.0, FONT_HEADING, BRIGHT);
+
+    let mut cfg = game.music_config();
+    let mut changed = false;
+    let pad = 16.0_f32;
+    let row_h = 32.0_f32;
+    let slider_w = (-2.0_f32).mul_add(pad, menu_w);
+    let mut y = my + 48.0;
+
+    // Master Volume
+    let new_vol = settings_slider(
+        mx + pad,
+        y,
+        slider_w,
+        "Volume",
+        cfg.master_volume,
+        (0.0, 1.0),
+        "pct",
+        input,
+    );
+    changed |= (new_vol - cfg.master_volume).abs() > f32::EPSILON;
+    cfg.master_volume = new_vol;
+    y += row_h;
+
+    // Drone Volume
+    let new_drone =
+        settings_slider(mx + pad, y, slider_w, "Drone", cfg.drone_volume, (0.0, 1.0), "pct", input);
+    changed |= (new_drone - cfg.drone_volume).abs() > f32::EPSILON;
+    cfg.drone_volume = new_drone;
+    y += row_h;
+
+    // Root Note
+    let new_root = settings_slider(
+        mx + pad,
+        y,
+        slider_w,
+        "Root Note",
+        cfg.root_note,
+        (55.0, 880.0),
+        "hz",
+        input,
+    );
+    changed |= (new_root - cfg.root_note).abs() > f32::EPSILON;
+    cfg.root_note = new_root;
+    y += row_h;
+
+    // Tempo Scale
+    let new_tempo = settings_slider(
+        mx + pad,
+        y,
+        slider_w,
+        "Tempo",
+        cfg.tempo_scale as f32,
+        (0.5, 4.0),
+        "x",
+        input,
+    );
+    changed |= (new_tempo - cfg.tempo_scale as f32).abs() > f32::EPSILON;
+    cfg.tempo_scale = f64::from(new_tempo);
+    y += row_h;
+
+    // Doppler Intensity (speed of sound: lower = more doppler)
+    // Expose as a 0-2 "intensity" slider that maps inversely to speed_of_sound
+    let doppler_intensity = (1_000_000.0 / cfg.speed_of_sound).clamp(0.0, 2.0) as f32;
+    let new_doppler =
+        settings_slider(mx + pad, y, slider_w, "Doppler", doppler_intensity, (0.0, 2.0), "", input);
+    changed |= (new_doppler - doppler_intensity).abs() > f32::EPSILON;
+    cfg.speed_of_sound = 1_000_000.0 / f64::from(new_doppler.max(0.01));
+    y += row_h;
+
+    // Scale Type toggle
+    bold_text("Scale", mx + pad, y + 14.0, FONT_SMALL, TEXT);
+    let btn_w = 100.0_f32;
+    let major_x = mx + 140.0;
+    let minor_x = major_x + btn_w + 8.0;
+    let is_major = cfg.scale_type == ScaleType::MajorPentatonic;
+    if toggle_button(major_x, y, btn_w, 24.0, "MAJOR", is_major, input) && !is_major {
+        cfg.scale_type = ScaleType::MajorPentatonic;
+        changed = true;
+    }
+    if toggle_button(minor_x, y, btn_w, 24.0, "MINOR", !is_major, input) && is_major {
+        cfg.scale_type = ScaleType::MinorPentatonic;
+        changed = true;
+    }
+    y += row_h + 12.0;
+
+    // Apply changes
+    if changed {
+        game.apply_music_config(cfg);
+    }
+
+    // Back button
+    let btn_h = 36.0_f32;
+    if simple_button(mx + pad, y, (-2.0_f32).mul_add(pad, menu_w), btn_h, "BACK", input)
+        || input.is_key_pressed(KeyCode::Escape)
+    {
+        game.show_settings = false;
+    }
+
+    FrameResult::Continue
+}
+
+/// A toggle-style button that appears highlighted when active.
+fn toggle_button(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: &str,
+    active: bool,
+    input: &InputState,
+) -> bool {
+    let (mx, my) = input.mouse_position();
+    let hovered = mx >= x && mx <= x + w && my >= y && my <= y + h;
+    let bg = if active {
+        Color::new(0.0, 0.3, 0.15, 0.95)
+    } else if hovered {
+        Color::new(0.0, 0.15, 0.08, 0.9)
+    } else {
+        Color::new(0.0, 0.06, 0.03, 0.9)
+    };
+    draw_rectangle(x, y, w, h, bg);
+    let border = if active { BRIGHT } else { BORDER };
+    draw_rectangle_lines(x, y, w, h, 1.0, border);
+    let color = if active { BRIGHT } else { DIM_TEXT };
+    let tw = text_width(label, FONT_SMALL);
+    bold_text(label, x + (w - tw) / 2.0, h.mul_add(0.72, y), FONT_SMALL, color);
+    hovered && input.is_mouse_button_pressed(MouseButton::Left)
 }
 
 #[allow(missing_docs)]
