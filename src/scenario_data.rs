@@ -665,7 +665,13 @@ fn backtrack_anomaly(jovian_r_au: f64, angle: f64, t_mid: f64, star_mass: f64) -
     (angle - omega * t_mid).rem_euclid(TAU)
 }
 
-/// Construct Jovian scenario parameters geometrically (steps 1-3).
+/// Construct Jovian scenario parameters geometrically (steps 1-3),
+/// then sweep anomaly offsets to find a feasible starting point.
+///
+/// The base geometric construction places Jove exactly on the trajectory
+/// midpoint, which blocks all transfers via the exclusion zone.  We offset
+/// Jove's anomaly so it's nearby but not blocking, and pick the offset
+/// that maximises the closest-approach objective.
 fn construct_jovian_params() -> Vec<f64> {
     let star_mass = 1.989e30;
     let (outer_r, options) = sweep_outer_radius();
@@ -677,10 +683,32 @@ fn construct_jovian_params() -> Vec<f64> {
     });
 
     let (jovian_r, angle, t_mid) = compute_jovian_placement(&options, &ship);
-    let jovian_a = backtrack_anomaly(jovian_r, angle, t_mid, star_mass);
+    let base_anomaly = backtrack_anomaly(jovian_r, angle, t_mid, star_mass);
 
     // [inner_a, outer_a, jovian_a, inner_r, outer_r, jovian_r, jovian_mass]
-    vec![0.0, std::f64::consts::PI, jovian_a, 1.0, outer_r, jovian_r, 1.0]
+    let base = [0.0, std::f64::consts::PI, base_anomaly, 1.0, outer_r, jovian_r, 1.0];
+
+    // Sweep anomaly offsets: small first (closer to trajectory = better objective)
+    let mut best_params = base.to_vec();
+    let mut best_obj = f64::NEG_INFINITY;
+
+    for step in 1..=16 {
+        let offset = f64::from(step) * 0.1;
+        for sign in [-1.0_f64, 1.0] {
+            let anomaly = sign.mul_add(offset, base_anomaly).rem_euclid(TAU);
+            let mut params = base.to_vec();
+            params[2] = anomaly;
+            let (system, _) = build_jovian_system(&params);
+            let config = PlannerConfig::coverage().for_transfer(&system, 1, 3);
+            let result = jovian_eval_inner(&system, &ship, &config, &params);
+            if result.is_feasible() && result.objective > best_obj {
+                best_obj = result.objective;
+                best_params = params;
+            }
+        }
+    }
+
+    best_params
 }
 
 /// Closest-approach objective: compute `AU / min_distance` across all
@@ -1335,6 +1363,16 @@ mod tests {
         let params = construct_jovian_params();
         let (system, _ship) = build_jovian_system(&params);
         assert_eq!(system.bodies.len(), 4);
+    }
+
+    #[test]
+    fn test_construct_jovian_has_affordable_routes() {
+        let params = construct_jovian_params();
+        let result = jovian_eval(&params);
+        // The construction must at least produce affordable transfers
+        // (routes_diverse may be slightly violated; the optimizer fixes it)
+        assert!(result.constraints[0] > 0.0);
+        assert!(result.objective > 1.0);
     }
 
     #[test]
