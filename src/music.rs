@@ -68,7 +68,7 @@ pub struct MusicConfig {
 impl Default for MusicConfig {
     fn default() -> Self {
         Self {
-            master_volume: 0.3,
+            master_volume: 0.0,
             root_note: 55.0,
             scale_type: ScaleType::MinorPentatonic,
             speed_of_sound: 500_000.0,
@@ -604,7 +604,7 @@ mod tests {
     #[test]
     fn default_config_is_valid() {
         let config = MusicConfig::default();
-        assert!(config.master_volume > 0.0);
+        assert!(config.master_volume >= 0.0);
         assert!(config.root_note > 0.0);
         assert!(config.max_voices > 0);
     }
@@ -664,7 +664,7 @@ mod tests {
 
     #[test]
     fn music_state_init_and_generate() {
-        let config = MusicConfig::default();
+        let config = MusicConfig { master_volume: 0.3, ..MusicConfig::default() };
         let mut state = MusicState::new(config, 42);
         state.init_voices(&[(5.972e24, 365.25 * 86400.0), (6.39e23, 687.0 * 86400.0)]);
         assert_eq!(state.voices.len(), 2);
@@ -752,7 +752,7 @@ mod tests {
 
     #[test]
     fn generate_many_beats() {
-        let config = MusicConfig::default();
+        let config = MusicConfig { master_volume: 0.3, ..MusicConfig::default() };
         let mut state = MusicState::new(config, 42);
         state.init_voices(&[(5.972e24, 1.0)]);
 
@@ -774,7 +774,7 @@ mod tests {
 
     #[test]
     fn phase_wrapping_at_low_sample_rate() {
-        let config = MusicConfig::default();
+        let config = MusicConfig { master_volume: 0.3, ..MusicConfig::default() };
         let mut state = MusicState::new(config, 42);
         // dt_per_sample = 1/0.5 = 2.0; after 501 samples phase > 1000.0
         state.sample_rate = 0.5;
@@ -791,7 +791,7 @@ mod tests {
 
     #[test]
     fn melody_tidal_zero_freq_else_branches() {
-        let config = MusicConfig::default();
+        let config = MusicConfig { master_volume: 0.3, ..MusicConfig::default() };
         let mut state = MusicState::new(config, 42);
         state.init_voices(&[(5.972e24, 365.25 * 86400.0)]);
         // Force voice to be audible but with zero melody/tidal freq
@@ -817,7 +817,8 @@ mod tests {
 
     #[test]
     fn fill_audio_buffer_stereo() {
-        let state = Arc::new(Mutex::new(MusicState::new(MusicConfig::default(), 42)));
+        let config = MusicConfig { master_volume: 0.3, ..MusicConfig::default() };
+        let state = Arc::new(Mutex::new(MusicState::new(config, 42)));
         {
             let mut s = state.lock().unwrap();
             s.init_voices(&[(5.972e24, 365.25 * 86400.0)]);
