@@ -455,7 +455,7 @@ impl Game {
             show_pause_menu: false,
             show_settings: false,
             preview_time: None,
-            music: MusicEngine::headless(music_config, seed),
+            music: MusicEngine::start_or_headless(music_config, seed),
             settings_path,
         };
         game.init_music_voices();

@@ -910,6 +910,7 @@ fn draw_ui(game: &mut Game, input: &InputState) {
         GameState::TransferSelect { .. } => {
             let px = sw - PANEL_W - 5.0;
             draw_transfer_select_ui(game, px, sh, input);
+            draw_navcomputer_timeline(game, sw, sh, input);
         }
         GameState::InTransit { .. } => {
             let px = sw - PANEL_W - 5.0;
@@ -978,13 +979,85 @@ fn draw_navcomputer_frame(game: &mut Game, sw: f32, sh: f32, input: &InputState)
         BRIGHT,
     );
 
-    // Title in top-left
-    bold_text("NAVCOMPUTER", 12.0, 28.0, FONT_HEADING, BRIGHT);
-    bold_text("[Esc] Close", 180.0, 28.0, FONT_SMALL, DIM_TEXT);
+    // Title centered at top
+    let nav_title = "NAVCOMPUTER";
+    let nav_tw = text_width(nav_title, FONT_HEADING);
+    let nav_x = (sw - nav_tw) / 2.0;
+    bold_text(nav_title, nav_x, 28.0, FONT_HEADING, BRIGHT);
+    bold_text("[Esc] Close", nav_x + nav_tw + 12.0, 28.0, FONT_SMALL, DIM_TEXT);
 
     // Transfer select panel on the right
     let px = sw - PANEL_W - 5.0;
     draw_transfer_select_ui(game, px, sh, input);
+
+    // --- Time preview slider at bottom of screen ---
+    draw_navcomputer_timeline(game, sw, sh, input);
+}
+
+/// Draw the time preview slider at the bottom of the navcomputer screen.
+fn draw_navcomputer_timeline(game: &mut Game, sw: f32, sh: f32, input: &InputState) {
+    let GameState::TransferSelect { ref options, selected, .. } = game.state else {
+        return;
+    };
+    let max_total = options.iter().map(|o| o.wait_time + o.travel_time).fold(0.0_f64, f64::max);
+    let (selected_wait, selected_travel) =
+        options.get(selected).map_or((0.0, 0.0), |o| (o.wait_time, o.travel_time));
+    if max_total <= 0.0 {
+        return;
+    }
+
+    let margin = 20.0;
+    let status_bar_h = 28.0;
+    let ts_x = margin;
+    let ts_w = 2.0f32.mul_add(-margin, sw);
+    let ts_h = 16.0;
+    let ts_y = sh - status_bar_h - margin - ts_h;
+
+    // Track background
+    draw_rectangle(ts_x, ts_y, ts_w, ts_h, Color::new(0.0, 0.05, 0.02, 1.0));
+    draw_rectangle_lines(ts_x, ts_y, ts_w, ts_h, 1.0, BORDER);
+
+    // Selected transfer arrival marker (dimmer vertical line)
+    let sel_total = selected_wait + selected_travel;
+    let sel_frac = (sel_total / max_total) as f32;
+    let sel_x = sel_frac.mul_add(ts_w, ts_x);
+    draw_line(sel_x, ts_y, sel_x, ts_y + ts_h, 1.0, DIM_TEXT);
+
+    // Wait/transit boundary marker for selected option
+    if selected_wait > 86_400.0 {
+        let wait_frac = (selected_wait / max_total) as f32;
+        let boundary_x = wait_frac.mul_add(ts_w, ts_x);
+        draw_line(boundary_x, ts_y, boundary_x, ts_y + ts_h, 1.0, BORDER);
+    }
+
+    // Current preview position (bright vertical line)
+    let preview_frac =
+        game.preview_time.map_or(0.0, |pt| ((pt - game.time) / max_total).clamp(0.0, 1.0) as f32);
+    let thumb_x = preview_frac.mul_add(ts_w, ts_x);
+    draw_line(thumb_x, ts_y, thumb_x, ts_y + ts_h, 3.0, BRIGHT);
+
+    // Labels
+    bold_text("now", ts_x, ts_y - 4.0, FONT_SMALL, DIM_TEXT);
+    let arr_label = Game::format_time(max_total);
+    let arr_tw = text_width(&arr_label, FONT_SMALL);
+    bold_text(&arr_label, ts_x + ts_w - arr_tw, ts_y - 4.0, FONT_SMALL, DIM_TEXT);
+
+    // Interaction: click/drag to scrub time
+    if input.is_mouse_button_down(MouseButton::Left) {
+        let (mx, my) = input.mouse_position();
+        if mx >= ts_x && mx <= ts_x + ts_w && my >= ts_y - 5.0 && my <= ts_y + ts_h + 5.0 {
+            let frac = ((mx - ts_x) / ts_w).clamp(0.0, 1.0);
+            game.preview_time = Some(f64::from(frac).mul_add(max_total, game.time));
+            // Cancel camera drag so timeline scrub doesn't also pan
+            game.drag.start = None;
+            game.drag.dragging = false;
+        }
+    }
+
+    // Right-click resets preview
+    if input.is_mouse_button_pressed(MouseButton::Right) && game.preview_time.is_some() {
+        game.preview_time = None;
+    }
 }
 
 fn draw_panel_bg(x: f32, y: f32, w: f32, h: f32, title: &str) {
@@ -1056,13 +1129,13 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
     // Show loading indicator when options are being computed
     if options_data.is_empty() && game.destination_worker.is_some() {
         let dots = loading_dots();
-        bold_text(
-            &format!("Computing transfer options{dots}"),
-            px + 8.0,
-            y + 18.0,
-            FONT_BODY,
-            DIM_TEXT,
-        );
+        let computing_text = format!("Computing transfer options{dots}");
+        // Left-justify below the centered NAVCOMPUTER title (dots don't shift position)
+        let sw_approx = px + PANEL_W + 5.0;
+        let base_text = "Computing transfer options...";
+        let base_tw = text_width(base_text, FONT_BODY);
+        let comp_x = (sw_approx - base_tw) / 2.0;
+        bold_text(&computing_text, comp_x, 52.0, FONT_BODY, DIM_TEXT);
         y += 34.0;
         if simple_button(px + 8.0, y, PANEL_W - 16.0, 30.0, "CANCEL [Esc]", input) {
             game.cancel_transfer();
@@ -1215,64 +1288,6 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
         bold_text("Single option", chart_x + 4.0, chart_y + chart_h / 2.0, FONT_SMALL, DIM_TEXT);
     }
     y += chart_h + 18.0;
-
-    // --- Time preview slider ---
-    if let Some(&(_, travel_time, wait_time, _, _)) = options_data.get(selected) {
-        let total_time = wait_time + travel_time;
-        if total_time > 0.0 {
-            let ts_x = px + 8.0;
-            let ts_w = PANEL_W - 16.0;
-            let ts_h = 20.0;
-            let ts_y = y;
-
-            bold_text("Preview timeline:", ts_x, ts_y - 2.0, FONT_SMALL, DIM_TEXT);
-            y += 12.0;
-            let ts_y = y;
-
-            // Track background
-            draw_rectangle(ts_x, ts_y, ts_w, ts_h, Color::new(0.0, 0.05, 0.02, 1.0));
-            draw_rectangle_lines(ts_x, ts_y, ts_w, ts_h, 1.0, BORDER);
-
-            // Wait/transit boundary marker
-            if wait_time > 86_400.0 {
-                let wait_frac = (wait_time / total_time) as f32;
-                let boundary_x = wait_frac.mul_add(ts_w, ts_x);
-                draw_line(boundary_x, ts_y, boundary_x, ts_y + ts_h, 1.0, DIM_TEXT);
-            }
-
-            // Current preview position
-            let preview_frac = game.preview_time.map_or(0.0, |pt| {
-                let t_dep = game.time + wait_time;
-                let t_arr = t_dep + travel_time;
-                ((pt - game.time) / (t_arr - game.time)).clamp(0.0, 1.0) as f32
-            });
-            let thumb_x = preview_frac.mul_add(ts_w, ts_x);
-            draw_line(thumb_x, ts_y, thumb_x, ts_y + ts_h, 3.0, BRIGHT);
-
-            // Labels
-            bold_text("now", ts_x, ts_y + ts_h + 10.0, FONT_SMALL, DIM_TEXT);
-            let arr_label = Game::format_time(total_time);
-            bold_text(&arr_label, ts_x + ts_w - 30.0, ts_y + ts_h + 10.0, FONT_SMALL, DIM_TEXT);
-
-            // Interaction: click/drag to scrub time
-            if input.is_mouse_button_down(MouseButton::Left) {
-                let (mx, my) = input.mouse_position();
-                if mx >= ts_x && mx <= ts_x + ts_w && my >= ts_y - 5.0 && my <= ts_y + ts_h + 5.0 {
-                    let frac = ((mx - ts_x) / ts_w).clamp(0.0, 1.0);
-                    let t_dep = game.time + wait_time;
-                    let t_arr = t_dep + travel_time;
-                    game.preview_time = Some(f64::from(frac).mul_add(t_arr - game.time, game.time));
-                }
-            }
-
-            // Right-click or release resets preview
-            if input.is_mouse_button_pressed(MouseButton::Right) && game.preview_time.is_some() {
-                game.preview_time = None;
-            }
-
-            y += ts_h + 16.0;
-        }
-    }
 
     // --- LAUNCH / not enough fuel ---
     let can_launch = options_data.get(selected).is_some_and(|&(_, _, _, _, affordable)| affordable);

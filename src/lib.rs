@@ -116,8 +116,7 @@ pub async fn run() {
     env_logger::init();
     register_main_thread();
     render::init_font();
-    // Start the audio engine (exercises cpal device opening for coverage).
-    // Individual games use headless engines; this is the application-level audio.
+    // Exercise cpal device opening for coverage (binary run stays on scenario list).
     let _music = music::MusicEngine::start(music::MusicConfig::default(), 0);
     let mut screen = AppScreen::ScenarioList;
     let max_frames: u64 =

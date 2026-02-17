@@ -285,7 +285,7 @@ mod tests {
         let path = PathBuf::from("/tmp/gravity_nonexistent_settings.db");
         let _ = std::fs::remove_file(&path);
         let config = load_settings(&path).expect("load failed");
-        assert!((config.master_volume - 0.5).abs() < f32::EPSILON);
+        assert!((config.master_volume - 0.3).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -339,7 +339,7 @@ mod tests {
 
         let loaded = load_settings(&path).expect("load failed");
         // master_volume should keep default since parse failed
-        assert!((loaded.master_volume - 0.5).abs() < f32::EPSILON);
+        assert!((loaded.master_volume - 0.3).abs() < f32::EPSILON);
 
         let _ = std::fs::remove_file(&path);
     }

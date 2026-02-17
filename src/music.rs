@@ -68,25 +68,25 @@ pub struct MusicConfig {
 impl Default for MusicConfig {
     fn default() -> Self {
         Self {
-            master_volume: 0.5,
-            root_note: 220.0,
+            master_volume: 0.3,
+            root_note: 55.0,
             scale_type: ScaleType::MinorPentatonic,
             speed_of_sound: 500_000.0,
             mix_floor: 1e9,
             max_voices: 8,
-            octave_offset: 5.0,
+            octave_offset: 3.0,
             mass_reference: 5.972e24,
             mass_per_octave: 100.0,
-            tempo_scale: 2.0,
-            sustain_min: 0.3,
-            sustain_max: 0.8,
+            tempo_scale: 0.5,
+            sustain_min: 0.1,
+            sustain_max: 0.4,
             num_states: 4,
             step_bias: 0.7,
-            rest_probability: 0.15,
-            repeat_probability: 0.2,
-            drone_detune_cents: 10.0,
-            drone_lfo_rate: 0.1,
-            drone_volume: 0.4,
+            rest_probability: 0.3,
+            repeat_probability: 0.3,
+            drone_detune_cents: 5.0,
+            drone_lfo_rate: 0.05,
+            drone_volume: 0.3,
             doppler_min: 0.5,
             doppler_max: 2.0,
         }
@@ -197,6 +197,7 @@ impl MarkovChain {
 /// Per-body voice state.
 #[derive(Clone, Debug)]
 struct Voice {
+    body_index: usize,
     mass: f64,
     octave: i32,
     beat_period: f64,
@@ -240,6 +241,7 @@ impl Voice {
         let melody_chain = MarkovChain::new(config, body_index, seed);
 
         Self {
+            body_index,
             mass,
             octave,
             beat_period,
@@ -286,10 +288,15 @@ impl MusicState {
 
     /// Initialize voices from solar system body data.
     /// Each entry is `(mass_kg, orbital_period_seconds)`.
+    /// Bodies below 1e20 kg (roughly asteroid-mass) are skipped — they would
+    /// produce ultrasonic frequencies that just alias unpleasantly.
     pub fn init_voices(&mut self, bodies: &[(f64, f64)]) {
+        const MIN_MASS: f64 = 1e20;
         self.voices.clear();
         for (i, &(mass, period)) in bodies.iter().enumerate() {
-            self.voices.push(Voice::new(&self.config, i, mass, period, self.seed));
+            if mass >= MIN_MASS {
+                self.voices.push(Voice::new(&self.config, i, mass, period, self.seed));
+            }
         }
     }
 
@@ -303,7 +310,8 @@ impl MusicState {
         let floor = self.config.mix_floor;
         let sos = self.config.speed_of_sound;
 
-        for (voice, &(body_pos, body_vel)) in self.voices.iter_mut().zip(body_positions) {
+        for voice in &mut self.voices {
+            let &(body_pos, body_vel) = &body_positions[voice.body_index];
             let delta = body_pos - player_pos;
             let r = delta.length().max(floor);
             let mass_f = voice.mass as f32;
@@ -333,7 +341,11 @@ impl MusicState {
 
     /// Advance voice states by `game_dt` seconds and generate audio samples.
     pub fn generate_samples(&mut self, output: &mut [f32], game_dt: f64) {
-        if !self.enabled || self.voices.is_empty() || output.is_empty() {
+        if !self.enabled
+            || self.voices.is_empty()
+            || output.is_empty()
+            || self.config.master_volume <= 0.0
+        {
             for s in output.iter_mut() {
                 *s = 0.0;
             }
@@ -363,7 +375,7 @@ impl MusicState {
                     voice.melody_freq = 0.0;
                 }
                 if let Some(deg) = voice.melody_chain.next_pitch(rest_prob * 0.5) {
-                    voice.tidal_freq = degree_to_freq(root, scale, deg, voice.octave + 2);
+                    voice.tidal_freq = degree_to_freq(root, scale, deg, voice.octave + 1);
                 } else {
                     voice.tidal_freq = 0.0;
                 }
@@ -543,6 +555,18 @@ impl MusicEngine {
         }
 
         Self { state, _keep_alive: Some(keep_alive), _thread: Some(handle) }
+    }
+
+    /// Start audio if gui feature is available, otherwise headless.
+    pub fn start_or_headless(config: MusicConfig, seed: u64) -> Self {
+        #[cfg(feature = "gui")]
+        {
+            Self::start(config, seed)
+        }
+        #[cfg(not(feature = "gui"))]
+        {
+            Self::headless(config, seed)
+        }
     }
 
     /// Create a music engine without audio output (for testing).
@@ -758,6 +782,9 @@ mod tests {
         state.init_voices(&[(5.972e24, 1.0)]);
         state.update_spatial(DVec2::ZERO, DVec2::ZERO, &[(DVec2::new(1e10, 0.0), DVec2::ZERO)]);
         let mut buf = vec![0.0_f32; 600];
+        state.generate_samples(&mut buf, 10.0);
+        // Ensure melody branch is exercised (rest_probability may silence it via RNG)
+        state.voices[0].melody_freq = 440.0;
         state.generate_samples(&mut buf, 10.0);
         // All phases wrapped: lfo, drone, drone_detune, melody, tidal
     }

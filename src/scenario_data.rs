@@ -467,8 +467,8 @@ fn jovian_bounds() -> Vec<(f64, f64)> {
     ]
 }
 
-const JOVIAN_CONSTRAINT_NAMES: [&str; 4] =
-    ["direct_affordable", "jovian_between", "hill_sphere_gap", "routes_split"];
+const JOVIAN_CONSTRAINT_NAMES: [&str; 3] =
+    ["direct_affordable", "jovian_between", "hill_sphere_gap"];
 
 const JOVIAN_KEYS: [&str; 7] =
     ["inner_a", "outer_a", "jovian_a", "inner_r", "outer_r", "jovian_r", "jovian_mass"];
@@ -535,96 +535,49 @@ fn build_jovian_system(v: &[f64]) -> (SolarSystem, Ship) {
     (system, ship)
 }
 
-/// Compute the signed angular difference between the trajectory and the Jovian
-/// at the point where the trajectory crosses the Jovian's orbital radius.
-///
-/// Samples the Lambert arc, finds where `|pos.length() - jovian_orbital_radius|`
-/// is minimized, then returns `atan2` angular difference (in radians, −π..π).
-fn trajectory_crossing_angle(system: &SolarSystem, from_idx: usize, point: &PorkChopPoint) -> f64 {
+/// Compute the mean 1/r² gravity integral along a Lambert trajectory
+/// relative to the Jovian (body 2). Returns a dimensionless score
+/// normalized by AU².
+fn trajectory_gravity_integral(
+    system: &SolarSystem,
+    from_idx: usize,
+    point: &PorkChopPoint,
+) -> f64 {
     let mu = G * system.star_mass;
     let dep_pos = system.body_position(from_idx, point.t_dep);
-    let jovian_r = system.bodies[2].orbit.as_ref().map_or(AU, |o| o.semi_major_axis);
-
     let tof = point.t_arr - point.t_dep;
     let n_samples = 40_u32;
-    let mut best_radius_diff = f64::MAX;
-    let mut best_ship_angle = 0.0;
-    let mut best_jovian_angle = 0.0;
+    let au_sq = AU * AU;
+    let mut total = 0.0;
 
     for i in 0..=n_samples {
         let frac = f64::from(i) / f64::from(n_samples);
         let dt = tof * frac;
         let t = point.t_dep + dt;
         let (pos, _vel) = propagate_kepler(mu, dep_pos, point.v_lambert_dep, dt);
-        let radius_diff = (pos.length() - jovian_r).abs();
-        if radius_diff < best_radius_diff {
-            best_radius_diff = radius_diff;
-            best_ship_angle = pos.y.atan2(pos.x);
-            let jovian_pos = system.body_position(2, t);
-            best_jovian_angle = jovian_pos.y.atan2(jovian_pos.x);
-        }
-    }
-
-    let mut diff = best_ship_angle - best_jovian_angle;
-    if diff > std::f64::consts::PI {
-        diff -= std::f64::consts::TAU;
-    } else if diff < -std::f64::consts::PI {
-        diff += std::f64::consts::TAU;
-    }
-    diff
-}
-
-/// Compute the closest approach distance and relative velocity of a Lambert
-/// trajectory to the Jovian (body 2).
-///
-/// Returns `(closest_distance, relative_velocity_at_closest)`.
-fn trajectory_closest_approach(
-    system: &SolarSystem,
-    from_idx: usize,
-    point: &PorkChopPoint,
-) -> (f64, f64) {
-    let mu = G * system.star_mass;
-    let dep_pos = system.body_position(from_idx, point.t_dep);
-
-    let tof = point.t_arr - point.t_dep;
-    let n_samples = 40_u32;
-    let mut best_dist_sq = f64::MAX;
-    let mut best_v_rel = 0.0;
-
-    for i in 0..=n_samples {
-        let frac = f64::from(i) / f64::from(n_samples);
-        let dt = tof * frac;
-        let t = point.t_dep + dt;
-        let (pos, vel) = propagate_kepler(mu, dep_pos, point.v_lambert_dep, dt);
         let jovian_pos = system.body_position(2, t);
         let dist_sq = (pos - jovian_pos).length_squared();
-        if dist_sq < best_dist_sq {
-            best_dist_sq = dist_sq;
-            let jovian_orbit = system.bodies[2].orbit.as_ref();
-            let jovian_vel =
-                jovian_orbit.map_or(glam::DVec2::ZERO, |o| o.velocity_at_time(t, system.star_mass));
-            best_v_rel = (vel - jovian_vel).length();
+        if dist_sq > 0.0 {
+            total += au_sq / dist_sq;
         }
     }
 
-    (best_dist_sq.sqrt(), best_v_rel)
+    total / f64::from(n_samples + 1)
 }
 
-/// Evaluate the routes-split constraint from pre-scanned affordable points.
+/// Jovian proximity objective: reward mid-fuel route passing near the Jovian,
+/// weakly penalize fast/slow routes doing the same.
 ///
-/// Computes the signed angular crossing for the cheapest and fastest
-/// trajectories. If the signs differ the routes pass on opposite sides
-/// of the Jovian (sandwich satisfied).
-fn routes_split_from_affordable(system: &SolarSystem, affordable: &[&PorkChopPoint]) -> f64 {
+/// Score = `10 * g_mid - (g_fast + g_slow) + 0.1 * spread`
+/// where `g_*` is the mean 1/r² gravity integral and `spread` is the
+/// log-ratio of slow-to-fast travel times.
+fn jovian_proximity_objective(system: &SolarSystem, affordable: &[&PorkChopPoint]) -> f64 {
     if affordable.len() < 2 {
-        return -1.0;
+        return 0.0;
     }
 
-    let cheapest = affordable
-        .iter()
-        .min_by(|a, b| a.fuel_required.partial_cmp(&b.fuel_required).unwrap())
-        .unwrap();
-    let fastest = affordable
+    // Fast route: minimum travel time
+    let fast = affordable
         .iter()
         .min_by(|a, b| {
             let ta = a.t_arr - a.t_dep;
@@ -633,52 +586,41 @@ fn routes_split_from_affordable(system: &SolarSystem, affordable: &[&PorkChopPoi
         })
         .unwrap();
 
-    let angle_cheap = trajectory_crossing_angle(system, 1, cheapest);
-    let angle_fast = trajectory_crossing_angle(system, 1, fastest);
-
-    if angle_cheap * angle_fast < 0.0 {
-        // Opposite sides — satisfied. Return the smaller absolute angle
-        // so larger angular separation scores higher.
-        angle_cheap.abs().min(angle_fast.abs())
-    } else {
-        // Same side — violated.
-        -(angle_cheap.abs() + angle_fast.abs() + 0.1)
-    }
-}
-
-/// Compute Jovian scenario objective based on Lambert deviation.
-///
-/// Measures how much the Jovian's gravity would deflect trajectories by
-/// computing `G * M / (v_rel * d_closest)` for each affordable point and
-/// taking the maximum. Combined with a travel-time range term.
-/// Both terms are positive-good.
-fn jovian_deviation_objective(system: &SolarSystem, affordable: &[&PorkChopPoint]) -> f64 {
-    if affordable.len() < 2 {
-        return 0.0;
-    }
-
-    let jovian_mass = system.bodies[2].mass;
-
-    // --- Maximum gravitational deflection across affordable routes ---
-    let max_deflection = affordable
+    // Slow route: maximum travel time
+    let slow = affordable
         .iter()
-        .map(|p| {
-            let (d_closest, v_rel) = trajectory_closest_approach(system, 1, p);
-            let denom = v_rel * d_closest;
-            if denom > 0.0 {
-                G * jovian_mass / denom
-            } else {
-                0.0
-            }
+        .max_by(|a, b| {
+            let ta = a.t_arr - a.t_dep;
+            let tb = b.t_arr - b.t_dep;
+            ta.partial_cmp(&tb).unwrap()
         })
-        .fold(0.0_f64, f64::max);
+        .unwrap();
 
-    // --- Trajectory range: spread of travel times ---
-    let min_time = affordable.iter().map(|p| p.t_arr - p.t_dep).fold(f64::INFINITY, f64::min);
-    let max_time = affordable.iter().map(|p| p.t_arr - p.t_dep).fold(0.0_f64, f64::max);
-    let range = if min_time > 0.0 { (max_time / min_time).ln() } else { 0.0 };
+    // Mid route: closest to midpoint fuel between fast and slow
+    let mid_fuel = (fast.fuel_required + slow.fuel_required) / 2.0;
+    let mid = affordable
+        .iter()
+        .min_by(|a, b| {
+            let da = (a.fuel_required - mid_fuel).abs();
+            let db = (b.fuel_required - mid_fuel).abs();
+            da.partial_cmp(&db).unwrap()
+        })
+        .unwrap();
 
-    max_deflection.ln_1p() + range
+    // Gravity integrals
+    let g_fast = trajectory_gravity_integral(system, 1, fast);
+    let g_slow = trajectory_gravity_integral(system, 1, slow);
+    let g_mid = trajectory_gravity_integral(system, 1, mid);
+
+    // Gravity score: heavily reward mid, weakly penalize outer
+    let gravity_score = g_mid.mul_add(10.0, -(g_fast + g_slow));
+
+    // Weak spread term: log-ratio of travel times
+    let t_fast = fast.t_arr - fast.t_dep;
+    let t_slow = slow.t_arr - slow.t_dep;
+    let spread = if t_fast > 0.0 { (t_slow / t_fast).ln() } else { 0.0 };
+
+    spread.mul_add(0.1, gravity_score)
 }
 
 fn jovian_eval_with_cache(
@@ -712,8 +654,7 @@ fn jovian_eval_with_cache(
     let c_hill =
         ((jovian_r - inner_r).abs() - hill_r_au).min((outer_r - jovian_r).abs() - hill_r_au);
 
-    // Porkchop scan for constraint 4 and objective (use larger grid for
-    // better trajectory sampling)
+    // Porkchop scan for objective (use larger grid for better trajectory sampling)
     let scan_config = PlannerConfig {
         n_depart: config.n_depart.max(20),
         n_arrive: config.n_arrive.max(20),
@@ -723,13 +664,10 @@ fn jovian_eval_with_cache(
     let affordable: Vec<&PorkChopPoint> =
         points.iter().filter(|p| p.fuel_required <= ship.fuel).collect();
 
-    // Constraint 4: cheapest and fastest routes pass on opposite sides of the Jovian
-    let c_split = routes_split_from_affordable(system, &affordable);
+    // Objective: proximity of mid-fuel route to Jovian, with spread
+    let objective = jovian_proximity_objective(system, &affordable);
 
-    // Objective: Lambert deviation + trajectory range
-    let objective = jovian_deviation_objective(system, &affordable);
-
-    ScoreResult { objective, constraints: vec![c_affordable, c_between, c_hill, c_split] }
+    ScoreResult { objective, constraints: vec![c_affordable, c_between, c_hill] }
 }
 
 fn jovian_eval(v: &[f64]) -> ScoreResult {
@@ -1220,7 +1158,7 @@ mod tests {
     fn test_jovian_eval_structure() {
         let v = load_jovian_params();
         let result = jovian_eval(&v);
-        assert_eq!(result.constraints.len(), 4);
+        assert_eq!(result.constraints.len(), 3);
         assert!(result.objective.is_finite());
     }
 
@@ -1249,7 +1187,7 @@ mod tests {
     }
 
     #[test]
-    fn test_trajectory_crossing_angle_returns_finite() {
+    fn test_trajectory_gravity_integral_returns_finite() {
         let v = load_jovian_params();
         let (system, ship) = build_jovian_system(&v);
         let config = PlannerConfig::coverage().for_transfer(&system, 1, 3);
@@ -1257,23 +1195,8 @@ mod tests {
         let affordable: Vec<&PorkChopPoint> =
             points.iter().filter(|p| p.fuel_required <= ship.fuel).collect();
         assert!(!affordable.is_empty());
-        let angle = trajectory_crossing_angle(&system, 1, affordable[0]);
-        assert!(angle.is_finite());
-        assert!(angle.abs() <= std::f64::consts::PI);
-    }
-
-    #[test]
-    fn test_trajectory_closest_approach_returns_finite() {
-        let v = load_jovian_params();
-        let (system, ship) = build_jovian_system(&v);
-        let config = PlannerConfig::coverage().for_transfer(&system, 1, 3);
-        let points = porkchop_scan(&system, &ship, 1, 3, 0.0, &config);
-        let affordable: Vec<&PorkChopPoint> =
-            points.iter().filter(|p| p.fuel_required <= ship.fuel).collect();
-        assert!(!affordable.is_empty());
-        let (dist, v_rel) = trajectory_closest_approach(&system, 1, affordable[0]);
-        assert!(dist.is_finite());
-        assert!(dist > 0.0);
-        assert!(v_rel.is_finite());
+        let score = trajectory_gravity_integral(&system, 1, affordable[0]);
+        assert!(score.is_finite());
+        assert!(score > 0.0);
     }
 }

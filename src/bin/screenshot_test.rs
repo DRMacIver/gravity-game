@@ -1117,12 +1117,12 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     // Click launch button when affordable
     // Layout with settlement+distance+1 option (no separate slider):
     //   header(30) + settlement(20) + distance(18) + sep(10) + stats(54) + gap(4)
-    //   + chart(80) + gap(18) + time_slider(48) = 282. LAUNCH at y=287, center=302
+    //   + chart(80) + gap(18) = 234. LAUNCH at y=239, center=254
     game.ship.fuel = game.ship.fuel_capacity;
     game.docked_at = Some(from);
     set_transfer_select(&mut game, dest);
 
-    let launch_y = 302.0;
+    let launch_y = 254.0;
     let launch_input = InputState::empty(0.016)
         .with_mouse_pos(px + 200.0, launch_y)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -1132,12 +1132,12 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // Click cancel button in transfer select
-    // CANCEL at y=323, center=338
+    // CANCEL at y=275, center=290
     game.cancel_transfer();
     game.docked_at = Some(from);
     set_transfer_select(&mut game, dest);
 
-    let cancel_y = 338.0;
+    let cancel_y = 290.0;
     let cancel_input = InputState::empty(0.016)
         .with_mouse_pos(px + 200.0, cancel_y)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -1147,14 +1147,14 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     next_frame().await;
 
     // Click time slider to set preview_time and show ship marker on trajectory
-    // Time slider track: after chart(80)+gap(18) + label(12) = y=244, track at y=244, height=20
+    // Time slider is above the status bar: y = sh - 28 - 20 - 16 = sh - 64
     game.cancel_transfer();
     game.docked_at = Some(from);
     set_transfer_select(&mut game, dest);
-    let ts_y = 256.0; // approximate center of time slider track
-    let ts_input = InputState::empty(0.016)
-        .with_mouse_pos(px + 200.0, ts_y)
-        .with_mouse_btn_down(MouseButton::Left);
+    let sh = screen_height();
+    let ts_y = sh - 56.0; // center of bottom timeline slider (above 28px status bar)
+    let ts_input =
+        InputState::empty(0.016).with_mouse_pos(400.0, ts_y).with_mouse_btn_down(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &ts_input);
     assert!(game.preview_time.is_some());
@@ -1512,9 +1512,9 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     };
     // With no settlement, no distance (no separate slider):
     //   y = 5+30+10 = 45 (header+sep), stats(+54+4)=103, chart(+98)=201
-    //   + time_slider(48) = 249. LAUNCH button at y=249, center=264
+    //   LAUNCH button at y=201, center=216
     let launch_input = InputState::empty(0.016)
-        .with_mouse_pos(px + 200.0, 264.0)
+        .with_mouse_pos(px + 200.0, 216.0)
         .with_mouse_btn_pressed(MouseButton::Left);
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &launch_input);
