@@ -2,7 +2,6 @@ use glam::DVec2;
 use log::debug;
 
 use crate::ephemeris::EphemerisCache;
-use crate::music::{MusicConfig, MusicEngine};
 use crate::orbit::AU;
 use crate::orrery::Orrery;
 use crate::planner::{self, PlannerConfig};
@@ -282,8 +281,6 @@ pub struct Game {
     pub navcomputer: Option<NavComputerState>,
     /// Whether the pause menu modal is open.
     pub show_pause_menu: bool,
-    /// Whether the settings menu is open (sub-screen of pause menu).
-    pub show_settings: bool,
     /// Preview time for the time slider (nav computer).
     /// When set, body positions are drawn at this time instead of `self.time`.
     pub preview_time: Option<f64>,
@@ -294,10 +291,6 @@ pub struct Game {
     /// The selected option index when the correction animation started.
     /// Reset when the selection changes to restart the animation.
     pub correction_anim_option: usize,
-    /// Music engine for procedural soundtrack.
-    pub music: MusicEngine,
-    /// Path to the settings database file.
-    pub settings_path: std::path::PathBuf,
 }
 
 /// Pick a sensible time warp using logarithmic scaling.
@@ -424,10 +417,6 @@ impl Game {
         // Extend with daily sampling so orbit rendering covers full periods.
         timeline.ensure_orbit_coverage_at(0.0);
 
-        // Load persisted music settings (fall back to defaults).
-        let settings_path = crate::settings::default_settings_path();
-        let music_config = crate::settings::load_settings(&settings_path).unwrap_or_default();
-
         let mut game = Self {
             seed,
             system,
@@ -460,14 +449,10 @@ impl Game {
             slider_last_moved: None,
             navcomputer: None,
             show_pause_menu: false,
-            show_settings: false,
             preview_time: None,
             correction_anim_timer: 0.0,
             correction_anim_option: usize::MAX,
-            music: MusicEngine::start_or_headless(music_config, seed),
-            settings_path,
         };
-        game.init_music_voices();
         game.time_warp = game.default_time_warp();
         game
     }
@@ -521,14 +506,10 @@ impl Game {
             slider_last_moved: None,
             navcomputer: None,
             show_pause_menu: false,
-            show_settings: false,
             preview_time: None,
             correction_anim_timer: 0.0,
             correction_anim_option: usize::MAX,
-            music: MusicEngine::headless(MusicConfig::default(), 0),
-            settings_path: crate::settings::default_settings_path(),
         };
-        game.init_music_voices();
         game.time_warp = game.default_time_warp();
         game
     }
@@ -536,54 +517,6 @@ impl Game {
     /// Push a notification with a given level and duration.
     pub fn notify(&mut self, msg: impl Into<String>, level: NotificationLevel, duration: f64) {
         self.notifications.push(Notification::new(msg, level, duration));
-    }
-
-    /// Initialize music voice data from the current solar system.
-    fn init_music_voices(&self) {
-        let bodies: Vec<(f64, f64)> = self
-            .system
-            .bodies
-            .iter()
-            .map(|b| {
-                let period = b.orbit.as_ref().map_or(0.0, |o| o.period);
-                (b.mass, period)
-            })
-            .collect();
-        if let Ok(mut state) = self.music.state.lock() {
-            state.init_voices(&bodies);
-        }
-    }
-
-    /// Update music spatial mixing based on current player/body positions.
-    pub fn update_music(&self) {
-        let player_pos = self.ship_position();
-        let player_vel = self.ship_velocity();
-        let body_positions: Vec<(DVec2, DVec2)> = (0..self.system.bodies.len())
-            .map(|i| {
-                let pos = self.timeline.body_position(i, self.time);
-                let vel = self.timeline.body_velocity(i, self.time);
-                (pos, vel)
-            })
-            .collect();
-        if let Ok(mut state) = self.music.state.lock() {
-            state.update_spatial(player_pos, player_vel, &body_positions);
-        }
-    }
-
-    /// Get a snapshot of the current music configuration.
-    pub fn music_config(&self) -> MusicConfig {
-        self.music.state.lock().map_or_else(|_| MusicConfig::default(), |s| s.config.clone())
-    }
-
-    /// Apply a new music configuration to the engine and persist to disk.
-    pub fn apply_music_config(&self, config: MusicConfig) {
-        if let Ok(mut state) = self.music.state.lock() {
-            state.config = config;
-        }
-        let cfg = self.music_config();
-        if let Err(e) = crate::settings::save_settings(&cfg, &self.settings_path) {
-            log::warn!("Failed to save settings: {e}");
-        }
     }
 
     /// Default time warp: 1 orbit of the docked body ≈ 60 real seconds.
@@ -597,7 +530,6 @@ impl Game {
     /// Panics if a transit arrival's trajectory endpoint is far from the destination body.
     pub fn update(&mut self, dt: f64) {
         self.camera.update(dt);
-        self.update_music();
 
         // Poll background workers (always, even when paused)
         self.poll_destination_worker();
@@ -1018,27 +950,6 @@ impl Game {
             _ => self
                 .docked_at
                 .map_or(DVec2::ZERO, |idx| self.timeline.body_position(idx, self.time)),
-        }
-    }
-
-    /// Approximate ship velocity for music Doppler calculations.
-    pub fn ship_velocity(&self) -> DVec2 {
-        match &self.state {
-            GameState::InTransit { from, ref transfer, elapsed, .. } => {
-                if *elapsed < 0.0 {
-                    self.timeline.body_velocity(*from, self.time)
-                } else {
-                    // Approximate from trajectory: finite difference
-                    let frac = (*elapsed / transfer.travel_time).clamp(0.0, 1.0);
-                    let dt = 60.0 / transfer.travel_time; // 1-minute step
-                    let p0 = transfer.trajectory.position_at((frac - dt).max(0.0));
-                    let p1 = transfer.trajectory.position_at((frac + dt).min(1.0));
-                    (p1 - p0) / (2.0 * 60.0)
-                }
-            }
-            _ => self
-                .docked_at
-                .map_or(DVec2::ZERO, |idx| self.timeline.body_velocity(idx, self.time)),
         }
     }
 
@@ -3166,38 +3077,5 @@ mod tests {
         g.preview_time = Some(123_456.0);
         g.launch_transfer();
         assert!(g.preview_time.is_none());
-    }
-
-    #[test]
-    fn music_config_round_trip() {
-        let g = test_game();
-        let cfg = g.music_config();
-        assert!(cfg.master_volume > 0.0);
-    }
-
-    #[test]
-    fn apply_music_config_updates_state() {
-        let g = test_game();
-        let mut cfg = g.music_config();
-        cfg.master_volume = 0.9;
-        g.apply_music_config(cfg);
-        let updated = g.music_config();
-        assert!((updated.master_volume - 0.9).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn apply_music_config_save_failure_logs_warning() {
-        let mut g = test_game();
-        // Point to an invalid path that will fail to open
-        g.settings_path = std::path::PathBuf::from("/nonexistent/dir/settings.db");
-        let cfg = g.music_config();
-        // Should not panic — just logs a warning
-        g.apply_music_config(cfg);
-    }
-
-    #[test]
-    fn show_settings_default_false() {
-        let g = test_game();
-        assert!(!g.show_settings);
     }
 }

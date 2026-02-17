@@ -16,7 +16,6 @@ mod game;
 mod hermite;
 #[cfg(feature = "gui")]
 mod input_state;
-mod music;
 mod orbit;
 mod orrery;
 mod pareto;
@@ -30,7 +29,6 @@ mod route;
 mod scenario;
 /// Externalized scenario parameters and optimizer.
 pub mod scenario_data;
-mod settings;
 mod ship;
 mod timeline;
 mod transfer;
@@ -116,8 +114,6 @@ pub async fn run() {
     env_logger::init();
     register_main_thread();
     render::init_font();
-    // Exercise cpal device opening for coverage (binary run stays on scenario list).
-    let _music = music::MusicEngine::start(music::MusicConfig::default(), 0);
     let mut screen = AppScreen::ScenarioList;
     let max_frames: u64 =
         std::env::var("GRAVITY_GAME_MAX_FRAMES").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -205,9 +201,6 @@ pub mod test_support {
         BodySummary, ConstraintStatus, HopCost, ScenarioReport, ScoreResult,
     };
 
-    // --- settings ---
-    pub use crate::settings::{default_settings_path, load_settings, save_settings, SettingsError};
-
     // --- timeline ---
     pub use crate::timeline::{TimelineExtension, WorldTimeline};
 
@@ -227,7 +220,6 @@ pub mod test_harness {
         GameConfig, GameState, NavComputerState, NotificationLevel, SuggestedTransfer,
     };
     pub use crate::input_state::InputState;
-    pub use crate::music::{MusicConfig, MusicEngine, MusicState, ScaleType};
     pub use crate::orbit::AU;
     pub use crate::orrery::Orrery;
     pub use crate::planner::{plan_route, porkchop_pipeline, PlannerConfig};
@@ -238,7 +230,6 @@ pub mod test_harness {
         ScenarioListResult,
     };
     pub use crate::scenario::{scenarios, Scenario};
-    pub use crate::settings::{load_settings, save_settings};
     pub use crate::ship::ShipConfig;
     pub use crate::timeline::WorldTimeline;
     pub use crate::transfer::{BurnMarker, Trajectory, TransferOption};

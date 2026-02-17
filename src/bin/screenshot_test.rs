@@ -302,11 +302,6 @@ async fn main() {
     phase_scenario_list(&mut screenshots).await;
 
     // =========================================================
-    // PHASE Y: Settings menu coverage
-    // =========================================================
-    phase_settings_menu(&mut screenshots).await;
-
-    // =========================================================
     // PHASE V: Self-test snapshot validation functions
     // =========================================================
     phase_self_test(&mut screenshots);
@@ -548,25 +543,13 @@ async fn phase_step_app(screenshots: &mut Vec<Snapshot>) {
     let menu_w = 280.0_f32;
     let btn_h = 40.0_f32;
     let gap = 12.0_f32;
-    let menu_h = 4.0_f32.mul_add(btn_h + gap, 60.0);
+    let menu_h = 3.0_f32.mul_add(btn_h + gap, 60.0);
     let mx = (sw - menu_w) / 2.0;
     let my = (sh - menu_h) / 2.0;
     let btn_x = mx + menu_w / 2.0;
 
-    // Click "SETTINGS" (3rd button) — opens settings screen
-    let settings_y = 2.0_f32.mul_add(btn_h + gap, my + 52.0) + btn_h / 2.0;
-    let settings_click = InputState::empty(0.016)
-        .with_mouse_pos(btn_x, settings_y)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    step_app(&mut screen, &settings_click);
-    assert!(matches!(screen, AppScreen::Playing(_)));
-    next_frame().await;
-    // Press ESC to close settings and return to pause menu
-    step_app(&mut screen, &esc_input);
-    next_frame().await;
-
-    // Click "QUIT" (4th button) — covers FrameResult::Quit
-    let quit_y = 3.0_f32.mul_add(btn_h + gap, my + 52.0) + btn_h / 2.0;
+    // Click "QUIT" (3rd button) — covers FrameResult::Quit
+    let quit_y = 2.0_f32.mul_add(btn_h + gap, my + 52.0) + btn_h / 2.0;
     let quit_click = InputState::empty(0.016)
         .with_mouse_pos(btn_x, quit_y)
         .with_mouse_btn_pressed(MouseButton::Left);
@@ -1030,6 +1013,11 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
     assert!(matches!(result2, FrameResult::Continue));
     assert!(game.show_pause_menu);
     capture_screenshot(screenshots, "transit_pause_menu");
+    next_frame().await;
+
+    // Idle frame: render pause menu with no input (covers fall-through Continue)
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &InputState::empty(0.016));
     next_frame().await;
 
     // Pressing Escape again closes pause menu
@@ -1702,134 +1690,6 @@ async fn phase_scenario_list(screenshots: &mut Vec<Snapshot>) {
         }
         next_frame().await;
     }
-}
-
-// === Phase Y: Settings menu coverage ===
-
-async fn phase_settings_menu(screenshots: &mut Vec<Snapshot>) {
-    let mut game = fast_game();
-
-    let sw = screen_width();
-    let sh = screen_height();
-
-    // Open pause menu and render one idle frame (covers final FrameResult::Continue)
-    game.show_pause_menu = true;
-    game.paused = true;
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &InputState::empty(0.016));
-    next_frame().await;
-
-    // Click Settings button (3rd button in pause menu)
-    let menu_w = 280.0_f32;
-    let btn_h = 40.0_f32;
-    let gap = 12.0_f32;
-    let menu_h = 4.0_f32.mul_add(btn_h + gap, 60.0);
-    let pmx = (sw - menu_w) / 2.0;
-    let pmy = (sh - menu_h) / 2.0;
-    let settings_y = 2.0_f32.mul_add(btn_h + gap, pmy + 52.0) + btn_h / 2.0;
-    let settings_click = InputState::empty(0.016)
-        .with_mouse_pos(pmx + menu_w / 2.0, settings_y)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &settings_click);
-    assert!(game.show_settings);
-    next_frame().await;
-
-    // Render the settings menu (no interaction)
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &InputState::empty(0.016));
-    capture_screenshot(screenshots, "y_settings_menu");
-    next_frame().await;
-
-    // Click on the Volume slider to change the value
-    let smx = (sw - 440.0) / 2.0;
-    let pad = 16.0_f32;
-    let bar_x = smx + pad + 140.0;
-    let bar_y_offset = 48.0 + 6.0; // y starts at my+48, bar at +6
-    let smy = (sh - 340.0) / 2.0;
-    let vol_bar_y = smy + bar_y_offset;
-    let slider_click = InputState::empty(0.016)
-        .with_mouse_pos(bar_x + 50.0, vol_bar_y + 6.0)
-        .with_mouse_btn_down(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &slider_click);
-    capture_screenshot(screenshots, "y_settings_vol_click");
-    next_frame().await;
-
-    // Click on Drone slider (row 1, offset by row_h=32)
-    let drone_bar_y = vol_bar_y + 32.0;
-    let drone_click = InputState::empty(0.016)
-        .with_mouse_pos(bar_x + 70.0, drone_bar_y + 6.0)
-        .with_mouse_btn_down(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &drone_click);
-    next_frame().await;
-
-    // Click on Root Note slider (row 2, offset by 2*row_h=64)
-    let root_bar_y = vol_bar_y + 64.0;
-    let root_click = InputState::empty(0.016)
-        .with_mouse_pos(bar_x + 100.0, root_bar_y + 6.0)
-        .with_mouse_btn_down(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &root_click);
-    next_frame().await;
-
-    // Click on Tempo slider (row 3, offset by 3*row_h=96)
-    let tempo_bar_y = vol_bar_y + 96.0;
-    let tempo_click = InputState::empty(0.016)
-        .with_mouse_pos(bar_x + 80.0, tempo_bar_y + 6.0)
-        .with_mouse_btn_down(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &tempo_click);
-    next_frame().await;
-
-    // Click on Doppler slider (row 4, offset by 4*row_h=128)
-    let doppler_bar_y = vol_bar_y + 128.0;
-    let doppler_click = InputState::empty(0.016)
-        .with_mouse_pos(bar_x + 60.0, doppler_bar_y + 6.0)
-        .with_mouse_btn_down(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &doppler_click);
-    next_frame().await;
-
-    // Click MAJOR toggle (row 5, offset by 5*row_h=160)
-    let major_x = smx + 140.0;
-    let toggle_y = smy + 48.0 + 160.0;
-    let major_click = InputState::empty(0.016)
-        .with_mouse_pos(major_x + 50.0, toggle_y + 12.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &major_click);
-    capture_screenshot(screenshots, "y_settings_major_toggle");
-    next_frame().await;
-
-    // Click MINOR toggle back
-    let minor_x = major_x + 108.0;
-    let minor_click = InputState::empty(0.016)
-        .with_mouse_pos(minor_x + 50.0, toggle_y + 12.0)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &minor_click);
-    next_frame().await;
-
-    // Press Escape to go back to pause menu
-    let esc = InputState::empty(0.016).with_key_pressed(KeyCode::Escape);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &esc);
-    assert!(!game.show_settings);
-    capture_screenshot(screenshots, "y_settings_back");
-    next_frame().await;
-
-    // Click BACK button explicitly (cover simple_button path)
-    game.show_settings = true;
-    let row_h = 32.0_f32;
-    let back_y = smy + 48.0 + 5.0_f32.mul_add(row_h, 12.0) + 18.0;
-    let back_click = InputState::empty(0.016)
-        .with_mouse_pos(smx + 220.0, back_y)
-        .with_mouse_btn_pressed(MouseButton::Left);
-    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
-    run_game_frame(&mut game, &back_click);
-    next_frame().await;
 }
 
 // === Phase V: Self-test snapshot validation functions ===
