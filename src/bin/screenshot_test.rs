@@ -46,6 +46,7 @@ fn mock_transfer(from_pos: DVec2, to_pos: DVec2) -> TransferOption {
         ],
         fuel_per_burn: vec![100.0, 100.0],
         burn_fractions: vec![0.0, 1.0],
+        correction_steps: vec![],
     }
 }
 
@@ -53,7 +54,15 @@ fn mock_transfer(from_pos: DVec2, to_pos: DVec2) -> TransferOption {
 fn set_transfer_select(game: &mut Game, to: usize) {
     let from_pos = game.docked_at.map_or(DVec2::ZERO, |_| game.ship_position());
     let to_pos = game.system.body_position(to, game.time);
-    let opt = mock_transfer(from_pos, to_pos);
+    let mut opt = mock_transfer(from_pos, to_pos);
+
+    // Add mock correction steps for rendering coverage.
+    // Two "deflected" trajectories that gradually converge toward the real one.
+    let mid = (from_pos + to_pos) * 0.5;
+    let deflected1 = vec![from_pos, mid + DVec2::new(0.0, 1e11), to_pos + DVec2::new(1e11, 0.0)];
+    let deflected2 = vec![from_pos, mid + DVec2::new(0.0, 3e10), to_pos + DVec2::new(3e10, 0.0)];
+    opt.correction_steps = vec![deflected1, deflected2];
+
     let fuel_req = opt.fuel_required;
     game.state = GameState::TransferSelect {
         to,
@@ -64,6 +73,10 @@ fn set_transfer_select(game: &mut Game, to: usize) {
         fuel_min: fuel_req,
         fuel_max: game.ship.fuel,
     };
+    // Set animation timer past the step reveal interval (0.4s per step)
+    // so the fade-out code path is exercised for rendering coverage.
+    game.correction_anim_timer = 2.0;
+    game.correction_anim_option = 0;
 }
 
 /// A captured screenshot with raw pixel data.
@@ -781,6 +794,7 @@ async fn phase_navcomputer(screenshots: &mut Vec<Snapshot>) {
         burns: vec![],
         fuel_per_burn: vec![],
         burn_fractions: vec![],
+        correction_steps: vec![],
     };
     let far_opt = mock_transfer(DVec2::ZERO, DVec2::new(1e12, 1e12));
     game.state = GameState::TransferSelect {
@@ -1461,6 +1475,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             },
             fuel_per_burn: vec![],
             burn_fractions: vec![],
+            correction_steps: vec![],
         });
     }
     game.state = GameState::TransferSelect {
@@ -1507,6 +1522,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
         burns: vec![],
         fuel_per_burn: vec![],
         burn_fractions: vec![],
+        correction_steps: vec![],
     }];
     game.state = GameState::TransferSelect {
         to: dest,
@@ -1570,6 +1586,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             burns: vec![],
             fuel_per_burn: vec![],
             burn_fractions: vec![],
+            correction_steps: vec![],
         },
         TransferOption {
             label: "Option B".to_string(),
@@ -1589,6 +1606,7 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             burns: vec![],
             fuel_per_burn: vec![],
             burn_fractions: vec![],
+            correction_steps: vec![],
         },
     ];
     game.state = GameState::TransferSelect {

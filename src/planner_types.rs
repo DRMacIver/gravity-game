@@ -136,6 +136,7 @@ impl PlannerRouteOption {
             fuel_per_burn: vec![],
             burn_fractions: vec![],
             burns,
+            correction_steps: vec![],
         }
     }
 }

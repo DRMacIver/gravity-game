@@ -161,6 +161,11 @@ pub struct TransferOption {
     pub fuel_per_burn: Vec<f64>,
     /// Time fraction (0.0–1.0) for each burn within the transfer.
     pub burn_fractions: Vec<f64>,
+    /// Intermediate trajectories from Newton-Raphson departure correction.
+    /// Each entry is the waypoints from one iteration step, showing
+    /// convergence from the uncorrected Lambert trajectory to the final.
+    /// Empty when no significant correction was needed.
+    pub correction_steps: Vec<Vec<DVec2>>,
 }
 
 /// Number of waypoint samples for trajectory rendering.

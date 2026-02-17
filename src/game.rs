@@ -287,6 +287,13 @@ pub struct Game {
     /// Preview time for the time slider (nav computer).
     /// When set, body positions are drawn at this time instead of `self.time`.
     pub preview_time: Option<f64>,
+    /// Animation timer for correction step reveal in the navcomputer.
+    /// Counts up from 0.0 when a new option is selected, used to
+    /// progressively reveal Newton-Raphson convergence trajectories.
+    pub correction_anim_timer: f64,
+    /// The selected option index when the correction animation started.
+    /// Reset when the selection changes to restart the animation.
+    pub correction_anim_option: usize,
     /// Music engine for procedural soundtrack.
     pub music: MusicEngine,
     /// Path to the settings database file.
@@ -455,6 +462,8 @@ impl Game {
             show_pause_menu: false,
             show_settings: false,
             preview_time: None,
+            correction_anim_timer: 0.0,
+            correction_anim_option: usize::MAX,
             music: MusicEngine::start_or_headless(music_config, seed),
             settings_path,
         };
@@ -514,6 +523,8 @@ impl Game {
             show_pause_menu: false,
             show_settings: false,
             preview_time: None,
+            correction_anim_timer: 0.0,
+            correction_anim_option: usize::MAX,
             music: MusicEngine::headless(MusicConfig::default(), 0),
             settings_path: crate::settings::default_settings_path(),
         };
@@ -600,6 +611,15 @@ impl Game {
         self.notifications.retain(|n| n.remaining > 0.0);
         for n in &mut self.notifications {
             n.remaining -= dt;
+        }
+
+        // Advance correction step animation (UI animation, runs even when paused)
+        if let GameState::TransferSelect { selected, .. } = self.state {
+            if selected != self.correction_anim_option {
+                self.correction_anim_timer = 0.0;
+                self.correction_anim_option = selected;
+            }
+            self.correction_anim_timer += dt;
         }
 
         if self.paused {
@@ -1562,6 +1582,7 @@ mod tests {
             burns: vec![],
             fuel_per_burn: vec![],
             burn_fractions: vec![],
+            correction_steps: vec![],
         }
     }
 
@@ -1918,6 +1939,7 @@ mod tests {
                 burns: vec![],
                 fuel_per_burn: vec![],
                 burn_fractions: vec![],
+                correction_steps: vec![],
             })
             .collect()
     }
@@ -1944,6 +1966,7 @@ mod tests {
                 burns: vec![],
                 fuel_per_burn: vec![],
                 burn_fractions: vec![],
+                correction_steps: vec![],
             })
             .collect()
     }
@@ -2864,6 +2887,7 @@ mod tests {
                 burns: vec![],
                 fuel_per_burn: vec![],
                 burn_fractions: vec![],
+                correction_steps: vec![],
             }
         };
         let options = vec![mk(100.0), mk(200.0), mk(300.0), mk(400.0)];

@@ -698,6 +698,43 @@ fn draw_system_map(game: &mut Game) {
                     }
                 }
             }
+            // Draw correction step animation for the selected option.
+            // Each step appears sequentially (0.4s apart), showing how the
+            // Newton-Raphson solver converges from the deflected Lambert
+            // trajectory to the final corrected path.
+            if *selected < options.len() {
+                let steps = &options[*selected].correction_steps;
+                if !steps.is_empty() {
+                    let step_interval = 0.4_f64;
+                    let fade_duration = 0.6_f64;
+                    let t = game.correction_anim_timer;
+                    for (i, wps) in steps.iter().enumerate() {
+                        let appear_at = f64::from(i as u32) * step_interval;
+                        let age = t - appear_at;
+                        if age < 0.0 {
+                            continue; // not yet revealed
+                        }
+                        // Fade from bright to dim as newer steps appear
+                        let next_appear = f64::from(i as u32 + 1) * step_interval;
+                        let alpha = if t >= next_appear {
+                            // Subsequent step has appeared — fade this one out
+                            let fade_progress =
+                                ((t - next_appear) / fade_duration).clamp(0.0, 1.0) as f32;
+                            0.5 * (1.0 - fade_progress * 0.8)
+                        } else {
+                            // This is the newest visible step — bright
+                            0.5_f32
+                        };
+                        // Color gradient: early steps red, later steps closer to trajectory yellow
+                        let progress = i as f32 / steps.len().max(1) as f32;
+                        let r = (TRAJECTORY.r - DANGER.r).mul_add(progress, DANGER.r);
+                        let g = (TRAJECTORY.g - DANGER.g).mul_add(progress, DANGER.g);
+                        let b = (TRAJECTORY.b - DANGER.b).mul_add(progress, DANGER.b);
+                        let color = Color::new(r, g, b, alpha);
+                        draw_trajectory(wps, game, color);
+                    }
+                }
+            }
             if *selected < options.len() {
                 draw_trajectory(options[*selected].trajectory.waypoints(), game, TRAJECTORY);
                 draw_burn_markers(&options[*selected].burns, game);

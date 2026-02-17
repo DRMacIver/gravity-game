@@ -316,6 +316,102 @@ impl EphemerisCache {
         (cur_pos, cur_vel, waypoints)
     }
 
+    /// Fast endpoint-only Velocity Verlet integration (no waypoint recording).
+    ///
+    /// Same physics as `propagate_with_burns` with no burns, but only returns
+    /// the final `(position, velocity)`. Used by `correct_departure()` for
+    /// Newton-Raphson shooting where only the miss vector matters.
+    #[allow(clippy::while_float)]
+    pub fn simulate_endpoint(
+        &self,
+        pos: DVec2,
+        vel: DVec2,
+        t_start: f64,
+        t_end: f64,
+        dt: f64,
+    ) -> (DVec2, DVec2) {
+        let mut cur_pos = pos;
+        let mut cur_vel = vel;
+        let mut t = t_start;
+
+        while t < dt.mul_add(-0.01, t_end) {
+            let step = dt.min(t_end - t).max(1.0);
+            let accel = self.compute_gravity(cur_pos, t);
+            let half_vel = cur_vel + accel * (step * 0.5);
+            cur_pos += half_vel * step;
+            t += step;
+            let accel_new = self.compute_gravity(cur_pos, t);
+            cur_vel = half_vel + accel_new * (step * 0.5);
+        }
+
+        (cur_pos, cur_vel)
+    }
+
+    /// Correct a departure velocity for N-body perturbations via Newton-Raphson.
+    ///
+    /// Takes a star-only Lambert departure velocity and iteratively refines it
+    /// so the ship arrives at the destination body under full N-body gravity.
+    /// Mirrors `correct_departure_for_nbody()` in `transfer.rs` but operates
+    /// on the `EphemerisCache` instead of a live `Orrery`.
+    ///
+    /// Returns `(corrected_velocity, intermediate_velocities)` where
+    /// `intermediate_velocities` contains the velocity at each Newton-Raphson
+    /// step (including the initial uncorrected value). This is used by the
+    /// navcomputer to animate the convergence process.
+    pub fn correct_departure(
+        &self,
+        from_pos: DVec2,
+        to_idx: usize,
+        initial_vel: DVec2,
+        t_dep: f64,
+        t_arr: f64,
+        dt: f64,
+    ) -> (DVec2, Vec<DVec2>) {
+        let mut vel = initial_vel;
+        let mut prev_error = f64::INFINITY;
+        let mut steps = vec![initial_vel];
+
+        for _ in 0..20 {
+            let (ship_end, _) = self.simulate_endpoint(from_pos, vel, t_dep, t_arr, dt);
+            let dest_pos = self.body_position_at(to_idx, t_arr);
+            let error = ship_end - dest_pos;
+            let err_len = error.length();
+
+            if err_len < 1e6 || err_len > prev_error * 2.0 {
+                break;
+            }
+            prev_error = err_len;
+
+            // Numerical Jacobian (2 extra simulations per iteration)
+            let h = vel.length() * 1e-7;
+            let (end_x, _) =
+                self.simulate_endpoint(from_pos, vel + DVec2::new(h, 0.0), t_dep, t_arr, dt);
+            let (end_y, _) =
+                self.simulate_endpoint(from_pos, vel + DVec2::new(0.0, h), t_dep, t_arr, dt);
+
+            let j11 = (end_x.x - ship_end.x) / h;
+            let j12 = (end_y.x - ship_end.x) / h;
+            let j21 = (end_x.y - ship_end.y) / h;
+            let j22 = (end_y.y - ship_end.y) / h;
+            let det = j11.mul_add(j22, -(j12 * j21));
+            if det.abs() < 1e-30 {
+                break;
+            }
+
+            let dvx = j22.mul_add(error.x, -(j12 * error.y)) / det;
+            let dvy = j11.mul_add(error.y, -(j21 * error.x)) / det;
+
+            // Damped Newton step
+            let dv_mag = dvx.hypot(dvy);
+            let max_step = vel.length() * 0.5;
+            let scale = if dv_mag > max_step { max_step / dv_mag } else { 1.0 };
+            vel.x -= dvx * scale;
+            vel.y -= dvy * scale;
+            steps.push(vel);
+        }
+        (vel, steps)
+    }
+
     /// Compute unpowered (zero-thrust) ship trajectory and store as Hermite spline.
     ///
     /// Returns a `HermiteSamples` for querying the ship's state at any
@@ -647,6 +743,106 @@ mod tests {
         // Burn should cause divergence
         assert!(pos_burn.distance(pos_no_burn) > 1e6);
         assert!(wps_burn.len() > 10);
+    }
+
+    #[test]
+    fn test_simulate_endpoint_matches_propagate() {
+        let system = simple_system();
+        let t_end = 86_400.0 * 30.0;
+        let cache = EphemerisCache::precompute(&system, 0.0, t_end, 600.0);
+
+        let pos = DVec2::new(AU, 0.0);
+        let vel = DVec2::new(0.0, 32_000.0);
+        let dt = 600.0;
+
+        let (prop_end, prop_vel, _) = cache.propagate_with_burns(pos, vel, &[], 0.0, t_end, dt);
+        let (sim_end, sim_vel) = cache.simulate_endpoint(pos, vel, 0.0, t_end, dt);
+
+        // Positions and velocities should agree within numerical tolerance
+        assert!(prop_end.distance(sim_end) < 1.0);
+        assert!(prop_vel.distance(sim_vel) < 1e-6);
+    }
+
+    #[test]
+    fn test_correct_departure_reduces_miss() {
+        use crate::transfer::solve_lambert_fast;
+
+        let system = system_with_small_body_and_giant();
+        let from_idx = 1; // Rocky planet at 1 AU
+        let to_idx = 3; // Gas giant at 5 AU
+        let t_dep = 86_400.0 * 60.0;
+        let travel_time = 86_400.0 * 300.0;
+        let t_arr = t_dep + travel_time;
+        let dt = 86_400.0;
+
+        let cache = EphemerisCache::precompute_gravity_only(&system, 0.0, t_arr + 86_400.0, 3600.0);
+
+        let from_pos = cache.body_position_at(from_idx, t_dep);
+        let to_pos = cache.body_position_at(to_idx, t_arr);
+
+        let (v_lambert, _) = solve_lambert_fast(system.star_mass, from_pos, to_pos, travel_time)
+            .expect("Lambert must converge for this geometry");
+
+        // Uncorrected: propagate Lambert velocity under N-body gravity
+        let (uncorrected_end, _) = cache.simulate_endpoint(from_pos, v_lambert, t_dep, t_arr, dt);
+        let dest_pos = cache.body_position_at(to_idx, t_arr);
+        let uncorrected_miss = uncorrected_end.distance(dest_pos);
+
+        // Corrected: use Newton-Raphson shooting
+        let (corrected_vel, steps) =
+            cache.correct_departure(from_pos, to_idx, v_lambert, t_dep, t_arr, dt);
+        let (corrected_end, _) = cache.simulate_endpoint(from_pos, corrected_vel, t_dep, t_arr, dt);
+        let corrected_miss = corrected_end.distance(dest_pos);
+
+        // Corrected miss should be strictly less than uncorrected
+        assert!(corrected_miss < uncorrected_miss);
+        // Should have recorded at least the initial velocity
+        assert!(!steps.is_empty());
+    }
+
+    #[test]
+    fn test_correct_departure_identity_without_perturbation() {
+        // In a simple system with weak perturbations, correction should barely change velocity
+        use crate::transfer::solve_lambert_fast;
+
+        let system = simple_system();
+        let from_idx = 1;
+        let to_idx = 2;
+        let t_dep = 86_400.0 * 30.0;
+        let travel_time = 86_400.0 * 180.0;
+        let t_arr = t_dep + travel_time;
+        let dt = 86_400.0;
+
+        let cache = EphemerisCache::precompute_gravity_only(&system, 0.0, t_arr + 86_400.0, 3600.0);
+
+        let from_pos = cache.body_position_at(from_idx, t_dep);
+        let to_pos = cache.body_position_at(to_idx, t_arr);
+
+        let (v_lambert, _) = solve_lambert_fast(system.star_mass, from_pos, to_pos, travel_time)
+            .expect("Lambert must converge for this geometry");
+
+        let (corrected, _) = cache.correct_departure(from_pos, to_idx, v_lambert, t_dep, t_arr, dt);
+        // In a system with tiny planets, correction should be small
+        let delta = (corrected - v_lambert).length();
+        assert!(delta < v_lambert.length() * 0.1);
+    }
+
+    #[test]
+    fn test_correct_departure_degenerate_jacobian() {
+        // When the velocity is near-zero, the Jacobian perturbation h is tiny,
+        // producing a near-singular matrix. correct_departure should bail out
+        // gracefully via the det < 1e-30 check.
+        let system = simple_system();
+        let t_end = 86_400.0 * 30.0;
+        let cache = EphemerisCache::precompute_gravity_only(&system, 0.0, t_end, 3600.0);
+
+        let pos = DVec2::new(AU, 0.0);
+        // Near-zero velocity: h = vel.length() * 1e-7 ≈ 1e-13 → degenerate Jacobian
+        let tiny_vel = DVec2::new(1e-6, 1e-6);
+        let (result, _) = cache.correct_departure(pos, 1, tiny_vel, 0.0, t_end, 3600.0);
+        // Should return finite velocity (not NaN/inf) even with degenerate Jacobian
+        assert!(result.x.is_finite());
+        assert!(result.y.is_finite());
     }
 
     #[test]
