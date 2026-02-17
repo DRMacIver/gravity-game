@@ -1225,10 +1225,20 @@ impl Game {
     }
 
     /// Poll the refinement worker for results and merge into current options.
+    ///
+    /// Defers taking results if the fuel slider was moved within the last 500ms
+    /// to prevent the selected option from jumping while the user is dragging.
     fn poll_refine_worker(&mut self) {
         let Some(ref mut worker) = self.refine_worker else {
             return;
         };
+        // Defer while slider is being dragged (within 500ms) — don't even
+        // take the result so it stays in the channel for next poll.
+        if let Some(last_moved) = self.slider_last_moved {
+            if last_moved.elapsed() < std::time::Duration::from_millis(500) {
+                return;
+            }
+        }
         let Some(refined) = worker.take_result() else {
             // Worker still running, or finished without result (panic).
             // If done but no result, clear the worker so a new one can start.
@@ -1313,8 +1323,9 @@ impl Game {
     /// Fill the largest gap on the Pareto frontier by searching the time range
     /// between the two adjacent options that bound the gap.
     ///
-    /// Stops when the frontier is dense (every adjacent pair ≤ 1 kg apart)
+    /// Stops when the frontier is dense (every adjacent pair ≤ `MAX_FRONTIER_GAP_KG` apart)
     /// or there are already 200+ options.
+    /// Enforces a 3-second cooldown between fills to avoid constant CPU usage.
     fn spawn_frontier_fill(&mut self) {
         let GameState::TransferSelect { to, ref options, .. } = self.state else {
             return;
@@ -1384,12 +1395,17 @@ impl Game {
         }
     }
 
-    /// Whether any background worker is currently active.
+    /// Whether any user-initiated background worker is active.
+    /// Used for the "COMPUTING..." loading indicator.
+    pub const fn has_pending_computation(&self) -> bool {
+        self.destination_worker.is_some() || self.recompute_worker.is_some()
+    }
+
+    /// Whether any background worker (including proactive refinement) is active.
     pub const fn has_active_workers(&self) -> bool {
-        self.destination_worker.is_some()
+        self.has_pending_computation()
             || self.suggestions_worker.is_some()
             || self.timeline_worker.is_some()
-            || self.recompute_worker.is_some()
             || self.refine_worker.is_some()
     }
 
@@ -2092,6 +2108,42 @@ mod tests {
         // poll should detect the disconnected channel and clear the worker
         g.poll_refine_worker();
         assert!(g.refine_worker.is_none());
+    }
+
+    #[test]
+    fn poll_refine_defers_during_slider_drag() {
+        let mut g = setup_transit_game();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        setup_game_in_transfer_select(&mut g, dest);
+        let initial_options = if let GameState::TransferSelect { ref options, .. } = g.state {
+            options.len()
+        } else {
+            unreachable!();
+        };
+        let from_pos = g.docked_at.map_or(DVec2::ZERO, |i| g.timeline.body_position(i, g.time));
+        let to_pos = g.timeline.body_position(dest, g.time);
+        let mut refined = mock_transfer_option(from_pos, to_pos);
+        refined.fuel_required = 30.0;
+        refined.travel_time = 2000.0;
+        g.refine_worker = Some(crate::worker::BackgroundWorker::spawn(move |_| vec![refined]));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // Set slider as recently moved — merge should be deferred
+        g.slider_last_moved = Some(std::time::Instant::now());
+        g.poll_refine_worker();
+        // Worker should still be present (result not taken)
+        assert!(g.refine_worker.is_some());
+        if let GameState::TransferSelect { ref options, .. } = g.state {
+            assert_eq!(options.len(), initial_options);
+        }
+        // Clear slider_last_moved — next poll should merge
+        g.slider_last_moved = None;
+        g.poll_refine_worker();
+        assert!(g.refine_worker.is_none());
+        if let GameState::TransferSelect { ref options, .. } = g.state {
+            assert!(options.len() >= initial_options);
+        }
     }
 
     // === frontier_fill / proactive_refine ===
@@ -3003,6 +3055,17 @@ mod tests {
         assert!(g.has_active_workers());
         g.wait_for_workers();
         assert!(!g.has_active_workers());
+    }
+
+    #[test]
+    fn has_pending_computation_excludes_refine() {
+        let mut g = test_game();
+        assert!(!g.has_pending_computation());
+        // Refine worker does NOT count as pending computation
+        g.refine_worker = Some(crate::worker::BackgroundWorker::spawn(|_| vec![]));
+        assert!(!g.has_pending_computation());
+        assert!(g.has_active_workers());
+        g.wait_for_workers();
     }
 
     #[test]

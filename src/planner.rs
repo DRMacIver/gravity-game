@@ -1999,11 +1999,12 @@ pub fn porkchop_pipeline(
             let error_ratio = endpoint_error / body_r;
             (error_ratio < 0.15).then_some(())?;
 
+            let arrival_burn = target_vel - final_vel;
             let burn_markers = vec![
                 crate::transfer::BurnMarker { position: dep_pos, dv_vector: departure_burn },
                 crate::transfer::BurnMarker {
                     position: trajectory.endpoint(),
-                    dv_vector: DVec2::ZERO, // arrival burn direction not critical for rendering
+                    dv_vector: arrival_burn,
                 },
             ];
             let fuel_per_burn = ship.fuel_per_burn_sequence(&[departure_dv, arrival_dv]);

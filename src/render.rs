@@ -1641,7 +1641,7 @@ pub fn run_game_frame(game: &mut Game, input: &InputState) -> FrameResult {
 }
 
 fn draw_loading_indicator(game: &Game) {
-    if !game.has_active_workers() {
+    if !game.has_pending_computation() {
         return;
     }
     let dots = loading_dots();
