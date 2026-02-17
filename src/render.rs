@@ -680,9 +680,21 @@ fn draw_system_map(game: &mut Game) {
                     .map(|(i, _)| i)
                     .collect();
                 let indices = crate::game::select_trajectory_indices(options, *selected, 10);
+                let dim_burn = Color::new(BURN_COLOR.r, BURN_COLOR.g, BURN_COLOR.b, 0.2);
                 for &i in &indices {
                     if i != *selected && affordable.contains(&i) {
                         draw_trajectory(options[i].trajectory.waypoints(), game, dim);
+                        draw_burn_markers_colored(&options[i].burns, game, dim_burn);
+                        if let Some(pt) = game.preview_time {
+                            let opt = &options[i];
+                            let t_dep = game.time + opt.wait_time;
+                            if pt > t_dep {
+                                let frac = ((pt - t_dep) / opt.travel_time).clamp(0.0, 1.0);
+                                let ship_pos = opt.trajectory.position_at(frac);
+                                let (sx, sy) = game.camera.world_to_screen(ship_pos, sw, sh);
+                                draw_circle(sx, sy, 3.0, dim);
+                            }
+                        }
                     }
                 }
             }
@@ -765,12 +777,12 @@ fn draw_trajectory(waypoints: &[glam::DVec2], game: &Game, color: Color) {
     }
 }
 
-fn draw_burn_markers(burns: &[BurnMarker], game: &Game) {
+fn draw_burn_markers_colored(burns: &[BurnMarker], game: &Game, color: Color) {
     let sw = screen_width();
     let sh = screen_height();
     for burn in burns {
         let (bx, by) = game.camera.world_to_screen(burn.position, sw, sh);
-        draw_circle_lines(bx, by, 6.0, 2.0, BURN_COLOR);
+        draw_circle_lines(bx, by, 6.0, 2.0, color);
         let dv_mag = burn.dv_vector.length();
         if dv_mag < 1.0 {
             continue;
@@ -779,9 +791,13 @@ fn draw_burn_markers(burns: &[BurnMarker], game: &Game) {
         let arrow_len = (dv_mag.ln().max(1.0) * 3.0).clamp(15.0, 30.0) as f32;
         let dx = dir.x as f32 * arrow_len;
         let dy = -(dir.y as f32) * arrow_len; // screen Y is inverted
-        draw_line(bx, by, bx + dx, by + dy, 2.0, BURN_COLOR);
-        draw_arrowhead(bx + dx * 0.5, by + dy * 0.5, dx, dy, 8.0, BURN_COLOR);
+        draw_line(bx, by, bx + dx, by + dy, 2.0, color);
+        draw_arrowhead(bx + dx * 0.5, by + dy * 0.5, dx, dy, 8.0, color);
     }
+}
+
+fn draw_burn_markers(burns: &[BurnMarker], game: &Game) {
+    draw_burn_markers_colored(burns, game, BURN_COLOR);
 }
 
 #[allow(missing_docs)]

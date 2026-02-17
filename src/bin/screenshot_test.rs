@@ -800,6 +800,13 @@ async fn phase_navcomputer(screenshots: &mut Vec<Snapshot>) {
     capture_screenshot(screenshots, "navcomputer_trajectory_click");
     next_frame().await;
 
+    // Set preview_time to cover dimmed ship markers on alternate trajectories
+    game.preview_time = Some(game.time + 86_400.0);
+    clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
+    run_game_frame(&mut game, &InputState::empty(0.016));
+    next_frame().await;
+    game.preview_time = None;
+
     // Restore docked state for remaining tests
     game.docked_at = Some(from);
     game.state = GameState::Docked;
