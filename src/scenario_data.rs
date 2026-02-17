@@ -467,8 +467,8 @@ fn jovian_bounds() -> Vec<(f64, f64)> {
     ]
 }
 
-const JOVIAN_CONSTRAINT_NAMES: [&str; 3] =
-    ["direct_affordable", "jovian_between", "hill_sphere_gap"];
+const JOVIAN_CONSTRAINT_NAMES: [&str; 4] =
+    ["direct_affordable", "jovian_between", "hill_sphere_gap", "routes_diverse"];
 
 const JOVIAN_KEYS: [&str; 7] =
     ["inner_a", "outer_a", "jovian_a", "inner_r", "outer_r", "jovian_r", "jovian_mass"];
@@ -664,10 +664,23 @@ fn jovian_eval_with_cache(
     let affordable: Vec<&PorkChopPoint> =
         points.iter().filter(|p| p.fuel_required <= ship.fuel).collect();
 
+    // Constraint 4: both fast and slow routes affordable (>=2x travel time spread)
+    let c_diverse = if affordable.len() >= 2 {
+        let min_t = affordable.iter().map(|p| p.t_arr - p.t_dep).fold(f64::INFINITY, f64::min);
+        let max_t = affordable.iter().map(|p| p.t_arr - p.t_dep).fold(0.0_f64, f64::max);
+        if min_t > 0.0 {
+            (max_t / min_t) - 2.0
+        } else {
+            -1.0
+        }
+    } else {
+        -1.0
+    };
+
     // Objective: proximity of mid-fuel route to Jovian, with spread
     let objective = jovian_proximity_objective(system, &affordable);
 
-    ScoreResult { objective, constraints: vec![c_affordable, c_between, c_hill] }
+    ScoreResult { objective, constraints: vec![c_affordable, c_between, c_hill, c_diverse] }
 }
 
 fn jovian_eval(v: &[f64]) -> ScoreResult {
@@ -1158,7 +1171,7 @@ mod tests {
     fn test_jovian_eval_structure() {
         let v = load_jovian_params();
         let result = jovian_eval(&v);
-        assert_eq!(result.constraints.len(), 3);
+        assert_eq!(result.constraints.len(), 4);
         assert!(result.objective.is_finite());
     }
 
