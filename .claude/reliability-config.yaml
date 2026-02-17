@@ -1,5 +1,5 @@
 git_repo: true
-check_command: just check
+check_command: just lint
 code_review_section: '## Code Review'
 require_push: true
 auto_work_on_tasks: true

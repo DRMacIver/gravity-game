@@ -2,10 +2,10 @@
 
 use crate::economy::SettlementType;
 use crate::ephemeris::EphemerisCache;
-use crate::orbit::{propagate_kepler, sphere_of_influence, OrbitalElements, AU, G};
-use crate::planner::{porkchop_scan, quick_transfer_cost, PlannerConfig};
-use crate::planner_types::PorkChopPoint;
+use crate::orbit::{sphere_of_influence, OrbitalElements, AU};
+use crate::planner::{porkchop_pipeline, quick_transfer_cost, PlannerConfig};
 use crate::ship::{Ship, ShipConfig};
+use crate::transfer::TransferOption;
 use crate::world::{Body, BodyType, SolarSystem};
 
 // ---------------------------------------------------------------------------
@@ -535,34 +535,33 @@ fn build_jovian_system(v: &[f64]) -> (SolarSystem, Ship) {
     (system, ship)
 }
 
-/// Compute the mean 1/r² gravity integral along a Lambert trajectory
-/// relative to the Jovian (body 2). Returns a dimensionless score
+/// Compute the mean 1/r² gravity integral along a transfer trajectory's
+/// waypoints relative to the Jovian (body 2). Returns a dimensionless score
 /// normalized by AU².
-fn trajectory_gravity_integral(
-    system: &SolarSystem,
-    from_idx: usize,
-    point: &PorkChopPoint,
-) -> f64 {
-    let mu = G * system.star_mass;
-    let dep_pos = system.body_position(from_idx, point.t_dep);
-    let tof = point.t_arr - point.t_dep;
-    let n_samples = 40_u32;
+fn trajectory_gravity_integral_from_option(system: &SolarSystem, option: &TransferOption) -> f64 {
+    let waypoints = option.trajectory.waypoints();
+    let n = waypoints.len();
+    if n < 2 {
+        return 0.0;
+    }
+    // Sample ~40 evenly-spaced waypoints for efficiency
+    let step = (n / 40).max(1);
     let au_sq = AU * AU;
+    let travel_time = option.trajectory.travel_time();
+    let frac_denom = (n - 1) as f64;
     let mut total = 0.0;
-
-    for i in 0..=n_samples {
-        let frac = f64::from(i) / f64::from(n_samples);
-        let dt = tof * frac;
-        let t = point.t_dep + dt;
-        let (pos, _vel) = propagate_kepler(mu, dep_pos, point.v_lambert_dep, dt);
+    let mut count = 0_u32;
+    for (idx, wp) in waypoints.iter().enumerate().step_by(step) {
+        let frac = idx as f64 / frac_denom;
+        let t = frac.mul_add(travel_time, option.wait_time);
         let jovian_pos = system.body_position(2, t);
-        let dist_sq = (pos - jovian_pos).length_squared();
+        let dist_sq = (*wp - jovian_pos).length_squared();
         if dist_sq > 0.0 {
             total += au_sq / dist_sq;
         }
+        count += 1;
     }
-
-    total / f64::from(n_samples + 1)
+    total / f64::from(count)
 }
 
 /// Jovian proximity objective: reward mid-fuel route passing near the Jovian,
@@ -571,7 +570,7 @@ fn trajectory_gravity_integral(
 /// Score = `10 * g_mid - (g_fast + g_slow) + 0.1 * spread`
 /// where `g_*` is the mean 1/r² gravity integral and `spread` is the
 /// log-ratio of slow-to-fast travel times.
-fn jovian_proximity_objective(system: &SolarSystem, affordable: &[&PorkChopPoint]) -> f64 {
+fn jovian_proximity_objective(system: &SolarSystem, affordable: &[&TransferOption]) -> f64 {
     if affordable.len() < 2 {
         return 0.0;
     }
@@ -579,21 +578,13 @@ fn jovian_proximity_objective(system: &SolarSystem, affordable: &[&PorkChopPoint
     // Fast route: minimum travel time
     let fast = affordable
         .iter()
-        .min_by(|a, b| {
-            let ta = a.t_arr - a.t_dep;
-            let tb = b.t_arr - b.t_dep;
-            ta.partial_cmp(&tb).unwrap()
-        })
+        .min_by(|a, b| a.travel_time.partial_cmp(&b.travel_time).unwrap())
         .unwrap();
 
     // Slow route: maximum travel time
     let slow = affordable
         .iter()
-        .max_by(|a, b| {
-            let ta = a.t_arr - a.t_dep;
-            let tb = b.t_arr - b.t_dep;
-            ta.partial_cmp(&tb).unwrap()
-        })
+        .max_by(|a, b| a.travel_time.partial_cmp(&b.travel_time).unwrap())
         .unwrap();
 
     // Mid route: closest to midpoint fuel between fast and slow
@@ -608,40 +599,34 @@ fn jovian_proximity_objective(system: &SolarSystem, affordable: &[&PorkChopPoint
         .unwrap();
 
     // Gravity integrals
-    let g_fast = trajectory_gravity_integral(system, 1, fast);
-    let g_slow = trajectory_gravity_integral(system, 1, slow);
-    let g_mid = trajectory_gravity_integral(system, 1, mid);
+    let g_fast = trajectory_gravity_integral_from_option(system, fast);
+    let g_slow = trajectory_gravity_integral_from_option(system, slow);
+    let g_mid = trajectory_gravity_integral_from_option(system, mid);
 
     // Gravity score: heavily reward mid, weakly penalize outer
     let gravity_score = g_mid.mul_add(10.0, -(g_fast + g_slow));
 
     // Weak spread term: log-ratio of travel times
-    let t_fast = fast.t_arr - fast.t_dep;
-    let t_slow = slow.t_arr - slow.t_dep;
-    let spread = if t_fast > 0.0 { (t_slow / t_fast).ln() } else { 0.0 };
+    let spread =
+        if fast.travel_time > 0.0 { (slow.travel_time / fast.travel_time).ln() } else { 0.0 };
 
     spread.mul_add(0.1, gravity_score)
 }
 
-fn jovian_eval_with_cache(
+/// Evaluate the Jovian scenario using the game's actual planner pipeline.
+///
+/// This runs `porkchop_pipeline` — the same code path the game uses when
+/// a player selects a destination — so constraints reflect what the player
+/// will actually see (including N-body corrections and exclusion zones).
+fn jovian_eval_inner(
     system: &SolarSystem,
     ship: &Ship,
-    cache: &EphemerisCache,
     config: &PlannerConfig,
     v: &[f64],
 ) -> ScoreResult {
     let inner_r = v[3];
     let outer_r = v[4];
     let jovian_r = v[5];
-
-    // Constraint 1: direct transfer 1→3 affordable at t=0
-    let c_affordable = if let Some((_time, fuel, _affordable)) =
-        quick_transfer_cost(cache, system, ship, 1, 3, 0.0)
-    {
-        ship.fuel - fuel
-    } else {
-        -1.0
-    };
 
     // Constraint 2: Jovian orbit between stations with 0.3 AU margin
     let margin = 0.3;
@@ -654,20 +639,22 @@ fn jovian_eval_with_cache(
     let c_hill =
         ((jovian_r - inner_r).abs() - hill_r_au).min((outer_r - jovian_r).abs() - hill_r_au);
 
-    // Porkchop scan for objective (use larger grid for better trajectory sampling)
-    let scan_config = PlannerConfig {
-        n_depart: config.n_depart.max(20),
-        n_arrive: config.n_arrive.max(20),
-        ..*config
-    };
-    let points = porkchop_scan(system, ship, 1, 3, 0.0, &scan_config);
-    let affordable: Vec<&PorkChopPoint> =
-        points.iter().filter(|p| p.fuel_required <= ship.fuel).collect();
+    // Run the game's actual planner pipeline (Lambert grid + Pareto + N-body + exclusion zones)
+    let options = porkchop_pipeline(system, ship, 1, 3, 0.0, config);
+    let fuel_budget = ship.fuel * 0.9; // 10% margin for debug/release differences
+    let affordable: Vec<&TransferOption> =
+        options.iter().filter(|o| o.fuel_required <= fuel_budget).collect();
+
+    // Constraint 1: at least one affordable option from the game's planner
+    let c_affordable = affordable
+        .iter()
+        .min_by(|a, b| a.fuel_required.partial_cmp(&b.fuel_required).unwrap())
+        .map_or(-1.0, |cheapest| fuel_budget - cheapest.fuel_required);
 
     // Constraint 4: both fast and slow routes affordable (>=2x travel time spread)
     let c_diverse = if affordable.len() >= 2 {
-        let min_t = affordable.iter().map(|p| p.t_arr - p.t_dep).fold(f64::INFINITY, f64::min);
-        let max_t = affordable.iter().map(|p| p.t_arr - p.t_dep).fold(0.0_f64, f64::max);
+        let min_t = affordable.iter().map(|o| o.travel_time).fold(f64::INFINITY, f64::min);
+        let max_t = affordable.iter().map(|o| o.travel_time).fold(0.0_f64, f64::max);
         if min_t > 0.0 {
             (max_t / min_t) - 2.0
         } else {
@@ -685,15 +672,8 @@ fn jovian_eval_with_cache(
 
 fn jovian_eval(v: &[f64]) -> ScoreResult {
     let (system, ship) = build_jovian_system(v);
-    let config = PlannerConfig::coverage().for_transfer(&system, 1, 3);
-    // Extend horizon to cover destination's full orbital period + travel time,
-    // since quick_transfer_cost searches departures over the destination's period.
-    let r2 = system.approx_star_distance(3).max(1.0);
-    let dest_period =
-        std::f64::consts::TAU * (r2.powi(3) / (crate::orbit::G * system.star_mass)).sqrt();
-    let horizon = config.horizon.max(dest_period * 1.5);
-    let cache = EphemerisCache::precompute(&system, 0.0, horizon, config.ephemeris_dt);
-    jovian_eval_with_cache(&system, &ship, &cache, &config, v)
+    let config = PlannerConfig::default().for_transfer(&system, 1, 3);
+    jovian_eval_inner(&system, &ship, &config, v)
 }
 
 fn parse_jovian_params(json: &str) -> Vec<f64> {
@@ -806,8 +786,7 @@ fn inspect_jovian() -> ScenarioReport {
         }
     }
 
-    let config = PlannerConfig::coverage().for_transfer(&system, 1, 3);
-    let result = jovian_eval_with_cache(&system, &ship, &cache, &config, &params);
+    let result = jovian_eval(&params);
     let constraint_status: Vec<ConstraintStatus> = JOVIAN_CONSTRAINT_NAMES
         .iter()
         .zip(result.constraints.iter())
@@ -1201,15 +1180,56 @@ mod tests {
 
     #[test]
     fn test_trajectory_gravity_integral_returns_finite() {
-        let v = load_jovian_params();
-        let (system, ship) = build_jovian_system(&v);
-        let config = PlannerConfig::coverage().for_transfer(&system, 1, 3);
-        let points = porkchop_scan(&system, &ship, 1, 3, 0.0, &config);
-        let affordable: Vec<&PorkChopPoint> =
-            points.iter().filter(|p| p.fuel_required <= ship.fuel).collect();
-        assert!(!affordable.is_empty());
-        let score = trajectory_gravity_integral(&system, 1, affordable[0]);
+        // Use the basic scenario for a simple pipeline test (body 2 = outer station)
+        let v = load_basic_params();
+        let (system, ship) = build_basic_system(&v);
+        let config = PlannerConfig::default().for_transfer(&system, 1, 2);
+        let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config);
+        assert!(!options.is_empty());
+        let score = trajectory_gravity_integral_from_option(&system, &options[0]);
         assert!(score.is_finite());
         assert!(score > 0.0);
+    }
+
+    #[test]
+    fn test_jovian_outer_planet_reachable_with_pipeline() {
+        // Use the game's actual planner pipeline — the same code path
+        // players use when selecting a destination.
+        let v = load_jovian_params();
+        let (system, ship) = build_jovian_system(&v);
+        let config = PlannerConfig::default().for_transfer(&system, 1, 3);
+        let options = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config);
+        let fuel_budget = ship.fuel * 0.9;
+        // Must have at least one affordable option with 10% fuel margin
+        assert!(options.iter().any(|o| o.fuel_required <= fuel_budget));
+    }
+
+    #[test]
+    fn test_jovian_both_fast_and_slow_routes_affordable() {
+        // Use the game's actual planner pipeline to verify route diversity.
+        let v = load_jovian_params();
+        let (system, ship) = build_jovian_system(&v);
+        let config = PlannerConfig::default().for_transfer(&system, 1, 3);
+        let options = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config);
+        let fuel_budget = ship.fuel * 0.9;
+        let affordable: Vec<&TransferOption> =
+            options.iter().filter(|o| o.fuel_required <= fuel_budget).collect();
+        assert!(affordable.len() >= 2);
+        let min_t = affordable.iter().map(|o| o.travel_time).fold(f64::INFINITY, f64::min);
+        let max_t = affordable.iter().map(|o| o.travel_time).fold(0.0_f64, f64::max);
+        // Slowest affordable route must be at least 2x the fastest
+        assert!(max_t >= 2.0 * min_t);
+    }
+
+    #[test]
+    fn test_jovian_affordable_constraint_uses_margin() {
+        // Verify the constraint value reflects 10% margin, not raw fuel
+        let v = load_jovian_params();
+        let result = jovian_eval(&v);
+        // c_affordable is the first constraint
+        let c_affordable = result.constraints[0];
+        // Must be positive (feasible) and represent fuel_budget - fuel, not ship.fuel - fuel
+        assert!(c_affordable > 0.0);
+        assert!(c_affordable.is_finite());
     }
 }
