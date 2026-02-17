@@ -18,6 +18,7 @@ lcov.info
 screenshot.png
 transfer_plot.png
 gravity_save.db
+gravity_settings.db
 tests/snapshots/actual/
 tests/snapshots/report/
 tests/snapshots/verify/

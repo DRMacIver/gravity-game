@@ -2,11 +2,13 @@
 
 use crate::economy::SettlementType;
 use crate::ephemeris::EphemerisCache;
-use crate::orbit::{sphere_of_influence, OrbitalElements, AU};
+use crate::orbit::{sphere_of_influence, OrbitalElements, AU, G};
 use crate::planner::{porkchop_pipeline, quick_transfer_cost, PlannerConfig};
 use crate::ship::{Ship, ShipConfig};
 use crate::transfer::TransferOption;
 use crate::world::{Body, BodyType, SolarSystem};
+
+use std::f64::consts::TAU;
 
 // ---------------------------------------------------------------------------
 // Constrained optimization (augmented Lagrangian)
@@ -535,61 +537,110 @@ fn build_jovian_system(v: &[f64]) -> (SolarSystem, Ship) {
     (system, ship)
 }
 
-/// Compute the mean 1/r² gravity integral along a transfer trajectory's
-/// waypoints relative to the Jovian (body 2). Returns a dimensionless score
-/// normalized by AU².
-fn trajectory_gravity_integral_from_option(system: &SolarSystem, option: &TransferOption) -> f64 {
-    let waypoints = option.trajectory.waypoints();
-    let n = waypoints.len();
-    if n < 2 {
-        return 0.0;
-    }
-    // Sample ~40 evenly-spaced waypoints for efficiency
-    let step = (n / 40).max(1);
-    let au_sq = AU * AU;
-    let travel_time = option.trajectory.travel_time();
-    let frac_denom = (n - 1) as f64;
-    let mut total = 0.0;
-    let mut count = 0_u32;
-    for (idx, wp) in waypoints.iter().enumerate().step_by(step) {
-        let frac = idx as f64 / frac_denom;
-        let t = frac.mul_add(travel_time, option.wait_time);
-        let jovian_pos = system.body_position(2, t);
-        let dist_sq = (*wp - jovian_pos).length_squared();
-        if dist_sq > 0.0 {
-            total += au_sq / dist_sq;
-        }
-        count += 1;
-    }
-    total / f64::from(count)
+/// Build a 3-body system (star + two stations) for `sweep_outer_radius`.
+fn build_far_transfer_system(outer_r_au: f64) -> (SolarSystem, Ship) {
+    let star_mass = 1.989e30;
+    let bodies = vec![
+        Body {
+            name: "Sol".to_string(),
+            mass: star_mass,
+            radius: 7e8,
+            body_type: BodyType::Star,
+            parent: None,
+            orbit: None,
+            inhabited: false,
+            settlement: None,
+        },
+        Body {
+            name: "Inner Station".to_string(),
+            mass: 1.0,
+            radius: 1e3,
+            body_type: BodyType::Rocky,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(AU, 0.0, star_mass)),
+            inhabited: true,
+            settlement: Some(SettlementType::Colony),
+        },
+        Body {
+            name: "Outer Station".to_string(),
+            mass: 1.0,
+            radius: 1e3,
+            body_type: BodyType::Rocky,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(
+                outer_r_au * AU,
+                std::f64::consts::PI,
+                star_mass,
+            )),
+            inhabited: true,
+            settlement: Some(SettlementType::TechHub),
+        },
+    ];
+    let system = SolarSystem { bodies, star_mass };
+    let ship = Ship::new_from_config(&ShipConfig {
+        fuel_fraction: 1.0,
+        engine_level: 2,
+        fuel_tank_level: 1,
+    });
+    (system, ship)
 }
 
-/// Jovian proximity objective: reward mid-fuel route passing near the Jovian,
-/// weakly penalize fast/slow routes doing the same.
-///
-/// Score = `10 * g_mid - (g_fast + g_slow) + 0.1 * spread`
-/// where `g_*` is the mean 1/r² gravity integral and `spread` is the
-/// log-ratio of slow-to-fast travel times.
-fn jovian_proximity_objective(system: &SolarSystem, affordable: &[&TransferOption]) -> f64 {
-    if affordable.len() < 2 {
-        return 0.0;
-    }
+/// Sweep outer radius to find the value that maximizes trajectory midpoint
+/// separation between cheapest and fastest affordable options.
+fn sweep_outer_radius() -> (f64, Vec<TransferOption>) {
+    let candidates = [2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0];
+    let mut best_r = 3.5_f64;
+    let mut best_sep = 0.0_f64;
+    let mut best_options: Vec<TransferOption> = Vec::new();
 
-    // Fast route: minimum travel time
-    let fast = affordable
+    for &outer_r in &candidates {
+        let (system, ship) = build_far_transfer_system(outer_r);
+        let config = PlannerConfig::coverage().for_transfer(&system, 1, 2);
+        let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config);
+        let fuel_budget = ship.fuel * 0.9;
+        let affordable: Vec<&TransferOption> =
+            options.iter().filter(|o| o.fuel_required <= fuel_budget).collect();
+        if affordable.len() < 2 {
+            continue;
+        }
+        let cheapest = affordable
+            .iter()
+            .min_by(|a, b| a.fuel_required.partial_cmp(&b.fuel_required).unwrap())
+            .unwrap();
+        let fastest = affordable
+            .iter()
+            .min_by(|a, b| a.travel_time.partial_cmp(&b.travel_time).unwrap())
+            .unwrap();
+        let mid_cheap = cheapest.trajectory.position_at(0.5);
+        let mid_fast = fastest.trajectory.position_at(0.5);
+        let sep = mid_cheap.distance(mid_fast);
+        if sep > best_sep {
+            best_sep = sep;
+            best_r = outer_r;
+            best_options = options;
+        }
+    }
+    (best_r, best_options)
+}
+
+/// Find the Jovian placement: radius, angle, and midpoint time from
+/// the mid-fuel option's trajectory midpoint.
+fn compute_jovian_placement(options: &[TransferOption], ship: &Ship) -> (f64, f64, f64) {
+    let fuel_budget = ship.fuel * 0.9;
+    let affordable: Vec<&TransferOption> =
+        options.iter().filter(|o| o.fuel_required <= fuel_budget).collect();
+
+    let cheapest = affordable
+        .iter()
+        .min_by(|a, b| a.fuel_required.partial_cmp(&b.fuel_required).unwrap())
+        .unwrap();
+    let fastest = affordable
         .iter()
         .min_by(|a, b| a.travel_time.partial_cmp(&b.travel_time).unwrap())
         .unwrap();
 
-    // Slow route: maximum travel time
-    let slow = affordable
-        .iter()
-        .max_by(|a, b| a.travel_time.partial_cmp(&b.travel_time).unwrap())
-        .unwrap();
-
-    // Mid route: closest to midpoint fuel between fast and slow
-    let mid_fuel = (fast.fuel_required + slow.fuel_required) / 2.0;
-    let mid = affordable
+    let mid_fuel = (cheapest.fuel_required + fastest.fuel_required) / 2.0;
+    let mid_option = affordable
         .iter()
         .min_by(|a, b| {
             let da = (a.fuel_required - mid_fuel).abs();
@@ -598,19 +649,72 @@ fn jovian_proximity_objective(system: &SolarSystem, affordable: &[&TransferOptio
         })
         .unwrap();
 
-    // Gravity integrals
-    let g_fast = trajectory_gravity_integral_from_option(system, fast);
-    let g_slow = trajectory_gravity_integral_from_option(system, slow);
-    let g_mid = trajectory_gravity_integral_from_option(system, mid);
+    let midpoint = mid_option.trajectory.position_at(0.5);
+    let t_mid = mid_option.travel_time.mul_add(0.5, mid_option.wait_time);
+    let jovian_r_au = midpoint.length() / AU;
+    let angle = midpoint.y.atan2(midpoint.x);
+    (jovian_r_au, angle, t_mid)
+}
 
-    // Gravity score: heavily reward mid, weakly penalize outer
-    let gravity_score = g_mid.mul_add(10.0, -(g_fast + g_slow));
+/// Backtrack a circular orbit's true anomaly from its position at `t_mid`
+/// to its position at t=0.
+fn backtrack_anomaly(jovian_r_au: f64, angle: f64, t_mid: f64, star_mass: f64) -> f64 {
+    let r_m = jovian_r_au * AU;
+    let period = TAU * (r_m.powi(3) / (G * star_mass)).sqrt();
+    let omega = TAU / period;
+    (angle - omega * t_mid).rem_euclid(TAU)
+}
 
-    // Weak spread term: log-ratio of travel times
-    let spread =
-        if fast.travel_time > 0.0 { (slow.travel_time / fast.travel_time).ln() } else { 0.0 };
+/// Construct Jovian scenario parameters geometrically (steps 1-3).
+fn construct_jovian_params() -> Vec<f64> {
+    let star_mass = 1.989e30;
+    let (outer_r, options) = sweep_outer_radius();
 
-    spread.mul_add(0.1, gravity_score)
+    let ship = Ship::new_from_config(&ShipConfig {
+        fuel_fraction: 1.0,
+        engine_level: 2,
+        fuel_tank_level: 1,
+    });
+
+    let (jovian_r, angle, t_mid) = compute_jovian_placement(&options, &ship);
+    let jovian_a = backtrack_anomaly(jovian_r, angle, t_mid, star_mass);
+
+    // [inner_a, outer_a, jovian_a, inner_r, outer_r, jovian_r, jovian_mass]
+    vec![0.0, std::f64::consts::PI, jovian_a, 1.0, outer_r, jovian_r, 1.0]
+}
+
+/// Closest-approach objective: compute `AU / min_distance` across all
+/// affordable trajectories, where `min_distance` is the closest approach
+/// to the Jovian (body 2) along any trajectory waypoint.
+fn closest_approach_objective(system: &SolarSystem, affordable: &[&TransferOption]) -> f64 {
+    if affordable.is_empty() {
+        return 0.0;
+    }
+    let mut global_min_dist = f64::INFINITY;
+    for option in affordable {
+        let waypoints = option.trajectory.waypoints();
+        let n = waypoints.len();
+        if n < 2 {
+            continue;
+        }
+        let step = (n / 40).max(1);
+        let travel_time = option.trajectory.travel_time();
+        let frac_denom = (n - 1) as f64;
+        for (idx, wp) in waypoints.iter().enumerate().step_by(step) {
+            let frac = idx as f64 / frac_denom;
+            let t = frac.mul_add(travel_time, option.wait_time);
+            let jovian_pos = system.body_position(2, t);
+            let dist = (*wp - jovian_pos).length();
+            if dist < global_min_dist {
+                global_min_dist = dist;
+            }
+        }
+    }
+    if global_min_dist > 0.0 && global_min_dist.is_finite() {
+        AU / global_min_dist
+    } else {
+        0.0
+    }
 }
 
 /// Evaluate the Jovian scenario using the game's actual planner pipeline.
@@ -664,8 +768,8 @@ fn jovian_eval_inner(
         -1.0
     };
 
-    // Objective: proximity of mid-fuel route to Jovian, with spread
-    let objective = jovian_proximity_objective(system, &affordable);
+    // Objective: closest approach of any affordable trajectory to Jovian
+    let objective = closest_approach_objective(system, &affordable);
 
     ScoreResult { objective, constraints: vec![c_affordable, c_between, c_hill, c_diverse] }
 }
@@ -828,7 +932,7 @@ pub fn optimize_scenario_with_progress(
             (basic_to_json(&optimized), result)
         }
         "jovian" => {
-            let initial = load_jovian_params();
+            let initial = construct_jovian_params();
             let (optimized, result) = optimize_jovian_progress(&initial, max_evals, on_progress);
             (jovian_to_json(&optimized), result)
         }
@@ -1179,16 +1283,58 @@ mod tests {
     }
 
     #[test]
-    fn test_trajectory_gravity_integral_returns_finite() {
-        // Use the basic scenario for a simple pipeline test (body 2 = outer station)
+    fn test_build_far_transfer_system() {
+        let (system, _ship) = build_far_transfer_system(3.5);
+        assert_eq!(system.bodies.len(), 3);
+        let inhabited_count = system.bodies.iter().filter(|b| b.inhabited).count();
+        assert_eq!(inhabited_count, 2);
+    }
+
+    #[test]
+    fn test_backtrack_anomaly_identity() {
+        let star_mass = 1.989e30;
+        // At t=0, angle should remain 0
+        let a0 = backtrack_anomaly(2.0, 0.0, 0.0, star_mass);
+        assert!(a0.abs() < 1e-10);
+
+        // Known angle/time: backtrack and forward should recover the angle
+        let r_au = 3.0;
+        let r_m = r_au * AU;
+        let period = TAU * (r_m.powi(3) / (G * star_mass)).sqrt();
+        // After exactly one full period the angle should return to the original
+        let angle = 1.5;
+        let a1 = backtrack_anomaly(r_au, angle, period, star_mass);
+        assert!((a1 - angle).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_closest_approach_objective_finite() {
         let v = load_basic_params();
         let (system, ship) = build_basic_system(&v);
-        let config = PlannerConfig::default().for_transfer(&system, 1, 2);
+        let config = PlannerConfig::coverage().for_transfer(&system, 1, 2);
         let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config);
         assert!(!options.is_empty());
-        let score = trajectory_gravity_integral_from_option(&system, &options[0]);
+        let affordable: Vec<&TransferOption> = options.iter().collect();
+        let score = closest_approach_objective(&system, &affordable);
         assert!(score.is_finite());
         assert!(score > 0.0);
+    }
+
+    #[test]
+    fn test_construct_jovian_params_in_bounds() {
+        let params = construct_jovian_params();
+        assert_eq!(params.len(), JOVIAN_N_PARAMS);
+        let bounds = jovian_bounds();
+        for (i, (&p, &(lo, hi))) in params.iter().zip(bounds.iter()).enumerate() {
+            assert!(p >= lo && p <= hi, "param[{i}] = {p} not in [{lo}, {hi}]");
+        }
+    }
+
+    #[test]
+    fn test_construct_produces_valid_system() {
+        let params = construct_jovian_params();
+        let (system, _ship) = build_jovian_system(&params);
+        assert_eq!(system.bodies.len(), 4);
     }
 
     #[test]
