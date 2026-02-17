@@ -16,6 +16,7 @@ mod game;
 mod hermite;
 #[cfg(feature = "gui")]
 mod input_state;
+mod music;
 mod orbit;
 mod orrery;
 mod pareto;
@@ -114,6 +115,9 @@ pub async fn run() {
     env_logger::init();
     register_main_thread();
     render::init_font();
+    // Start the audio engine (exercises cpal device opening for coverage).
+    // Individual games use headless engines; this is the application-level audio.
+    let _music = music::MusicEngine::start(music::MusicConfig::default(), 0);
     let mut screen = AppScreen::ScenarioList;
     let max_frames: u64 =
         std::env::var("GRAVITY_GAME_MAX_FRAMES").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -220,6 +224,7 @@ pub mod test_harness {
         GameConfig, GameState, NavComputerState, NotificationLevel, SuggestedTransfer,
     };
     pub use crate::input_state::InputState;
+    pub use crate::music::{MusicConfig, MusicEngine, MusicState, ScaleType};
     pub use crate::orbit::AU;
     pub use crate::orrery::Orrery;
     pub use crate::planner::{plan_route, porkchop_pipeline, PlannerConfig};

@@ -2,6 +2,7 @@ use glam::DVec2;
 use log::debug;
 
 use crate::ephemeris::EphemerisCache;
+use crate::music::{MusicConfig, MusicEngine};
 use crate::orbit::AU;
 use crate::orrery::Orrery;
 use crate::planner::{self, PlannerConfig};
@@ -284,6 +285,8 @@ pub struct Game {
     /// Preview time for the time slider (nav computer).
     /// When set, body positions are drawn at this time instead of `self.time`.
     pub preview_time: Option<f64>,
+    /// Music engine for procedural soundtrack.
+    pub music: MusicEngine,
 }
 
 /// Pick a sensible time warp using logarithmic scaling.
@@ -443,7 +446,9 @@ impl Game {
             navcomputer: None,
             show_pause_menu: false,
             preview_time: None,
+            music: MusicEngine::headless(MusicConfig::default(), seed),
         };
+        game.init_music_voices();
         game.time_warp = game.default_time_warp();
         game
     }
@@ -498,7 +503,9 @@ impl Game {
             navcomputer: None,
             show_pause_menu: false,
             preview_time: None,
+            music: MusicEngine::headless(MusicConfig::default(), 0),
         };
+        game.init_music_voices();
         game.time_warp = game.default_time_warp();
         game
     }
@@ -506,6 +513,38 @@ impl Game {
     /// Push a notification with a given level and duration.
     pub fn notify(&mut self, msg: impl Into<String>, level: NotificationLevel, duration: f64) {
         self.notifications.push(Notification::new(msg, level, duration));
+    }
+
+    /// Initialize music voice data from the current solar system.
+    fn init_music_voices(&self) {
+        let bodies: Vec<(f64, f64)> = self
+            .system
+            .bodies
+            .iter()
+            .map(|b| {
+                let period = b.orbit.as_ref().map_or(0.0, |o| o.period);
+                (b.mass, period)
+            })
+            .collect();
+        if let Ok(mut state) = self.music.state.lock() {
+            state.init_voices(&bodies);
+        }
+    }
+
+    /// Update music spatial mixing based on current player/body positions.
+    pub fn update_music(&self) {
+        let player_pos = self.ship_position();
+        let player_vel = self.ship_velocity();
+        let body_positions: Vec<(DVec2, DVec2)> = (0..self.system.bodies.len())
+            .map(|i| {
+                let pos = self.timeline.body_position(i, self.time);
+                let vel = self.timeline.body_velocity(i, self.time);
+                (pos, vel)
+            })
+            .collect();
+        if let Ok(mut state) = self.music.state.lock() {
+            state.update_spatial(player_pos, player_vel, &body_positions);
+        }
     }
 
     /// Default time warp: 1 orbit of the docked body ≈ 60 real seconds.
@@ -519,6 +558,7 @@ impl Game {
     /// Panics if a transit arrival's trajectory endpoint is far from the destination body.
     pub fn update(&mut self, dt: f64) {
         self.camera.update(dt);
+        self.update_music();
 
         // Poll background workers (always, even when paused)
         self.poll_destination_worker();
@@ -930,6 +970,27 @@ impl Game {
             _ => self
                 .docked_at
                 .map_or(DVec2::ZERO, |idx| self.timeline.body_position(idx, self.time)),
+        }
+    }
+
+    /// Approximate ship velocity for music Doppler calculations.
+    pub fn ship_velocity(&self) -> DVec2 {
+        match &self.state {
+            GameState::InTransit { from, ref transfer, elapsed, .. } => {
+                if *elapsed < 0.0 {
+                    self.timeline.body_velocity(*from, self.time)
+                } else {
+                    // Approximate from trajectory: finite difference
+                    let frac = (*elapsed / transfer.travel_time).clamp(0.0, 1.0);
+                    let dt = 60.0 / transfer.travel_time; // 1-minute step
+                    let p0 = transfer.trajectory.position_at((frac - dt).max(0.0));
+                    let p1 = transfer.trajectory.position_at((frac + dt).min(1.0));
+                    (p1 - p0) / (2.0 * 60.0)
+                }
+            }
+            _ => self
+                .docked_at
+                .map_or(DVec2::ZERO, |idx| self.timeline.body_velocity(idx, self.time)),
         }
     }
 
