@@ -309,12 +309,16 @@ async fn main() {
 
                         // Launch transfer
                         game.launch_transfer();
+                        // Pause to prevent update() from advancing elapsed or
+                        // triggering the arrival assertion.
+                        game.paused = true;
 
                         let n_frames: usize = 120;
                         if let GameState::InTransit { ref transfer, .. } = game.state {
                             let total_time = transfer.travel_time;
                             for f in 0..n_frames {
-                                let frac = f as f64 / (n_frames - 1).max(1) as f64;
+                                // Cap at 95% to avoid the arrival teleport guard
+                                let frac = f as f64 / (n_frames - 1).max(1) as f64 * 0.95;
                                 if let GameState::InTransit { ref mut elapsed, .. } = game.state {
                                     *elapsed = total_time * frac;
                                 }
@@ -326,6 +330,7 @@ async fn main() {
                         }
 
                         // Reset to docked
+                        game.paused = false;
                         game.docked_at = Some(a);
                         game.state = GameState::Docked;
                     }

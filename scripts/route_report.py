@@ -166,7 +166,9 @@ def run_charts(survey_data: dict, output_dir: Path) -> list[Path]:
     viz_script = SCRIPTS_DIR / "route_viz.py"
 
     for i, route in enumerate(routes):
-        label = f"{route['from_name']}_to_{route['to_name']}"
+        from_norm = route['from_name'].replace(' ', '_').lower()
+        to_norm = route['to_name'].replace(' ', '_').lower()
+        label = f"{from_norm}_to_{to_norm}"
 
         # Pork chop
         porkchop_path = output_dir / f"chart_porkchop_{label}.png"
