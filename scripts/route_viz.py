@@ -43,10 +43,15 @@ DARK_THEME = {
 }
 
 
+def load_survey(json_path: str) -> dict:
+    """Load the full survey JSON."""
+    with open(json_path) as f:
+        return json.load(f)
+
+
 def load_route(json_path: str, route_index: int) -> dict:
     """Load a specific route from survey JSON."""
-    with open(json_path) as f:
-        data = json.load(f)
+    data = load_survey(json_path)
     routes = data["routes"]
     if route_index >= len(routes):
         print(f"Route index {route_index} out of range (have {len(routes)})", file=sys.stderr)
@@ -113,15 +118,22 @@ def plot_pork_chop(route: dict, output: str) -> None:
         print(f"  Saved: {output}")
 
 
-def plot_pareto(route: dict, output: str) -> None:
-    """Generate a fuel-vs-time scatter with Pareto frontier line."""
-    transfers = route.get("all_transfers", [])
-    if not transfers:
+def plot_pareto(route: dict, output: str, fuel_capacity: float = 0) -> None:
+    """Generate a fuel-vs-time scatter with Pareto frontier line.
+
+    Uses `direct_transfers` (full porkchop_pipeline Pareto frontier) as the
+    primary data source, overlaying `slingshot_transfers` separately.
+    """
+    direct_transfers = route.get("direct_transfers", [])
+    slingshot_transfers = route.get("slingshot_transfers", [])
+    combined = list(direct_transfers) + list(slingshot_transfers)
+
+    if not combined:
         print("No transfer data", file=sys.stderr)
         return
 
-    fuels = np.array([t["fuel_required"] for t in transfers])
-    times = np.array([t["travel_time"] for t in transfers]) / 86400.0  # days
+    fuels = np.array([t["fuel_required"] for t in combined])
+    times = np.array([t["travel_time"] for t in combined]) / 86400.0  # days
 
     # Compute Pareto frontier
     sorted_idx = np.argsort(fuels)
@@ -134,8 +146,8 @@ def plot_pareto(route: dict, output: str) -> None:
             pareto_fuel.append(fuels[idx])
             pareto_time.append(times[idx])
 
-    affordable = np.array([t.get("affordable", True) for t in transfers])
-    via = np.array([len(t.get("via_bodies", [])) > 0 for t in transfers])
+    affordable = np.array([t.get("affordable", True) for t in combined])
+    via = np.array([len(t.get("via_bodies", [])) > 0 for t in combined])
 
     with plt.rc_context(DARK_THEME):
         fig, ax = plt.subplots(figsize=(10, 6))
@@ -169,6 +181,13 @@ def plot_pareto(route: dict, output: str) -> None:
                 color="#00ff88", linewidth=2, alpha=0.8, label="Pareto frontier",
             )
 
+        # Ship fuel capacity line
+        if fuel_capacity > 0:
+            ax.axhline(
+                y=fuel_capacity, color="#ff4444", linestyle="--", alpha=0.6,
+                label=f"Fuel capacity ({fuel_capacity:.0f} kg)",
+            )
+
         ax.set_xlabel("Travel Time (days)")
         ax.set_ylabel("Fuel Required (kg)")
         ax.set_title(
@@ -200,7 +219,9 @@ def main() -> int:
     if cmd == "porkchop":
         plot_pork_chop(route, output)
     elif cmd == "pareto":
-        plot_pareto(route, output)
+        survey = load_survey(json_path)
+        fuel_cap = survey.get("ship", {}).get("fuel_capacity", 0)
+        plot_pareto(route, output, fuel_capacity=fuel_cap)
     else:
         print(f"Unknown command: {cmd}", file=sys.stderr)
         return 1

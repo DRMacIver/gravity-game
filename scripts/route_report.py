@@ -238,7 +238,12 @@ def assemble_videos(output_dir: Path) -> list[Path]:
 # AI analysis
 # ---------------------------------------------------------------------------
 def analyze_with_claude(survey_data: dict, scenario: str) -> dict:
-    """Use Claude to generate per-route-pair narrative analysis."""
+    """Use Claude to generate per-route-pair narrative analysis.
+
+    Provides the AI with rich quantitative context including Pareto shape
+    analysis, slingshot data, and orbital geometry so it can explain
+    unusual features (linear frontiers, missing slingshots, etc.).
+    """
     try:
         import anthropic
     except ImportError:
@@ -253,6 +258,13 @@ def analyze_with_claude(survey_data: dict, scenario: str) -> dict:
     bodies = survey_data.get("bodies", [])
     au = survey_data.get("au", 1.496e11)
 
+    # Compute max delta-v for context
+    fuel_cap = ship.get("fuel_capacity", ship.get("fuel", 2000))
+    ve = ship.get("exhaust_velocity", 0)
+    dry = ship.get("dry_mass", 0)
+    wet = dry + fuel_cap
+    max_dv = ve * math.log(wet / dry) if dry > 0 and wet > dry else 0
+
     # Build rich context for the AI
     body_desc = []
     for b in bodies:
@@ -264,13 +276,25 @@ def analyze_with_claude(survey_data: dict, scenario: str) -> dict:
     route_details = []
     for route in routes:
         direct = route.get("direct_transfers", [])
+        slingshots = route.get("slingshot_transfers", [])
         all_t = route.get("all_transfers", [])
-        slingshots = [t for t in all_t if t.get("via_bodies")]
-        affordable = [t for t in all_t if t.get("affordable")]
+        cheapest_direct_fuel = route.get("cheapest_direct_fuel", -1)
+
+        # Merge for comprehensive affordable list
+        combined = list(direct)
+        for t in all_t:
+            is_dup = any(
+                abs(t["fuel_required"] - d["fuel_required"]) < 1.0
+                and abs(t["travel_time"] - d["travel_time"]) < 3600
+                for d in combined
+            )
+            if not is_dup:
+                combined.append(t)
+        affordable = [t for t in combined if t.get("affordable")]
 
         lines = [f"\n{route['from_name']} -> {route['to_name']}:"]
-        lines.append(f"  Direct: {len(direct)}, Slingshot: {len(slingshots)}, "
-                     f"Affordable: {len(affordable)}/{len(all_t)}")
+        lines.append(f"  Direct options: {len(direct)}")
+        lines.append(f"  Slingshot options: {len(slingshots)}")
 
         if affordable:
             cheapest = min(affordable, key=lambda t: t["fuel_required"])
@@ -284,49 +308,83 @@ def analyze_with_claude(survey_data: dict, scenario: str) -> dict:
                 f"{fastest['delta_v']:.0f} m/s dv, "
                 f"{fastest['travel_time']/86400:.0f} days")
 
-            if len(affordable) >= 3:
-                fuel_range = max(t["fuel_required"] for t in affordable) - cheapest["fuel_required"]
-                time_range = (max(t["travel_time"] for t in affordable)
-                              - fastest["travel_time"]) / 86400
-                lines.append(f"  Fuel spread: {fuel_range:.0f} kg, "
-                             f"Time spread: {time_range:.0f} days")
+        # Pareto shape analysis
+        pa = analyze_pareto_shape(affordable)
+        if pa["n_frontier"] >= 3:
+            lines.append(f"  Pareto frontier: {pa['n_frontier']} points, "
+                         f"R²={pa['linearity']:.3f}")
+            if pa["marginal_rates"]:
+                min_rate = min(r["kg_per_day_saved"] for r in pa["marginal_rates"])
+                max_rate = max(r["kg_per_day_saved"] for r in pa["marginal_rates"]
+                               if r["kg_per_day_saved"] < 1e6)
+                lines.append(f"  Marginal cost: {min_rate:.1f} to "
+                             f"{max_rate:.1f} kg/day saved")
+            if pa["elbows"]:
+                lines.append(f"  Elbows at frontier points: {pa['elbows']}")
+            lines.append(f"  Departure window spread: "
+                         f"{pa['departure_window_spread']:.0f} days")
+            if pa["linearity"] > 0.98:
+                lines.append("  *** FRONTIER IS VERY LINEAR — investigate why ***")
 
+        # Slingshot details
         if slingshots:
-            for s in slingshots[:3]:
+            for s in slingshots[:5]:
                 via = ", ".join(str(v) for v in s["via_bodies"])
+                dominated = ""
+                if cheapest_direct_fuel > 0:
+                    if s["fuel_required"] > cheapest_direct_fuel:
+                        dominated = f" (dominated: +{s['fuel_required']-cheapest_direct_fuel:.0f} kg vs best direct)"
+                    else:
+                        dominated = f" (saves {cheapest_direct_fuel-s['fuel_required']:.0f} kg vs best direct)"
                 lines.append(
                     f"  Slingshot via [{via}]: "
                     f"{s['fuel_required']:.0f} kg, "
-                    f"{s['travel_time']/86400:.0f} days")
+                    f"{s['travel_time']/86400:.0f} days"
+                    f"{dominated}")
+        elif not slingshots:
+            flyby_bodies = [b for b in bodies
+                            if not b.get("inhabited")
+                            and b.get("type") not in ("Star",)]
+            if flyby_bodies:
+                names = ", ".join(b["name"] for b in flyby_bodies)
+                lines.append(f"  No slingshots found despite flyby candidates: {names}")
+            else:
+                lines.append("  No slingshots (no suitable flyby bodies)")
 
         route_details.append("\n".join(lines))
 
-    prompt = f"""You are a spaceflight analyst writing a report about transfer routes in a game with realistic orbital mechanics (N-body simulation, Lambert solver, gravity assists).
+    prompt = f"""You are a spaceflight dynamics analyst writing a technical report about transfer routes in a game with realistic orbital mechanics (REBOUND N-body simulation, Lambert solver, gravity assists).
 
 SYSTEM:
-  Ship: {ship.get('fuel_capacity', 0):.0f} kg fuel capacity, \
-{ship.get('exhaust_velocity', 0):.0f} m/s exhaust velocity, \
-{ship.get('dry_mass', 0):.0f} kg dry mass
+  Ship: {fuel_cap:.0f} kg fuel capacity, {ve:.0f} m/s exhaust velocity, \
+{dry:.0f} kg dry mass, max Δv = {max_dv:.0f} m/s
   Bodies:
 {chr(10).join(body_desc)}
 
-ROUTES:
+ROUTE DATA:
 {"".join(route_details)}
 
-Write a JSON object with these keys. Each value should be a string of 3-6 sentences of insightful analysis. Do NOT repeat raw numbers — interpret them. Explain what they MEAN for a pilot planning trips in this system.
+Your job is to INVESTIGATE and EXPLAIN the data. Focus on:
+1. Why does the Pareto frontier have the shape it does? If it's linear (high R²), explain what physical mechanism causes that (e.g., single synodic window, varying TOF within one family).
+2. If there are elbows, what do they mean? (Different transfer families, window transitions)
+3. Why do/don't slingshots help? Compare their costs to direct transfers.
+4. What does the departure window spread tell us about timing sensitivity?
+
+Write a JSON object with these keys. Each value should be 3-8 sentences of PHYSICS EXPLANATION. Don't repeat numbers — explain what causes them.
 
 Required keys:
-- "system_overview": Describe the system layout, relative distances, and what that means for navigation. What makes this system interesting or challenging?
-- "route_<from>_to_<to>": One key per route pair (use lowercase, underscores). Analyze the fuel/time tradeoff, compare cheapest vs fastest, note if slingshots help, and explain WHY the physics creates these options.
-- "pareto_insight": What does the Pareto frontier tell us about diminishing returns? Where's the sweet spot?
-- "physics_notes": What orbital mechanics principles are visible in the data? Hohmann-like transfers, Oberth effect, synodic windows, gravity assists?
+- "system_overview": System geometry, what makes navigation interesting/challenging
+- "route_<from>_to_<to>": Per-route analysis (use lowercase, underscores). EXPLAIN the Pareto shape — if it's linear, WHY? If slingshots are dominated, WHY? What orbital mechanics principles drive the tradeoffs?
+- "pareto_<from>_to_<to>": Per-route Pareto frontier explanation. Investigate the shape: linearity, elbows, marginal rates. What does the frontier shape tell us about the underlying orbital mechanics?
+- "slingshot_<from>_to_<to>": Per-route slingshot analysis. If none found, explain why. If dominated, explain why direct transfers win.
+- "physics_notes": Overall orbital mechanics principles visible in this system
 
 Use route key names like "route_inner_station_to_outer_station" matching the body names."""
 
     try:
         response = client.messages.create(
             model="claude-sonnet-4-5-20250929",
-            max_tokens=4000,
+            max_tokens=6000,
             messages=[{"role": "user", "content": prompt}],
         )
         text = response.content[0].text
@@ -365,14 +423,19 @@ def format_fuel_pct(fuel_kg: float, capacity: float) -> str:
 
 
 def route_summary_prose(route: dict, ship: dict, au: float) -> str:
-    """Generate data-driven prose summarizing a route pair."""
+    """Generate data-driven prose summarizing a route pair.
+
+    Uses direct_transfers (full porkchop Pareto frontier) as primary source
+    for statistics, supplemented by slingshot_transfers.
+    """
     from_name = route["from_name"]
     to_name = route["to_name"]
     direct = route.get("direct_transfers", [])
-    all_t = route.get("all_transfers", [])
-    slingshots = [t for t in all_t if t.get("via_bodies")]
-    affordable = [t for t in all_t if t.get("affordable")]
-    unaffordable = [t for t in all_t if not t.get("affordable")]
+    slingshots = route.get("slingshot_transfers", [])
+    # Merge direct + slingshot for comprehensive view
+    combined = list(direct) + list(slingshots)
+    affordable = [t for t in combined if t.get("affordable")]
+    unaffordable = [t for t in combined if not t.get("affordable")]
     fuel_cap = ship.get("fuel_capacity", ship.get("fuel", 2000))
 
     parts = []
@@ -422,31 +485,14 @@ def route_summary_prose(route: dict, ship: dict, au: float) -> str:
             f"to save <span class='stat'>{format_days(time_diff)}</span>.</p>"
         )
 
-    # Slingshot analysis
+    # Slingshot summary (details in dedicated section below)
     if slingshots:
-        affordable_sling = [s for s in slingshots if s.get("affordable")]
         parts.append(
             f"<p><span class='stat'>{len(slingshots)} gravity-assist</span> "
-            f"trajectory{'ies' if len(slingshots) != 1 else 'y'} "
-            f"{'were' if len(slingshots) != 1 else 'was'} found"
+            f"trajector{'ies' if len(slingshots) != 1 else 'y'} "
+            f"{'were' if len(slingshots) != 1 else 'was'} also found "
+            f"(see Gravity Assists section below).</p>"
         )
-        if affordable_sling:
-            best_sling = min(affordable_sling, key=lambda t: t["fuel_required"])
-            if best_sling["fuel_required"] < cheapest["fuel_required"]:
-                saving = cheapest["fuel_required"] - best_sling["fuel_required"]
-                parts[-1] += (
-                    f", with the best saving <span class='good'>{saving:.0f} kg</span> "
-                    f"compared to the cheapest direct transfer"
-                )
-            else:
-                extra = best_sling["fuel_required"] - cheapest["fuel_required"]
-                parts[-1] += (
-                    f", though none beat the cheapest direct transfer "
-                    f"(the best slingshot costs {extra:.0f} kg more)"
-                )
-        else:
-            parts[-1] += ", but none are affordable with the current fuel capacity"
-        parts[-1] += ".</p>"
 
     return "\n".join(parts)
 
@@ -466,10 +512,84 @@ def transfer_option_caption(t: dict, idx: int, ship: dict) -> str:
     )
 
 
+def analyze_pareto_shape(transfers: list[dict]) -> dict:
+    """Analyze the shape of the Pareto frontier to explain its characteristics.
+
+    Returns a dict with:
+      - linearity: R^2 of linear fit (>0.98 = suspiciously linear)
+      - segments: list of (start_idx, end_idx, slope_kg_per_day) for linear segments
+      - elbows: indices where slope changes significantly
+      - marginal_rates: list of (fuel_delta, time_delta, kg_per_day_saved) between adjacent points
+      - departure_window_spread: how much departure times vary across the frontier
+    """
+    if len(transfers) < 3:
+        return {"linearity": 0, "segments": [], "elbows": [], "marginal_rates": [],
+                "departure_window_spread": 0}
+
+    # Sort by fuel (ascending) and extract Pareto frontier
+    sorted_t = sorted(transfers, key=lambda t: t["fuel_required"])
+    frontier = []
+    min_time = float("inf")
+    for t in sorted_t:
+        if t["travel_time"] < min_time:
+            min_time = t["travel_time"]
+            frontier.append(t)
+
+    if len(frontier) < 3:
+        return {"linearity": 0, "segments": [], "elbows": [], "marginal_rates": [],
+                "departure_window_spread": 0}
+
+    fuels = [t["fuel_required"] for t in frontier]
+    times = [t["travel_time"] / 86400 for t in frontier]  # days
+
+    # Linear regression R^2
+    n = len(fuels)
+    mean_f = sum(fuels) / n
+    mean_t = sum(times) / n
+    ss_ft = sum((f - mean_f) * (t - mean_t) for f, t in zip(fuels, times))
+    ss_ff = sum((f - mean_f) ** 2 for f in fuels)
+    ss_tt = sum((t - mean_t) ** 2 for t in times)
+    r_squared = (ss_ft ** 2) / (ss_ff * ss_tt) if ss_ff > 0 and ss_tt > 0 else 0
+
+    # Marginal rates between adjacent frontier points
+    marginal_rates = []
+    for i in range(1, len(frontier)):
+        df = fuels[i] - fuels[i - 1]
+        dt = times[i - 1] - times[i]  # positive = time saved
+        rate = df / dt if dt > 0 else float("inf")
+        marginal_rates.append({
+            "fuel_delta": df,
+            "time_delta_days": dt,
+            "kg_per_day_saved": rate,
+        })
+
+    # Detect elbows: where marginal rate changes by >2x
+    elbows = []
+    for i in range(1, len(marginal_rates)):
+        r1 = marginal_rates[i - 1]["kg_per_day_saved"]
+        r2 = marginal_rates[i]["kg_per_day_saved"]
+        if r1 > 0 and r2 > 0 and (r2 / r1 > 2 or r1 / r2 > 2):
+            elbows.append(i)
+
+    # Departure window spread (do all transfers depart at similar times?)
+    wait_times = [t.get("wait_time", 0) for t in frontier]
+    dep_spread_days = (max(wait_times) - min(wait_times)) / 86400 if wait_times else 0
+
+    return {
+        "linearity": r_squared,
+        "n_frontier": len(frontier),
+        "segments": [],  # could add piecewise linear fit later
+        "elbows": elbows,
+        "marginal_rates": marginal_rates,
+        "departure_window_spread": dep_spread_days,
+    }
+
+
 def pareto_prose(route: dict, ship: dict) -> str:
     """Generate prose explaining the Pareto frontier for a route."""
-    all_t = route.get("all_transfers", [])
-    affordable = [t for t in all_t if t.get("affordable")]
+    direct = route.get("direct_transfers", [])
+    slingshots = route.get("slingshot_transfers", [])
+    affordable = [t for t in direct + slingshots if t.get("affordable")]
     if len(affordable) < 2:
         return ""
 
@@ -481,16 +601,8 @@ def pareto_prose(route: dict, ship: dict) -> str:
     fuel_range = most_expensive["fuel_required"] - cheapest["fuel_required"]
     time_range = abs(cheapest["travel_time"] - most_expensive["travel_time"])
 
-    # Find the "knee" — biggest time improvement per unit fuel
-    best_ratio_text = ""
-    if len(sorted_by_fuel) >= 3:
-        mid = sorted_by_fuel[len(sorted_by_fuel) // 2]
-        best_ratio_text = (
-            f" A mid-range option at {format_fuel_pct(mid['fuel_required'], fuel_cap)} "
-            f"and {format_days(mid['travel_time'])} offers a reasonable compromise."
-        )
-
-    return (
+    parts = []
+    parts.append(
         f"<p>The Pareto frontier spans from "
         f"{format_fuel_pct(cheapest['fuel_required'], fuel_cap)} "
         f"({format_days(cheapest['travel_time'])}) to "
@@ -498,9 +610,197 @@ def pareto_prose(route: dict, ship: dict) -> str:
         f"({format_days(most_expensive['travel_time'])}). "
         f"Across the frontier, spending an additional "
         f"<span class='stat'>{fuel_range:.0f} kg</span> of fuel "
-        f"changes travel time by <span class='stat'>{format_days(time_range)}</span>."
-        f"{best_ratio_text}</p>"
+        f"changes travel time by <span class='stat'>{format_days(time_range)}</span>.</p>"
     )
+
+    # Pareto shape analysis
+    analysis = analyze_pareto_shape(affordable)
+
+    if analysis["n_frontier"] >= 3:
+        # Report marginal rates
+        rates = analysis["marginal_rates"]
+        if rates:
+            cheapest_rate = min(rates, key=lambda r: r["kg_per_day_saved"])
+            most_expensive_rate = max(
+                (r for r in rates if r["kg_per_day_saved"] < 1e6),
+                key=lambda r: r["kg_per_day_saved"],
+                default=None,
+            )
+
+            if (most_expensive_rate
+                    and most_expensive_rate is not cheapest_rate
+                    and most_expensive_rate["kg_per_day_saved"]
+                    > cheapest_rate["kg_per_day_saved"] * 1.5):
+                parts.append(
+                    f"<p>The marginal cost of speed varies significantly: "
+                    f"at the efficient end, each extra day saved costs "
+                    f"<span class='stat'>{cheapest_rate['kg_per_day_saved']:.1f} kg/day</span>"
+                    f", but near the fast end it rises to "
+                    f"<span class='warn'>{most_expensive_rate['kg_per_day_saved']:.1f} kg/day</span>"
+                    f".</p>"
+                )
+            else:
+                avg_rate = cheapest_rate["kg_per_day_saved"]
+                parts.append(
+                    f"<p>The marginal cost of speed is relatively uniform "
+                    f"at roughly <span class='stat'>{avg_rate:.1f} kg/day</span> "
+                    f"saved across the frontier.</p>"
+                )
+
+        # Report linearity
+        r2 = analysis["linearity"]
+        if r2 > 0.98:
+            dep_spread = analysis["departure_window_spread"]
+            parts.append(
+                f"<p>The frontier is notably linear (R\u00b2={r2:.3f}). "
+            )
+            if dep_spread < 60:
+                parts[-1] += (
+                    f"All frontier transfers depart within a {dep_spread:.0f}-day window, "
+                    f"confirming they belong to a single transfer family varying only "
+                    f"in departure/arrival timing within one synodic window."
+                )
+            else:
+                parts[-1] += (
+                    f"Despite a wide departure spread ({dep_spread:.0f} days), the "
+                    f"fuel-time relationship remains nearly linear. This suggests "
+                    f"the Tsiolkovsky equation's exponential fuel cost maps almost "
+                    f"linearly across this Pareto region, or that different departure "
+                    f"windows happen to offer similarly-priced tradeoffs."
+                )
+            parts[-1] += "</p>"
+
+        # Report elbows
+        if analysis["elbows"]:
+            parts.append(
+                f"<p>The frontier shows <span class='stat'>"
+                f"{len(analysis['elbows'])} elbow(s)</span> "
+                f"where the marginal fuel cost changes sharply, indicating "
+                f"transitions between different transfer families or "
+                f"departure windows.</p>"
+            )
+
+    # Mid-range recommendation
+    if len(sorted_by_fuel) >= 3:
+        mid = sorted_by_fuel[len(sorted_by_fuel) // 2]
+        parts.append(
+            f"<p>A mid-range option at {format_fuel_pct(mid['fuel_required'], fuel_cap)} "
+            f"and {format_days(mid['travel_time'])} offers a reasonable compromise.</p>"
+        )
+
+    return "\n".join(parts)
+
+
+def slingshot_prose(route: dict, ship: dict, bodies: list[dict]) -> str:
+    """Generate prose analyzing slingshot transfers for a route.
+
+    Uses 'slingshot_transfers' (separate from direct) from the survey.
+    Explains WHY they are or aren't competitive with direct transfers.
+    """
+    slingshots = route.get("slingshot_transfers", [])
+    direct = route.get("direct_transfers", [])
+    cheapest_direct_fuel = route.get("cheapest_direct_fuel", -1)
+    fuel_cap = ship.get("fuel_capacity", ship.get("fuel", 2000))
+    from_name = route["from_name"]
+    to_name = route["to_name"]
+
+    parts = []
+
+    if not slingshots:
+        # Explain why no slingshots exist
+        parts.append(
+            f"<p>No gravity-assist trajectories were found from "
+            f"{from_name} to {to_name}.</p>"
+        )
+        # Try to explain why based on system geometry
+        flyby_bodies = [b for b in bodies
+                        if not b.get("inhabited")
+                        and b.get("type") not in ("Star",)]
+        if not flyby_bodies:
+            parts.append(
+                "<p>This is expected: there are no intermediate bodies "
+                "(gas giants, ice giants) in the system whose gravity "
+                "could meaningfully deflect the ship's trajectory.</p>"
+            )
+        else:
+            names = ", ".join(b["name"] for b in flyby_bodies)
+            parts.append(
+                f"<p>Despite the presence of {names}, the planner's "
+                f"quasi-random search did not find flyby geometries "
+                f"that produce competitive trajectories. This can happen "
+                f"when the flyby body's orbit doesn't cross the "
+                f"transfer corridor at the right time, or when the "
+                f"ship's maximum \u0394v is already sufficient for "
+                f"efficient direct transfers.</p>"
+            )
+        return "\n".join(parts)
+
+    affordable_sling = [s for s in slingshots if s.get("affordable")]
+    unaffordable_sling = [s for s in slingshots if not s.get("affordable")]
+
+    parts.append(
+        f"<p>The planner found <span class='stat'>{len(slingshots)}</span> "
+        f"gravity-assist trajector{'ies' if len(slingshots) != 1 else 'y'}"
+    )
+    if affordable_sling:
+        parts[-1] += (
+            f", of which <span class='stat'>{len(affordable_sling)}</span> "
+            f"{'are' if len(affordable_sling) != 1 else 'is'} affordable"
+        )
+    parts[-1] += ".</p>"
+
+    # Compare best slingshot to best direct
+    if cheapest_direct_fuel > 0:
+        if affordable_sling:
+            best = min(affordable_sling, key=lambda t: t["fuel_required"])
+            if best["fuel_required"] < cheapest_direct_fuel:
+                saving = cheapest_direct_fuel - best["fuel_required"]
+                parts.append(
+                    f"<p class='good'>The best gravity-assist saves "
+                    f"<span class='stat'>{saving:.0f} kg ({saving/fuel_cap*100:.0f}%)</span> "
+                    f"of fuel compared to the cheapest direct transfer, "
+                    f"at the cost of {format_days(best['travel_time'])} travel time. "
+                    f"This demonstrates a genuine advantage from the flyby.</p>"
+                )
+            else:
+                extra = best["fuel_required"] - cheapest_direct_fuel
+                time_diff = best["travel_time"] - min(
+                    (d["travel_time"] for d in direct if d.get("affordable")),
+                    default=best["travel_time"])
+                parts.append(
+                    f"<p>The best slingshot costs <span class='warn'>{extra:.0f} kg more</span> "
+                    f"than the cheapest direct transfer. "
+                )
+                if time_diff < 0:
+                    parts[-1] += (
+                        f"However, it arrives {format_days(abs(time_diff))} faster, "
+                        f"so there may be a speed advantage in specific time windows."
+                    )
+                else:
+                    parts[-1] += (
+                        "The gravity assist does not provide a clear benefit here. "
+                        "This is often because the direct Hohmann-like transfers are "
+                        "already near-optimal for the given orbital geometry, and the "
+                        "extra path length through the flyby body adds more cost than "
+                        "the gravity assist saves."
+                    )
+                parts[-1] += "</p>"
+        elif unaffordable_sling:
+            cheapest_sling = min(unaffordable_sling, key=lambda t: t["fuel_required"])
+            over = cheapest_sling["fuel_required"] - fuel_cap
+            parts.append(
+                f"<p class='warn'>All slingshot options exceed the ship's fuel capacity. "
+                f"The cheapest requires {format_fuel_pct(cheapest_sling['fuel_required'], fuel_cap)}, "
+                f"which is <span class='warn'>{over:.0f} kg over budget</span>. "
+                f"A ship upgrade (larger fuel tank or higher exhaust velocity) "
+                f"would be needed to use these routes.</p>"
+            )
+
+    # Table of slingshots
+    if slingshots:
+        parts.append(build_transfer_table(slingshots, ship))
+
+    return "\n".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -673,9 +973,9 @@ def build_html(
         label = f"{from_name.replace(' ', '_').lower()}_to_{to_name.replace(' ', '_').lower()}"
 
         direct = route.get("direct_transfers", [])
-        all_transfers = route.get("all_transfers", [])
-        slingshots = [t for t in all_transfers if t.get("via_bodies")]
-        affordable = [t for t in all_transfers if t.get("affordable")]
+        slingshots = route.get("slingshot_transfers", [])
+        combined = list(direct) + list(slingshots)
+        affordable = [t for t in combined if t.get("affordable")]
 
         html += "<div class='route-pair'>\n"
         html += f"<h2>{from_name} \u2192 {to_name}</h2>\n"
@@ -708,15 +1008,6 @@ def build_html(
         if direct:
             html += "<h3>Direct Transfers</h3>\n"
             html += build_transfer_table(direct, ship)
-
-        if slingshots:
-            html += "<h3>Gravity-Assist Transfers</h3>\n"
-            html += (
-                "<p>These trajectories use close flybys of intermediate bodies to "
-                "bend the ship's path, potentially reducing fuel cost at the expense "
-                "of longer travel times.</p>\n"
-            )
-            html += build_transfer_table(slingshots, ship)
 
         # ----- Rendered Transfer Views -----
         transfer_imgs = sorted(output_dir.glob(f"transfer_{label}_*.png"))
@@ -778,9 +1069,19 @@ def build_html(
                     "where no other transfer is both cheaper AND faster.</p>\n"
                 )
 
-        # AI pareto insight (show per route)
-        if analysis.get("pareto_insight") and ri == len(routes) - 1:
-            html += f"<div class='panel narrative'><p>{analysis['pareto_insight']}</p></div>\n"
+        # AI pareto insight (per-route)
+        pareto_key = f"pareto_{label}"
+        if analysis.get(pareto_key):
+            html += f"<div class='panel narrative'><p>{analysis[pareto_key]}</p></div>\n"
+
+        # ----- Gravity Assists -----
+        html += "<h3>Gravity Assists</h3>\n"
+        html += slingshot_prose(route, ship, bodies)
+
+        # AI slingshot analysis
+        slingshot_key = f"slingshot_{label}"
+        if analysis.get(slingshot_key):
+            html += f"<div class='panel narrative'><p>{analysis[slingshot_key]}</p></div>\n"
 
         html += "</div>\n"  # close route-pair
 

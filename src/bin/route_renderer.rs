@@ -197,27 +197,37 @@ fn parse_args() -> Args {
     Args { scenario, output_dir, effort }
 }
 
+/// Effort levels for offline rendering — matches `route_survey` effort levels.
+/// Much higher than the in-game planner's real-time defaults.
 fn make_config(effort: &str) -> PlannerConfig {
     match effort {
         "high" => PlannerConfig {
-            n_depart: 50,
-            n_arrive: 50,
-            n_single_flyby: 5000,
-            n_double_flyby: 2000,
-            n_refine: 10,
-            n_display: 10,
-            ..PlannerConfig::default()
-        },
-        "extreme" => PlannerConfig {
             n_depart: 100,
             n_arrive: 100,
-            n_single_flyby: 10_000,
-            n_double_flyby: 5000,
-            n_refine: 20,
+            n_single_flyby: 20_000,
+            n_double_flyby: 10_000,
+            n_refine: 30,
             n_display: 20,
             ..PlannerConfig::default()
         },
-        _ => PlannerConfig::default(),
+        "extreme" => PlannerConfig {
+            n_depart: 200,
+            n_arrive: 200,
+            n_single_flyby: 50_000,
+            n_double_flyby: 25_000,
+            n_refine: 50,
+            n_display: 30,
+            ..PlannerConfig::default()
+        },
+        _ => PlannerConfig {
+            n_depart: 50,
+            n_arrive: 50,
+            n_single_flyby: 10_000,
+            n_double_flyby: 5000,
+            n_refine: 15,
+            n_display: 15,
+            ..PlannerConfig::default()
+        },
     }
 }
 
@@ -431,19 +441,22 @@ mod tests {
     #[test]
     fn test_make_config_normal() {
         let c = make_config("normal");
-        assert_eq!(c.n_depart, 20);
+        assert_eq!(c.n_depart, 50);
+        assert_eq!(c.n_single_flyby, 10_000);
     }
 
     #[test]
     fn test_make_config_high() {
         let c = make_config("high");
-        assert_eq!(c.n_depart, 50);
+        assert_eq!(c.n_depart, 100);
+        assert_eq!(c.n_single_flyby, 20_000);
     }
 
     #[test]
     fn test_make_config_extreme() {
         let c = make_config("extreme");
-        assert_eq!(c.n_depart, 100);
+        assert_eq!(c.n_depart, 200);
+        assert_eq!(c.n_single_flyby, 50_000);
     }
 
     #[test]

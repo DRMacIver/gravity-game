@@ -68,16 +68,49 @@ impl PlannerConfig {
 
     /// Adjust horizon to cover the Hohmann transfer time for a given pair.
     ///
-    /// Sets `horizon` to at least `3 × hohmann_time` (so the slingshot
-    /// sampler can explore leg-1 + SOI + leg-2 combinations), clamped
-    /// to a maximum of 30 years.
+    /// Sets `horizon` to at least `3 × hohmann_time` for direct transfers,
+    /// and also considers slingshot legs via intermediate bodies. A flyby
+    /// via a body between `from` and `to` can have total Hohmann time
+    /// exceeding the direct Hohmann time, so the horizon must accommodate
+    /// the worst-case `3 × (leg1_hohmann + leg2_hohmann)`.
     #[must_use]
     pub fn for_transfer(mut self, system: &SolarSystem, from_idx: usize, to_idx: usize) -> Self {
         let r1 = system.approx_star_distance(from_idx).max(1.0);
         let r2 = system.approx_star_distance(to_idx).max(1.0);
-        let a = (r1 + r2) / 2.0;
-        let hohmann = std::f64::consts::PI * (a.powi(3) / (G * system.star_mass)).sqrt();
-        let min_horizon = hohmann * 3.0;
+        let mu = G * system.star_mass;
+        let direct_hohmann = PI * (((r1 + r2) / 2.0).powi(3) / mu).sqrt();
+        let mut min_horizon = direct_hohmann * 3.0;
+
+        // Extend horizon for slingshot routes via intermediate bodies.
+        // The slingshot sampler explores leg TOFs up to 3× each leg's
+        // Hohmann time, so the horizon must cover the maximum total.
+        if self.max_flybys >= 1 {
+            let r_min = r1.min(r2) * 0.5;
+            let r_max = r1.max(r2) * 2.0;
+            for (i, body) in system.bodies.iter().enumerate() {
+                if i == from_idx || i == to_idx {
+                    continue;
+                }
+                let r_via = match body.body_type {
+                    BodyType::Star => body.radius * 3.0,
+                    BodyType::GasGiant | BodyType::IceGiant => {
+                        let r = system.approx_star_distance(i).max(1.0);
+                        if r < r_min || r > r_max {
+                            continue;
+                        }
+                        r
+                    }
+                    _ => continue,
+                };
+                let h1 = PI * (((r1 + r_via) / 2.0).powi(3) / mu).sqrt();
+                let h2 = PI * (((r_via + r2) / 2.0).powi(3) / mu).sqrt();
+                // Slingshot sampler uses 0.3× to 3.0× Hohmann for each leg.
+                // Need horizon ≥ max total TOF so arrival fits within horizon.
+                let slingshot_max = (h1 + h2) * 3.0;
+                min_horizon = min_horizon.max(slingshot_max);
+            }
+        }
+
         let max_horizon = 86_400.0 * 365.25 * 30.0;
         self.horizon = self.horizon.max(min_horizon).min(max_horizon);
         self
@@ -1043,7 +1076,13 @@ pub fn plan_route(
     all_candidates.extend(direct);
 
     // Single-flyby transfers (check deadline each iteration)
+    // Use a separate frontier so direct transfers don't mask slingshot
+    // candidates that may be Pareto-dominated but still interesting
+    // (e.g., gravity assists that trade fuel for a qualitatively
+    // different trajectory through the system).
     if config.max_flybys >= 1 {
+        let mut single_frontier = ParetoFrontier::new();
+        single_frontier.min_possible_time = frontier.min_possible_time;
         for &via_idx in &flyby_candidates {
             if config.deadline.is_some_and(|d| Instant::now() > d) {
                 break;
@@ -1056,7 +1095,7 @@ pub fn plan_route(
                 via_idx,
                 t_now,
                 t_horizon,
-                &mut frontier,
+                &mut single_frontier,
                 config,
             );
             all_candidates.extend(flyby);
@@ -2359,6 +2398,82 @@ mod tests {
         let config = PlannerConfig::coverage();
         assert!(config.n_depart <= 50);
         assert!(config.n_arrive <= 50);
+    }
+
+    #[test]
+    fn test_for_transfer_extends_horizon_for_slingshot() {
+        use crate::orbit::OrbitalElements;
+        use crate::world::{Body, BodyType};
+        let star_mass = 1.989e30;
+        // System: Origin(1AU), Giant(3AU between), Dest(8AU), FarGiant(50AU outside band)
+        let bodies = vec![
+            Body {
+                name: "Star".into(),
+                mass: star_mass,
+                radius: 7e8,
+                body_type: BodyType::Star,
+                parent: None,
+                orbit: None,
+                inhabited: false,
+                settlement: None,
+            },
+            Body {
+                name: "Origin".into(),
+                mass: 6e24,
+                radius: 6e6,
+                body_type: BodyType::Rocky,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(AU, 0.0, star_mass)),
+                inhabited: true,
+                settlement: None,
+            },
+            Body {
+                name: "Giant".into(),
+                mass: 1.898e27,
+                radius: 7e7,
+                body_type: BodyType::GasGiant,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(3.0 * AU, 1.0, star_mass)),
+                inhabited: false,
+                settlement: None,
+            },
+            Body {
+                name: "Dest".into(),
+                mass: 6e24,
+                radius: 6e6,
+                body_type: BodyType::Rocky,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(8.0 * AU, 2.5, star_mass)),
+                inhabited: true,
+                settlement: None,
+            },
+            Body {
+                name: "FarGiant".into(),
+                mass: 1.898e27,
+                radius: 7e7,
+                body_type: BodyType::GasGiant,
+                parent: Some(0),
+                orbit: Some(OrbitalElements::circular(50.0 * AU, 0.5, star_mass)),
+                inhabited: false,
+                settlement: None,
+            },
+        ];
+        let system = SolarSystem { bodies, star_mass };
+
+        // Without slingshot consideration, direct Hohmann only
+        let config_no_flyby = PlannerConfig { max_flybys: 0, ..PlannerConfig::coverage() };
+        let direct_only = config_no_flyby.for_transfer(&system, 1, 3);
+
+        // With slingshot consideration — should be larger due to Giant at 3 AU
+        let config_with_flyby = PlannerConfig::coverage();
+        let with_flyby = config_with_flyby.for_transfer(&system, 1, 3);
+        assert!(with_flyby.horizon > direct_only.horizon);
+
+        // FarGiant at 50 AU is outside 2× band (r_max = 2*8AU = 16 AU),
+        // so it should NOT extend the horizon further
+        let config2 = PlannerConfig::coverage();
+        let h2 = config2.for_transfer(&system, 1, 3);
+        assert!((with_flyby.horizon - h2.horizon).abs() < 1.0);
     }
 
     #[test]

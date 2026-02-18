@@ -21,31 +21,34 @@ struct EffortConfig {
     n_display: usize,
 }
 
+/// Effort levels for offline analysis — intentionally much higher than the
+/// in-game real-time planner (which uses 20×20 / 500 / 500 under a 3-second
+/// deadline). The whole point of this tool is exhaustive computation.
 fn parse_effort(s: &str) -> EffortConfig {
     match s {
         "high" => EffortConfig {
-            n_depart: 50,
-            n_arrive: 50,
-            n_single_flyby: 5000,
-            n_double_flyby: 2000,
-            n_refine: 10,
-            n_display: 10,
-        },
-        "extreme" => EffortConfig {
             n_depart: 100,
             n_arrive: 100,
-            n_single_flyby: 10_000,
-            n_double_flyby: 5000,
-            n_refine: 20,
+            n_single_flyby: 20_000,
+            n_double_flyby: 10_000,
+            n_refine: 30,
             n_display: 20,
         },
+        "extreme" => EffortConfig {
+            n_depart: 200,
+            n_arrive: 200,
+            n_single_flyby: 50_000,
+            n_double_flyby: 25_000,
+            n_refine: 50,
+            n_display: 30,
+        },
         _ => EffortConfig {
-            n_depart: 20,
-            n_arrive: 20,
-            n_single_flyby: 500,
-            n_double_flyby: 500,
-            n_refine: 5,
-            n_display: 5,
+            n_depart: 50,
+            n_arrive: 50,
+            n_single_flyby: 10_000,
+            n_double_flyby: 5000,
+            n_refine: 15,
+            n_display: 15,
         },
     }
 }
@@ -156,8 +159,15 @@ fn survey_scenario(game: &Game, effort: &EffortConfig) {
     let inhabited = system.inhabited_indices();
 
     let config = make_config(effort);
-    let config_for_transfer = config.clone().for_transfer(system, inhabited[0], inhabited[1]);
-    let horizon = config_for_transfer.horizon;
+    // Compute max horizon across all inhabited pairs so the ephemeris
+    // covers slingshot routes through intermediate bodies.
+    let mut horizon = config.horizon;
+    for (fi, &from_idx) in inhabited.iter().enumerate() {
+        for &to_idx in &inhabited[fi + 1..] {
+            let h = config.clone().for_transfer(system, from_idx, to_idx).horizon;
+            horizon = horizon.max(h);
+        }
+    }
 
     // Precompute ephemeris
     let cache = EphemerisCache::precompute(system, time, horizon, config.ephemeris_dt);
@@ -232,6 +242,26 @@ fn survey_scenario(game: &Game, effort: &EffortConfig) {
                 print_transfers(&direct);
                 print!(",");
 
+                // Split plan_route output into direct and slingshot
+                let slingshots: Vec<_> =
+                    full.iter().filter(|t| !t.via_bodies.is_empty()).cloned().collect();
+
+                // Slingshot transfers (separate for dedicated analysis)
+                print!("\n    \"slingshot_transfers\": ");
+                print_transfers(&slingshots);
+                print!(",");
+
+                // Cheapest direct for comparison context
+                let cheapest_direct_fuel = direct
+                    .iter()
+                    .filter(|t| t.affordable)
+                    .map(|t| t.fuel_required)
+                    .fold(f64::INFINITY, f64::min);
+                print!(
+                    "\n    \"cheapest_direct_fuel\": {},",
+                    if cheapest_direct_fuel.is_finite() { cheapest_direct_fuel } else { -1.0 }
+                );
+
                 // Full route options (direct + slingshot)
                 print!("\n    \"all_transfers\": ");
                 print_transfers(&full);
@@ -276,26 +306,29 @@ mod tests {
     #[test]
     fn test_parse_effort_normal() {
         let e = parse_effort("normal");
-        assert_eq!(e.n_depart, 20);
-        assert_eq!(e.n_arrive, 20);
+        assert_eq!(e.n_depart, 50);
+        assert_eq!(e.n_arrive, 50);
+        assert_eq!(e.n_single_flyby, 10_000);
     }
 
     #[test]
     fn test_parse_effort_high() {
         let e = parse_effort("high");
-        assert_eq!(e.n_depart, 50);
+        assert_eq!(e.n_depart, 100);
+        assert_eq!(e.n_single_flyby, 20_000);
     }
 
     #[test]
     fn test_parse_effort_extreme() {
         let e = parse_effort("extreme");
-        assert_eq!(e.n_depart, 100);
+        assert_eq!(e.n_depart, 200);
+        assert_eq!(e.n_single_flyby, 50_000);
     }
 
     #[test]
     fn test_parse_effort_unknown_defaults_to_normal() {
         let e = parse_effort("bogus");
-        assert_eq!(e.n_depart, 20);
+        assert_eq!(e.n_depart, 50);
     }
 
     #[test]
@@ -308,8 +341,8 @@ mod tests {
     fn test_make_config() {
         let effort = parse_effort("high");
         let config = make_config(&effort);
-        assert_eq!(config.n_depart, 50);
-        assert_eq!(config.n_arrive, 50);
-        assert_eq!(config.n_single_flyby, 5000);
+        assert_eq!(config.n_depart, 100);
+        assert_eq!(config.n_arrive, 100);
+        assert_eq!(config.n_single_flyby, 20_000);
     }
 }
