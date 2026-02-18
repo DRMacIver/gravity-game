@@ -113,6 +113,42 @@ impl HermiteSamples {
         };
     }
 
+    /// Spacing between the first two samples (the "native" dt).
+    ///
+    /// Returns `None` if fewer than 2 samples exist.
+    pub fn native_dt(&self) -> Option<f64> {
+        if self.samples.len() >= 2 {
+            Some(self.samples[1].0 - self.samples[0].0)
+        } else {
+            None
+        }
+    }
+
+    /// Resample to uniform spacing for O(1) index lookups.
+    ///
+    /// Evaluates `self.at(t)` at each uniformly-spaced sample point from
+    /// `t_start` to `t_end` with the given `dt`. The result will have
+    /// `inv_dt` set, enabling fast direct-index lookups.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn resample_uniform(&self, dt: f64) -> Self {
+        if self.samples.len() < 2 || dt <= 0.0 {
+            return self.clone();
+        }
+        let t0 = self.samples[0].0;
+        let t1 = self.samples.last().unwrap().0;
+        let n = ((t1 - t0) / dt).round() as usize;
+        if n == 0 {
+            return self.clone();
+        }
+        let mut new_samples = Vec::with_capacity(n + 1);
+        for i in 0..=n {
+            let t = (i as f64).mul_add(dt, t0);
+            let (pos, vel) = self.at(t);
+            new_samples.push((t, pos, vel));
+        }
+        Self::new(new_samples)
+    }
+
     /// Evaluate position and velocity at time `t` via cubic Hermite interpolation.
     ///
     /// Clamps to the boundary samples if `t` is outside the sample range.
@@ -393,6 +429,97 @@ mod tests {
         // Non-uniform → falls back to binary search (inv_dt = None)
         let (p, _) = h.at(4.0);
         assert!(p.x > 3.0);
+    }
+
+    #[test]
+    fn test_native_dt_uniform() {
+        let samples = vec![
+            (0.0, DVec2::new(0.0, 0.0), DVec2::new(1.0, 0.0)),
+            (10.0, DVec2::new(10.0, 0.0), DVec2::new(1.0, 0.0)),
+            (20.0, DVec2::new(20.0, 0.0), DVec2::new(1.0, 0.0)),
+        ];
+        let h = HermiteSamples::new(samples);
+        assert!((h.native_dt().unwrap() - 10.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn test_native_dt_too_few() {
+        let h = HermiteSamples::new(vec![(0.0, DVec2::ZERO, DVec2::ZERO)]);
+        assert!(h.native_dt().is_none());
+        let h2 = HermiteSamples::new(vec![]);
+        assert!(h2.native_dt().is_none());
+    }
+
+    #[test]
+    fn test_resample_uniform_preserves_positions() {
+        // Uniform-spacing input: resample at same dt should preserve positions
+        let n = 100;
+        let dt = 1.0;
+        let samples: Vec<_> = (0..=n)
+            .map(|i| {
+                let t = f64::from(i) * dt;
+                (t, DVec2::new(t, t * t), DVec2::new(1.0, 2.0 * t))
+            })
+            .collect();
+        let h = HermiteSamples::new(samples);
+        let resampled = h.resample_uniform(dt);
+        assert!(resampled.inv_dt.is_some());
+        for i in 0..=n {
+            let t = f64::from(i) * dt;
+            let (p_orig, v_orig) = h.at(t);
+            let (p_new, v_new) = resampled.at(t);
+            assert!((p_orig - p_new).length() < 1e-6);
+            assert!((v_orig - v_new).length() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn test_resample_uniform_mixed_spacing() {
+        // Create mixed-spacing samples (mimics timeline + orbit coverage extension)
+        let mut samples = Vec::new();
+        // Fine spacing: dt=10 for t=0..100
+        for i in 0..=10 {
+            let t = f64::from(i) * 10.0;
+            samples.push((t, DVec2::new(t, 0.0), DVec2::new(1.0, 0.0)));
+        }
+        // Coarse spacing: dt=50 for t=150..300
+        for i in 1..=4 {
+            let t = f64::from(i).mul_add(50.0, 100.0);
+            samples.push((t, DVec2::new(t, 0.0), DVec2::new(1.0, 0.0)));
+        }
+        let h = HermiteSamples::new(samples);
+        assert!(h.inv_dt.is_none()); // Mixed → no O(1) lookup
+
+        let resampled = h.resample_uniform(10.0);
+        assert!(resampled.inv_dt.is_some()); // Now uniform → O(1)
+
+        // Check positions at sample points
+        let (p, _) = resampled.at(150.0);
+        assert!((p.x - 150.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn test_resample_uniform_too_few_samples() {
+        let h = HermiteSamples::new(vec![(0.0, DVec2::ZERO, DVec2::X)]);
+        let resampled = h.resample_uniform(1.0);
+        assert_eq!(resampled.len(), 1);
+    }
+
+    #[test]
+    fn test_resample_uniform_n_rounds_to_zero() {
+        // When the span is much smaller than dt, n rounds to 0
+        let samples = vec![(0.0, DVec2::ZERO, DVec2::X), (0.1, DVec2::X, DVec2::X)];
+        let h = HermiteSamples::new(samples);
+        let resampled = h.resample_uniform(1000.0);
+        assert_eq!(resampled.len(), 2); // clone of original
+    }
+
+    #[test]
+    fn test_resample_uniform_zero_dt() {
+        let samples = vec![(0.0, DVec2::ZERO, DVec2::X), (10.0, DVec2::X, DVec2::X)];
+        let h = HermiteSamples::new(samples);
+        let resampled = h.resample_uniform(0.0);
+        assert_eq!(resampled.len(), 2);
     }
 
     #[test]

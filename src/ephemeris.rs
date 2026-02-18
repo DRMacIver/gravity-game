@@ -57,6 +57,11 @@ impl EphemerisCache {
         for (sys_idx, mu, samples) in splines {
             let idx = massive.len();
             index_map[sys_idx] = (true, idx);
+            // Resample to uniform spacing if mixed-dt (e.g. 3600s + 86400s
+            // from timeline orbit coverage extension). This restores O(1)
+            // direct-index lookups in HermiteSamples::at().
+            let dt = samples.native_dt().unwrap_or(3600.0);
+            let samples = samples.resample_uniform(dt);
             if idx == 0 {
                 t_start = samples.t_start();
                 t_end = samples.t_end();
@@ -1171,6 +1176,33 @@ mod tests {
         assert!((cache.t_end() - horizon).abs() < 3600.0);
         assert_eq!(cache.massive_count(), tl.n_massive());
         assert_eq!(cache.small_count(), 0);
+    }
+
+    #[test]
+    fn test_from_timeline_data_mixed_spacing_resampled() {
+        use crate::timeline::WorldTimeline;
+
+        let system = simple_system();
+        // Create a timeline with 3600s dt, then extend with 86400s to get mixed spacing
+        let mut tl = WorldTimeline::new(&system, 0.0, 86_400.0 * 30.0, 3600.0);
+        tl.ensure_orbit_coverage_at(0.0); // extends with 86400s dt → mixed spacing
+
+        let data = tl.massive_body_data();
+        let cache = EphemerisCache::from_timeline_data(&system, data);
+
+        // Positions should still match the timeline accurately
+        for step in (0..200).step_by(10) {
+            let t = f64::from(step) * 3600.0;
+            for i in 0..system.bodies.len() {
+                if is_significant(system.bodies[i].body_type, system.bodies[i].parent) {
+                    let tl_pos = tl.body_position(i, t);
+                    let cache_pos = cache.body_position_at(i, t);
+                    let r = tl_pos.length().max(1.0);
+                    let err = tl_pos.distance(cache_pos) / r;
+                    assert!(err < 0.001);
+                }
+            }
+        }
     }
 
     #[test]

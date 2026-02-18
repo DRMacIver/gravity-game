@@ -1401,8 +1401,14 @@ impl Game {
         // Widen each endpoint by 20% of the range to search slightly beyond
         let dep_range = (t_dep_lo - t_dep_hi).abs();
         let arr_range = (t_arr_lo - t_arr_hi).abs();
-        let dep_pad = dep_range * 0.2;
-        let arr_pad = arr_range * 0.2;
+        // Enforce minimum padding: 5% of orbital period for departures,
+        // 10% of transfer time for arrivals. Without this, adjacent Pareto
+        // options with similar departure times produce a near-zero search
+        // window that finds nothing.
+        let p_from = self.system.bodies[from].orbit.as_ref().map_or(86_400.0 * 365.0, |o| o.period);
+        let dep_pad = (dep_range * 0.2).max(p_from * 0.05);
+        let min_arr_pad = opt_lo.travel_time.max(opt_hi.travel_time) * 0.1;
+        let arr_pad = (arr_range * 0.2).max(min_arr_pad);
 
         let config = PlannerConfig {
             n_depart: 50,
