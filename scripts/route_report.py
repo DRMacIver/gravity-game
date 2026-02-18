@@ -329,7 +329,7 @@ def analyze_with_claude(survey_data: dict, scenario: str) -> dict:
         # Slingshot details
         if slingshots:
             for s in slingshots[:5]:
-                via = ", ".join(str(v) for v in s["via_bodies"])
+                via = resolve_via_bodies(s, bodies)
                 dominated = ""
                 if cheapest_direct_fuel > 0:
                     if s["fuel_required"] > cheapest_direct_fuel:
@@ -337,7 +337,7 @@ def analyze_with_claude(survey_data: dict, scenario: str) -> dict:
                     else:
                         dominated = f" (saves {cheapest_direct_fuel-s['fuel_required']:.0f} kg vs best direct)"
                 lines.append(
-                    f"  Slingshot via [{via}]: "
+                    f"  Slingshot ({via}): "
                     f"{s['fuel_required']:.0f} kg, "
                     f"{s['travel_time']/86400:.0f} days"
                     f"{dominated}")
@@ -431,12 +431,14 @@ def route_summary_prose(route: dict, ship: dict, au: float) -> str:
     from_name = route["from_name"]
     to_name = route["to_name"]
     direct = route.get("direct_transfers", [])
-    slingshots = route.get("slingshot_transfers", [])
+    slingshots_raw = route.get("slingshot_transfers", [])
+    fuel_cap = ship.get("fuel_capacity", ship.get("fuel", 2000))
+    # Filter out absurdly expensive slingshots (>50× fuel capacity)
+    slingshots = [s for s in slingshots_raw if s["fuel_required"] < fuel_cap * 50]
     # Merge direct + slingshot for comprehensive view
     combined = list(direct) + list(slingshots)
     affordable = [t for t in combined if t.get("affordable")]
     unaffordable = [t for t in combined if not t.get("affordable")]
-    fuel_cap = ship.get("fuel_capacity", ship.get("fuel", 2000))
 
     parts = []
 
@@ -497,11 +499,12 @@ def route_summary_prose(route: dict, ship: dict, au: float) -> str:
     return "\n".join(parts)
 
 
-def transfer_option_caption(t: dict, idx: int, ship: dict) -> str:
+def transfer_option_caption(t: dict, idx: int, ship: dict,
+                            bodies: list[dict] | None = None) -> str:
     """Describe a transfer option in prose for an image caption."""
     fuel_cap = ship.get("fuel_capacity", ship.get("fuel", 2000))
     via = t.get("via_bodies", [])
-    kind = f"gravity-assist (via body {'→'.join(str(v) for v in via)})" if via else "direct"
+    kind = resolve_via_bodies(t, bodies or []) if via else "direct"
     affordable = "affordable" if t.get("affordable") else "unaffordable"
     return (
         f"Option {idx + 1}: {kind} transfer &mdash; "
@@ -524,7 +527,7 @@ def analyze_pareto_shape(transfers: list[dict]) -> dict:
     """
     if len(transfers) < 3:
         return {"linearity": 0, "segments": [], "elbows": [], "marginal_rates": [],
-                "departure_window_spread": 0}
+                "departure_window_spread": 0, "n_frontier": 0}
 
     # Sort by fuel (ascending) and extract Pareto frontier
     sorted_t = sorted(transfers, key=lambda t: t["fuel_required"])
@@ -537,7 +540,7 @@ def analyze_pareto_shape(transfers: list[dict]) -> dict:
 
     if len(frontier) < 3:
         return {"linearity": 0, "segments": [], "elbows": [], "marginal_rates": [],
-                "departure_window_spread": 0}
+                "departure_window_spread": 0, "n_frontier": 0}
 
     fuels = [t["fuel_required"] for t in frontier]
     times = [t["travel_time"] / 86400 for t in frontier]  # days
@@ -697,10 +700,13 @@ def slingshot_prose(route: dict, ship: dict, bodies: list[dict]) -> str:
     Uses 'slingshot_transfers' (separate from direct) from the survey.
     Explains WHY they are or aren't competitive with direct transfers.
     """
-    slingshots = route.get("slingshot_transfers", [])
+    slingshots_raw = route.get("slingshot_transfers", [])
+    # Filter out absurdly expensive routes (>50× fuel capacity) — these are
+    # broken double-flyby artifacts, not useful analysis
+    fuel_cap = ship.get("fuel_capacity", ship.get("fuel", 2000))
+    slingshots = [s for s in slingshots_raw if s["fuel_required"] < fuel_cap * 50]
     direct = route.get("direct_transfers", [])
     cheapest_direct_fuel = route.get("cheapest_direct_fuel", -1)
-    fuel_cap = ship.get("fuel_capacity", ship.get("fuel", 2000))
     from_name = route["from_name"]
     to_name = route["to_name"]
 
@@ -798,7 +804,7 @@ def slingshot_prose(route: dict, ship: dict, bodies: list[dict]) -> str:
 
     # Table of slingshots
     if slingshots:
-        parts.append(build_transfer_table(slingshots, ship))
+        parts.append(build_transfer_table(slingshots, ship, bodies))
 
     return "\n".join(parts)
 
@@ -834,7 +840,27 @@ def build_body_table(survey_data: dict) -> str:
     )
 
 
-def build_transfer_table(transfers: list[dict], ship: dict) -> str:
+def resolve_via_bodies(t: dict, bodies: list[dict]) -> str:
+    """Resolve via_bodies indices to body names, or use label if available."""
+    label = t.get("label", "")
+    via = t.get("via_bodies", [])
+    if not via:
+        return "Direct"
+    # Use label if it contains body names (format: "... via BodyName (Oberth)")
+    if " via " in label:
+        return label
+    # Fall back to resolving indices
+    names = []
+    for idx in via:
+        if 0 <= idx < len(bodies):
+            names.append(bodies[idx].get("name", str(idx)))
+        else:
+            names.append(str(idx))
+    return f"via {'→'.join(names)}"
+
+
+def build_transfer_table(transfers: list[dict], ship: dict,
+                         bodies: list[dict] | None = None) -> str:
     """Build HTML table of transfer options."""
     if not transfers:
         return "<p class='dim'>No transfers found.</p>"
@@ -842,8 +868,7 @@ def build_transfer_table(transfers: list[dict], ship: dict) -> str:
     fuel_cap = ship.get("fuel_capacity", ship.get("fuel", 2000))
     rows = []
     for i, t in enumerate(transfers[:15]):
-        via = t.get("via_bodies", [])
-        via_str = f"via {'→'.join(str(b) for b in via)}" if via else "Direct"
+        via_str = resolve_via_bodies(t, bodies or []) if t.get("via_bodies") else "Direct"
         days = t["travel_time"] / 86400
         aff = t.get("affordable", False)
         aff_class = "good" if aff else "warn"
@@ -1024,7 +1049,7 @@ def build_html(
                 # Try to find the matching transfer option for a caption
                 caption = f"Transfer option {i + 1}"
                 if i < len(affordable):
-                    caption = transfer_option_caption(affordable[i], i, ship)
+                    caption = transfer_option_caption(affordable[i], i, ship, bodies)
                 html += f"<div><img src='{rel}' alt='{img.stem}'>\n"
                 html += f"<p class='caption'>{caption}</p></div>\n"
             html += "</div>\n"
