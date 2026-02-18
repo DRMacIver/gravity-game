@@ -3,7 +3,6 @@ use log::debug;
 
 use crate::ephemeris::EphemerisCache;
 use crate::orbit::AU;
-use crate::orrery::Orrery;
 use crate::planner::{self, PlannerConfig};
 use crate::rng::Rng;
 use crate::ship::{Ship, ShipConfig};
@@ -237,7 +236,6 @@ pub struct NavComputerState {
 pub struct Game {
     pub seed: u64,
     pub system: SolarSystem,
-    pub orrery: Orrery,
     pub ship: Ship,
     pub state: GameState,
     pub camera: Camera,
@@ -410,7 +408,6 @@ impl Game {
         let seed = config.seed;
         let start = system.first_inhabited().unwrap_or(1);
         let rng = Rng::new(seed.wrapping_add(1000));
-        let orrery = Orrery::new(&system, 0.0);
         // 2-year horizon, dt=3600 (1-hour samples). Only massive bodies are
         // REBOUND-integrated; passive bodies use analytical Keplerian orbits.
         let mut timeline = WorldTimeline::new(&system, 0.0, 86_400.0 * 365.0 * 2.0, 3600.0);
@@ -420,7 +417,6 @@ impl Game {
         let mut game = Self {
             seed,
             system,
-            orrery,
             ship: Ship::new_from_config(&config.ship),
             state: GameState::Docked,
             camera: Camera::new(),
@@ -462,7 +458,6 @@ impl Game {
         let system = SolarSystem::generate_simple();
         let start = system.first_inhabited().unwrap_or(1);
         let rng = Rng::new(100);
-        let orrery = Orrery::new(&system, 0.0);
         let mut timeline = WorldTimeline::new(&system, 0.0, 86_400.0 * 365.0 * 2.0, 3600.0);
         timeline.ensure_orbit_coverage_at(0.0);
 
@@ -477,7 +472,6 @@ impl Game {
         let mut game = Self {
             seed: 0,
             system,
-            orrery,
             ship,
             state: GameState::Docked,
             camera,
@@ -600,14 +594,26 @@ impl Game {
             let threshold = (shortest * 0.05).clamp(864_000.0, 8_640_000.0);
             if (self.time - computed_at).abs() > threshold && self.recompute_worker.is_none() {
                 let from = self.docked_at.unwrap_or(0);
+                self.ensure_planner_coverage(from, to);
+                let cache = EphemerisCache::from_timeline_data(
+                    &self.system,
+                    self.timeline.massive_body_data(),
+                );
                 let system = self.system.clone();
                 let ship = self.ship.clone();
                 let time = self.time;
                 self.recompute_worker = Some(BackgroundWorker::spawn(move |_cancel| {
                     crate::assert_not_main_thread("transfer_recompute");
                     let planner_config = PlannerConfig::default().for_transfer(&system, from, to);
-                    let options =
-                        planner::porkchop_pipeline(&system, &ship, from, to, time, &planner_config);
+                    let options = planner::porkchop_pipeline(
+                        &system,
+                        &ship,
+                        from,
+                        to,
+                        time,
+                        &planner_config,
+                        Some(cache),
+                    );
                     RecomputeResult { options, computed_at: time }
                 }));
             }
@@ -622,12 +628,6 @@ impl Game {
         } = self.state
         {
             *elapsed += game_dt;
-
-            // During wait phase (elapsed < 0), no burns fire.
-            // Rebuild orrery once at departure to ensure clean N-body state.
-            if *elapsed >= 0.0 && *elapsed - game_dt < 0.0 {
-                self.orrery = Orrery::new(&self.system, self.time);
-            }
 
             // Fire scheduled burns as their time fraction is reached
             let progress = if *elapsed < 0.0 {
@@ -655,13 +655,18 @@ impl Game {
                 // trajectory, do NOT remove the check.
                 // Guarded by scripts/check-invariants.py (run in `just check`).
                 // ============================================================
-                let dest_pos = self.timeline.body_position(to, self.time);
+                // Use the planned arrival time (not self.time which may overshoot
+                // by up to one frame).  The trajectory endpoint was computed for
+                // exactly this time.
+                let overshoot = *elapsed - transfer.travel_time;
+                let arrival_time = self.time - overshoot;
+                let dest_pos = self.timeline.body_position(to, arrival_time);
                 let ship_pos = transfer.trajectory.endpoint();
                 let orbit_r = dest_pos.length().max(1.0);
                 let error_ratio = ship_pos.distance(dest_pos) / orbit_r;
                 assert!(
-                    error_ratio < 0.15,
-                    // DO NOT REMOVE: arrival teleport guard
+                    error_ratio < 0.005,
+                    "arrival teleport guard: ratio={error_ratio:.6}, overshoot={overshoot:.1}" // DO NOT REMOVE: arrival teleport guard
                 );
 
                 debug!("Arrived at body {to}");
@@ -728,6 +733,15 @@ impl Game {
         }
     }
 
+    /// Ensure the timeline covers the planner horizon for a transfer between two bodies.
+    fn ensure_planner_coverage(&mut self, from: usize, to: usize) {
+        let planner_config = PlannerConfig::default().for_transfer(&self.system, from, to);
+        let needed_end = self.time + planner_config.horizon;
+        if needed_end > self.timeline.end_time() {
+            self.timeline.extend_with_dt(needed_end - self.timeline.end_time(), 3600.0);
+        }
+    }
+
     pub fn select_destination(&mut self, body_idx: usize) {
         if let Some(docked) = self.docked_at {
             if body_idx != docked
@@ -749,6 +763,13 @@ impl Game {
                     fuel_max: self.ship.fuel,
                 };
 
+                // Extend timeline to cover planner horizon, then build cache
+                self.ensure_planner_coverage(docked, body_idx);
+                let cache = EphemerisCache::from_timeline_data(
+                    &self.system,
+                    self.timeline.massive_body_data(),
+                );
+
                 // Spawn background worker
                 let system = self.system.clone();
                 let ship = self.ship.clone();
@@ -756,7 +777,7 @@ impl Game {
                 let from = docked;
                 self.destination_worker = Some(BackgroundWorker::spawn(move |_cancel| {
                     crate::assert_not_main_thread("select_destination");
-                    Self::compute_destination(system, ship, from, body_idx, time)
+                    Self::compute_destination(system, ship, from, body_idx, time, cache)
                 }));
             }
         }
@@ -771,9 +792,18 @@ impl Game {
         from: usize,
         to: usize,
         time: f64,
+        cache: EphemerisCache,
     ) -> DestinationResult {
         let planner_config = PlannerConfig::default().for_transfer(&system, from, to);
-        let options = planner::porkchop_pipeline(&system, &ship, from, to, time, &planner_config);
+        let options = planner::porkchop_pipeline(
+            &system,
+            &ship,
+            from,
+            to,
+            time,
+            &planner_config,
+            Some(cache),
+        );
         let affordable = options.iter().filter(|o| o.affordable).count();
         debug!("Porkchop options: {} total, {affordable} affordable", options.len());
 
@@ -1329,12 +1359,14 @@ impl Game {
             };
 
         let config = PlannerConfig::for_refinement(t_dep, t_arr, p_from);
+        let cache =
+            EphemerisCache::from_timeline_data(&self.system, self.timeline.massive_body_data());
         let system = self.system.clone();
         let ship = self.ship.clone();
         let time = self.time;
         self.refine_worker = Some(BackgroundWorker::spawn(move |_cancel| {
             crate::assert_not_main_thread("slider_refine");
-            planner::porkchop_pipeline(&system, &ship, from, to, time, &config)
+            planner::porkchop_pipeline(&system, &ship, from, to, time, &config, Some(cache))
         }));
     }
 
@@ -1379,12 +1411,14 @@ impl Game {
             arr_window: Some((t_arr_lo.min(t_arr_hi) - arr_pad, t_arr_lo.max(t_arr_hi) + arr_pad)),
             ..PlannerConfig::default()
         };
+        let cache =
+            EphemerisCache::from_timeline_data(&self.system, self.timeline.massive_body_data());
         let system = self.system.clone();
         let ship = self.ship.clone();
         let time = self.time;
         self.refine_worker = Some(BackgroundWorker::spawn(move |_cancel| {
             crate::assert_not_main_thread("frontier_fill");
-            planner::porkchop_pipeline(&system, &ship, from, to, time, &config)
+            planner::porkchop_pipeline(&system, &ship, from, to, time, &config, Some(cache))
         }));
     }
 
@@ -3142,5 +3176,80 @@ mod tests {
         g.preview_time = Some(123_456.0);
         g.launch_transfer();
         assert!(g.preview_time.is_none());
+    }
+
+    #[test]
+    fn select_destination_extends_timeline_for_planner() {
+        // Create a game with a very short timeline (30 days) to force extension
+        let system = crate::world::SolarSystem::generate_simple();
+        let config = GameConfig { seed: 0, ..GameConfig::default() };
+        let seed = config.seed;
+        let start = system.first_inhabited().unwrap_or(1);
+        let rng = crate::rng::Rng::new(seed.wrapping_add(1000));
+        let timeline = crate::timeline::WorldTimeline::new(&system, 0.0, 86_400.0 * 30.0, 3600.0);
+        let short_end = timeline.end_time();
+
+        let mut game = Game {
+            seed,
+            system,
+            ship: crate::ship::Ship::new_from_config(&config.ship),
+            state: GameState::Docked,
+            camera: Camera::new(),
+            time: 0.0,
+            time_warp: 1.0,
+            paused: true,
+            docked_at: Some(start),
+            selected_body: None,
+            notifications: Vec::new(),
+            rng,
+            drag: DragState::new(),
+            suggested_transfers: Vec::new(),
+            show_suggestions: false,
+            highlighted_body: None,
+            highlight_trajectory: Vec::new(),
+            prev_mouse_pos: None,
+            config,
+            timeline,
+            label_rects: Vec::new(),
+            camera_follow: Some(CameraFollow::Body(start)),
+            destination_worker: None,
+            suggestions_worker: None,
+            timeline_worker: None,
+            recompute_worker: None,
+            refine_worker: None,
+            slider_last_moved: None,
+            navcomputer: None,
+            show_pause_menu: false,
+            preview_time: None,
+            correction_anim_timer: 0.0,
+            correction_anim_option: usize::MAX,
+        };
+        game.ship.fuel = 100_000.0;
+        game.ship.fuel_capacity = 100_000.0;
+        game.ship.exhaust_velocity = 500_000.0;
+
+        let inhabited = game.system.inhabited_indices();
+        let from = game.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+
+        // Timeline should extend to cover planner horizon
+        game.select_destination(dest);
+        assert!(game.timeline.end_time() > short_end);
+        assert!(matches!(game.state, GameState::TransferSelect { .. }));
+    }
+
+    #[test]
+    fn ensure_planner_coverage_extends_short_timeline() {
+        let system = crate::world::SolarSystem::generate_simple();
+        let config = GameConfig { seed: 0, ..GameConfig::default() };
+        let mut g = Game::from_system(config, system);
+        // Replace timeline with a short 30-day one (no orbit coverage extension)
+        g.timeline = crate::timeline::WorldTimeline::new(&g.system, 0.0, 86_400.0 * 30.0, 3600.0);
+        let short_end = g.timeline.end_time();
+        let from = g.docked_at.unwrap();
+        let to = *g.system.inhabited_indices().iter().find(|&&i| i != from).unwrap();
+        g.ensure_planner_coverage(from, to);
+        // Planner horizon (≥2 years) exceeds 30-day timeline → extended
+        assert!(g.timeline.end_time() > short_end);
     }
 }

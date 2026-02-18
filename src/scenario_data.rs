@@ -596,7 +596,7 @@ fn sweep_outer_radius() -> (f64, Vec<TransferOption>) {
     for &outer_r in &candidates {
         let (system, ship) = build_far_transfer_system(outer_r);
         let config = PlannerConfig::coverage().for_transfer(&system, 1, 2);
-        let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config);
+        let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config, None);
         let fuel_budget = ship.fuel * 0.9;
         let affordable: Vec<&TransferOption> =
             options.iter().filter(|o| o.fuel_required <= fuel_budget).collect();
@@ -780,7 +780,7 @@ fn jovian_eval_inner(
         ((jovian_r - inner_r).abs() - hill_r_au).min((outer_r - jovian_r).abs() - hill_r_au);
 
     // Run the game's actual planner pipeline (Lambert grid + Pareto + N-body + exclusion zones)
-    let options = porkchop_pipeline(system, ship, 1, 3, 0.0, config);
+    let options = porkchop_pipeline(system, ship, 1, 3, 0.0, config, None);
     let fuel_budget = ship.fuel * 0.9; // 10% margin for debug/release differences
     let affordable: Vec<&TransferOption> =
         options.iter().filter(|o| o.fuel_required <= fuel_budget).collect();
@@ -1348,7 +1348,7 @@ mod tests {
         let v = load_basic_params();
         let (system, ship) = build_basic_system(&v);
         let config = PlannerConfig::coverage().for_transfer(&system, 1, 2);
-        let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config);
+        let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config, None);
         assert!(!options.is_empty());
         let affordable: Vec<&TransferOption> = options.iter().collect();
         let score = closest_approach_objective(&system, &affordable);
@@ -1389,7 +1389,7 @@ mod tests {
         let params = construct_jovian_base();
         let (system, ship) = build_jovian_system(&params);
         let config = PlannerConfig::default().for_transfer(&system, 1, 3);
-        let options = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config);
+        let options = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config, None);
         let fuel_budget = ship.fuel * 0.9;
         assert!(options.iter().any(|o| o.fuel_required <= fuel_budget));
     }
@@ -1401,7 +1401,7 @@ mod tests {
         let v = load_jovian_params();
         let (system, ship) = build_jovian_system(&v);
         let config = PlannerConfig::default().for_transfer(&system, 1, 3);
-        let options = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config);
+        let options = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config, None);
         let fuel_budget = ship.fuel * 0.9;
         // Must have at least one affordable option with 10% fuel margin
         assert!(options.iter().any(|o| o.fuel_required <= fuel_budget));
@@ -1413,7 +1413,7 @@ mod tests {
         let v = load_jovian_params();
         let (system, ship) = build_jovian_system(&v);
         let config = PlannerConfig::default().for_transfer(&system, 1, 3);
-        let options = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config);
+        let options = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config, None);
         let fuel_budget = ship.fuel * 0.9;
         let affordable: Vec<&TransferOption> =
             options.iter().filter(|o| o.fuel_required <= fuel_budget).collect();

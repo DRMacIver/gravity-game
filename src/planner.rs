@@ -1119,11 +1119,8 @@ pub fn plan_route(
         .iter()
         .map(|&i| refined[i].departure_time + refined[i].total_time)
         .fold(t_now, f64::max);
-    // Use a coarser ephemeris dt for Phase 5 — Hermite cubic interpolation
-    // preserves accuracy even at 12-hour resolution for body positions.
-    let phase5_ephem_dt = config.ephemeris_dt.max(604_800.0);
     let cache =
-        EphemerisCache::precompute_gravity_only(system, t_now, max_arrival, phase5_ephem_dt);
+        EphemerisCache::precompute_gravity_only(system, t_now, max_arrival, config.ephemeris_dt);
 
     // Convert to TransferOption format
     let phase5_dt = config.propagation_dt;
@@ -1405,7 +1402,7 @@ pub fn plan_route(
             let endpoint_error = endpoint.distance(arrival_pos);
             let body_r = arrival_pos.length().max(1.0);
             let error_ratio = endpoint_error / body_r;
-            (error_ratio < 0.15).then_some(())?;
+            (error_ratio < 0.01).then_some(())?;
 
             // Combine departure/flyby burns, mid-course corrections, and arrival burn
             let all_burns: Vec<&PlannedBurn> =
@@ -1910,6 +1907,7 @@ pub fn porkchop_pipeline(
     to_idx: usize,
     t_now: f64,
     config: &PlannerConfig,
+    shared_cache: Option<EphemerisCache>,
 ) -> Vec<TransferOption> {
     let points = porkchop_scan(system, ship, from_idx, to_idx, t_now, config);
     let pareto_indices = extract_pareto(&points, t_now);
@@ -1917,10 +1915,11 @@ pub fn porkchop_pipeline(
         return vec![];
     }
 
-    // Precompute ephemeris covering the full transfer window
-    let max_arrival = pareto_indices.iter().map(|&i| points[i].t_arr).fold(t_now, f64::max);
-    let phase5_dt = config.ephemeris_dt.max(604_800.0);
-    let cache = EphemerisCache::precompute_gravity_only(system, t_now, max_arrival, phase5_dt);
+    // Use shared cache from timeline if provided; otherwise compute fresh
+    let cache = shared_cache.unwrap_or_else(|| {
+        let max_arrival = pareto_indices.iter().map(|&i| points[i].t_arr).fold(t_now, f64::max);
+        EphemerisCache::precompute_gravity_only(system, t_now, max_arrival, config.ephemeris_dt)
+    });
 
     let exclusion_zones = compute_exclusion_zones(system);
 
@@ -1960,7 +1959,9 @@ pub fn porkchop_pipeline(
                 prop_dt,
             );
 
-            // Propagate corrected velocity under N-body ephemeris gravity
+            // Propagate corrected velocity under shared N-body ephemeris gravity.
+            // Uses Velocity Verlet with the ephemeris cache (which now comes from
+            // the game timeline, ensuring body positions match exactly).
             let (_, final_vel, waypoints) = cache.propagate_with_burns(
                 dep_pos,
                 corrected_vel,
@@ -1997,7 +1998,7 @@ pub fn porkchop_pipeline(
             let endpoint_error = endpoint.distance(arrival_pos);
             let body_r = arrival_pos.length().max(1.0);
             let error_ratio = endpoint_error / body_r;
-            (error_ratio < 0.15).then_some(())?;
+            (error_ratio < 0.01).then_some(())?;
 
             let arrival_burn = target_vel - final_vel;
             let burn_markers = vec![
@@ -3519,7 +3520,7 @@ mod tests {
             fuel_tank_level: 4,
         });
         let config = coverage_config();
-        let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config);
+        let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config, None);
         // Should produce at least one option
         assert!(!options.is_empty());
         // Should be sorted by fuel ascending
@@ -3539,7 +3540,7 @@ mod tests {
         let mut ship = Ship::new_starter();
         ship.fuel = 0.001;
         let config = coverage_config();
-        let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config);
+        let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config, None);
         assert!(options.is_empty());
     }
 
@@ -3553,7 +3554,7 @@ mod tests {
             fuel_tank_level: 1,
         });
         let config = coverage_config();
-        let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config);
+        let options = porkchop_pipeline(&system, &ship, 1, 2, 0.0, &config, None);
         assert!(!options.is_empty());
         let affordable = options.iter().filter(|o| o.affordable).count();
         assert!(affordable > 0);
@@ -3622,13 +3623,13 @@ mod tests {
 
         // Run pipeline — the giant should filter out some (or all) options
         let config = coverage_config();
-        let with_giant = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config);
+        let with_giant = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config, None);
 
         // Compare with a system that has no giant (same geometry, Rocky instead)
         let mut no_giant_system = system;
         no_giant_system.bodies[2].body_type = BodyType::Rocky;
         no_giant_system.bodies[2].mass = 1.0;
-        let without_giant = porkchop_pipeline(&no_giant_system, &ship, 1, 3, 0.0, &config);
+        let without_giant = porkchop_pipeline(&no_giant_system, &ship, 1, 3, 0.0, &config, None);
 
         // With N-body departure correction, the giant's gravity deflects
         // trajectories. Verify both pipelines produce valid options and that

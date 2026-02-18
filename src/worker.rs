@@ -147,9 +147,11 @@ impl<T: Send + 'static> BackgroundWorker<T> {
 impl<T> Drop for BackgroundWorker<T> {
     fn drop(&mut self) {
         self.cancel_token.cancel();
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
+        // Detach the thread — don't block the main thread waiting for it.
+        // The cancel token signals the worker to bail out; the thread will
+        // clean up on its own.  Joining here caused multi-frame stalls when
+        // dropping a running worker (e.g. slider drag cancels refinement).
+        self.handle.take();
     }
 }
 

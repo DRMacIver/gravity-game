@@ -39,6 +39,37 @@ struct BodyEphemeris {
 }
 
 impl EphemerisCache {
+    /// Build an ephemeris cache from pre-existing timeline spline data.
+    ///
+    /// Instead of running a fresh REBOUND integration, this constructor
+    /// re-uses the Hermite splines already computed by `WorldTimeline`.
+    /// Positions are identical by construction — same bytes, no re-integration.
+    pub fn from_timeline_data(
+        system: &SolarSystem,
+        splines: Vec<(usize, f64, HermiteSamples)>,
+    ) -> Self {
+        let n_bodies = system.bodies.len();
+        let mut index_map = vec![(false, 0_usize); n_bodies];
+        let mut massive = Vec::with_capacity(splines.len());
+
+        let (mut t_start, mut t_end) = (0.0, 0.0);
+
+        for (sys_idx, mu, samples) in splines {
+            let idx = massive.len();
+            index_map[sys_idx] = (true, idx);
+            if idx == 0 {
+                t_start = samples.t_start();
+                t_end = samples.t_end();
+            } else {
+                t_start = t_start.min(samples.t_start());
+                t_end = t_end.max(samples.t_end());
+            }
+            massive.push(BodyEphemeris { system_idx: sys_idx, mu, samples });
+        }
+
+        Self { massive, small: Vec::new(), index_map, t_start, t_end }
+    }
+
     /// Precompute ephemerides for all bodies in the system.
     ///
     /// 1. Massive bodies: REBOUND N-body integration at `dt` intervals.
@@ -330,21 +361,11 @@ impl EphemerisCache {
         t_end: f64,
         dt: f64,
     ) -> (DVec2, DVec2) {
-        let mut cur_pos = pos;
-        let mut cur_vel = vel;
-        let mut t = t_start;
-
-        while t < dt.mul_add(-0.01, t_end) {
-            let step = dt.min(t_end - t).max(1.0);
-            let accel = self.compute_gravity(cur_pos, t);
-            let half_vel = cur_vel + accel * (step * 0.5);
-            cur_pos += half_vel * step;
-            t += step;
-            let accel_new = self.compute_gravity(cur_pos, t);
-            cur_vel = half_vel + accel_new * (step * 0.5);
-        }
-
-        (cur_pos, cur_vel)
+        // Delegate to propagate_with_burns (no burns, discard waypoints).
+        // This ensures the correction converges to the exact same endpoint
+        // that the final trajectory propagation reaches.
+        let (end_pos, end_vel, _) = self.propagate_with_burns(pos, vel, &[], t_start, t_end, dt);
+        (end_pos, end_vel)
     }
 
     /// Correct a departure velocity for N-body perturbations via Newton-Raphson.
@@ -1098,6 +1119,61 @@ mod tests {
     }
 
     #[test]
+    fn test_from_timeline_data_positions_match() {
+        use crate::timeline::WorldTimeline;
+
+        let system = simple_system();
+        let tl = WorldTimeline::new(&system, 0.0, 86_400.0 * 30.0, 3600.0);
+        let data = tl.massive_body_data();
+        let cache = EphemerisCache::from_timeline_data(&system, data);
+
+        // Positions from cache must match timeline at many times
+        for step in 0..100 {
+            let t = f64::from(step) * 3600.0;
+            for i in 0..system.bodies.len() {
+                if is_significant(system.bodies[i].body_type, system.bodies[i].parent) {
+                    let tl_pos = tl.body_position(i, t);
+                    let cache_pos = cache.body_position_at(i, t);
+                    assert!(tl_pos.distance(cache_pos) < 1.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_from_timeline_data_gravity_matches() {
+        use crate::timeline::WorldTimeline;
+
+        let system = simple_system();
+        let tl = WorldTimeline::new(&system, 0.0, 86_400.0 * 30.0, 3600.0);
+        let data = tl.massive_body_data();
+        let cache = EphemerisCache::from_timeline_data(&system, data);
+
+        let test_pos = DVec2::new(AU, 0.0);
+        let g_tl = tl.gravity_at(test_pos, 0.0);
+        let g_cache = cache.compute_gravity(test_pos, 0.0);
+
+        let err = (g_tl - g_cache).length() / g_tl.length().max(1e-20);
+        assert!(err < 1e-10);
+    }
+
+    #[test]
+    fn test_from_timeline_data_time_range() {
+        use crate::timeline::WorldTimeline;
+
+        let system = simple_system();
+        let horizon = 86_400.0 * 30.0;
+        let tl = WorldTimeline::new(&system, 0.0, horizon, 3600.0);
+        let data = tl.massive_body_data();
+        let cache = EphemerisCache::from_timeline_data(&system, data);
+
+        assert!(cache.t_start().abs() < 1.0);
+        assert!((cache.t_end() - horizon).abs() < 3600.0);
+        assert_eq!(cache.massive_count(), tl.n_massive());
+        assert_eq!(cache.small_count(), 0);
+    }
+
+    #[test]
     fn test_zem_correct_basic() {
         use crate::planner_types::PorkChopPoint;
         use crate::transfer::{departure_velocity, solve_lambert_fast};
@@ -1190,5 +1266,33 @@ mod tests {
         // Initial waypoint + final push = at least 2
         assert!(result.waypoints.len() >= 2);
         assert!(result.total_dv > 0.0);
+    }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn cache_from_timeline_matches_positions(t_frac in 0.01..0.99f64) {
+                use crate::timeline::WorldTimeline;
+
+                let system = simple_system();
+                let horizon = 86_400.0 * 30.0;
+                let tl = WorldTimeline::new(&system, 0.0, horizon, 3600.0);
+                let data = tl.massive_body_data();
+                let cache = EphemerisCache::from_timeline_data(&system, data);
+
+                let t = t_frac * horizon;
+                for i in 0..system.bodies.len() {
+                    if is_significant(system.bodies[i].body_type, system.bodies[i].parent) {
+                        let tl_pos = tl.body_position(i, t);
+                        let cache_pos = cache.body_position_at(i, t);
+                        prop_assert!(tl_pos.distance(cache_pos) < 1.0,
+                            "body {i} at t={t}: tl={tl_pos:?} cache={cache_pos:?}");
+                    }
+                }
+            }
+        }
     }
 }

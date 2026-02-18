@@ -193,6 +193,71 @@ impl Orrery {
         sim.set_n_active(n_active);
         (sim, idx)
     }
+
+    /// Propagate a ship as a REBOUND test particle with impulsive burns.
+    ///
+    /// Clones the orrery's REBOUND sim, adds a massless test particle, and
+    /// integrates alongside the massive bodies using IAS15. Burns are applied
+    /// as instantaneous velocity changes at their scheduled times, with the
+    /// integrator reset after each discontinuity.
+    ///
+    /// Returns `(final_position, final_velocity, waypoints)`.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::while_float)]
+    pub fn propagate_ship(
+        &self,
+        pos: DVec2,
+        vel: DVec2,
+        burns: &[(f64, DVec2)],
+        t_end: f64,
+        n_samples: i32,
+    ) -> (DVec2, DVec2, Vec<DVec2>) {
+        let (mut sim, tp_idx) = self.sim_with_test_particle(pos, vel);
+        let t_start = sim.time();
+        let total_time = t_end - t_start;
+        let sample_dt = total_time / f64::from(n_samples.max(1));
+
+        let mut waypoints = Vec::with_capacity(n_samples as usize + 1);
+        waypoints.push(pos);
+
+        let mut burn_idx = 0;
+        let mut next_wp_time = t_start + sample_dt;
+
+        let mut t = t_start;
+        while t < t_end - 0.5 {
+            // Check for burns before next waypoint
+            if burn_idx < burns.len() && burns[burn_idx].0 <= next_wp_time {
+                let burn_time = burns[burn_idx].0;
+                if burn_time > t + 0.5 {
+                    sim.integrate(burn_time);
+                    sim.move_to_heliocentric();
+                    t = burn_time;
+                }
+                // Apply impulsive burn
+                let cur_pos = sim.particle_position(tp_idx);
+                let cur_vel = sim.particle_velocity(tp_idx);
+                let new_vel = cur_vel + burns[burn_idx].1;
+                sim.set_particle_state(tp_idx, cur_pos.x, cur_pos.y, new_vel.x, new_vel.y);
+                sim.reset_time(t);
+                burn_idx += 1;
+                continue;
+            }
+
+            // Integrate to next waypoint time or t_end
+            let target = next_wp_time.min(t_end);
+            sim.integrate(target);
+            sim.move_to_heliocentric();
+            t = target;
+
+            if t >= next_wp_time - 0.5 {
+                waypoints.push(sim.particle_position(tp_idx));
+                next_wp_time += sample_dt;
+            }
+        }
+
+        let final_pos = sim.particle_position(tp_idx);
+        let final_vel = sim.particle_velocity(tp_idx);
+        (final_pos, final_vel, waypoints)
+    }
 }
 
 impl Clone for Orrery {
@@ -483,6 +548,107 @@ mod tests {
             // Should be near the Keplerian position
             let kep_pos = system.body_position(idx, 0.0);
             assert!(pos.distance(kep_pos) < AU * 0.01);
+        }
+    }
+
+    #[test]
+    fn test_propagate_ship_no_burns() {
+        let system = SolarSystem::generate_simple();
+        let orrery = Orrery::new(&system, 0.0);
+        let pos = DVec2::new(AU, 0.0);
+        let vel = DVec2::new(0.0, 30_000.0);
+        let t_end = 86_400.0 * 10.0;
+        let n = 100;
+        let (final_pos, final_vel, waypoints) = orrery.propagate_ship(pos, vel, &[], t_end, n);
+        assert!(waypoints.len() > 10);
+        assert!(final_pos.length() > 0.0);
+        assert!(final_vel.length() > 0.0);
+
+        // Compare with simulate_with_orrery (ground truth)
+        let (orrery_wps, _) = crate::transfer::simulate_with_orrery(&orrery, pos, vel, t_end, n);
+        let orrery_end = *orrery_wps.last().unwrap();
+        let err = final_pos.distance(orrery_end) / orrery_end.length().max(1.0);
+        assert!(err < 0.01, "propagate_ship vs orrery: err={err}");
+    }
+
+    #[test]
+    fn test_propagate_ship_with_burn() {
+        let system = SolarSystem::generate_simple();
+        let orrery = Orrery::new(&system, 0.0);
+        let pos = DVec2::new(AU, 0.0);
+        let vel = DVec2::new(0.0, 30_000.0);
+        let t_end = 86_400.0 * 10.0;
+
+        // Propagate without burn
+        let (no_burn_end, _, _) = orrery.propagate_ship(pos, vel, &[], t_end, 100);
+
+        // Propagate with a burn at t=0
+        let burn = (0.0, DVec2::new(0.0, 1000.0));
+        let (burn_end, _, wps) = orrery.propagate_ship(pos, vel, &[burn], t_end, 100);
+
+        // Burn should cause divergence
+        assert!(burn_end.distance(no_burn_end) > 1e6);
+        assert!(wps.len() > 10);
+    }
+
+    #[test]
+    fn test_propagate_ship_mid_trajectory_burn() {
+        let system = SolarSystem::generate_simple();
+        let orrery = Orrery::new(&system, 0.0);
+        let pos = DVec2::new(AU, 0.0);
+        let vel = DVec2::new(0.0, 30_000.0);
+        let t_end = 86_400.0 * 10.0;
+
+        // Burn at midpoint (exercises the burn_time > t + 0.5 branch)
+        let burn_time = t_end / 2.0;
+        let burn = (burn_time, DVec2::new(0.0, 1000.0));
+
+        let (final_pos, _, wps) = orrery.propagate_ship(pos, vel, &[burn], t_end, 100);
+        assert!(wps.len() > 10);
+        assert!(final_pos.length() > 0.0);
+
+        // Should differ from no-burn trajectory
+        let (no_burn_end, _, _) = orrery.propagate_ship(pos, vel, &[], t_end, 100);
+        assert!(final_pos.distance(no_burn_end) > 1e5);
+    }
+
+    #[test]
+    fn test_propagate_ship_circular_orbit_stability() {
+        let system = SolarSystem::generate_simple();
+        let orrery = Orrery::new(&system, 0.0);
+        let r = AU;
+        let v = (G * system.star_mass / r).sqrt();
+        let pos = DVec2::new(r, 0.0);
+        let vel = DVec2::new(0.0, v);
+        let period = 2.0 * std::f64::consts::PI * (r.powi(3) / (G * system.star_mass)).sqrt();
+
+        let (final_pos, _, _) = orrery.propagate_ship(pos, vel, &[], period, 200);
+        let drift = pos.distance(final_pos) / r;
+        assert!(drift < 0.05, "circular orbit drift: {drift}");
+    }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn orrery_clone_produces_identical_positions(steps in 10..200u32) {
+                let system = SolarSystem::generate_simple();
+                let mut orrery = Orrery::new(&system, 0.0);
+                let mut clone = orrery.clone();
+                let dt = 3600.0;
+                for _ in 0..steps {
+                    orrery.step(dt);
+                    clone.step(dt);
+                }
+                for i in 0..system.bodies.len() {
+                    let a = orrery.body_position(i);
+                    let b = clone.body_position(i);
+                    prop_assert!(a.distance(b) < 1.0,
+                        "body {i} diverged after {steps} steps: {a:?} vs {b:?}");
+                }
+            }
         }
     }
 }

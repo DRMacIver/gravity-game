@@ -292,6 +292,19 @@ impl WorldTimeline {
     pub const fn system(&self) -> &SolarSystem {
         &self.system
     }
+
+    /// Extract massive body spline data for sharing with worker threads.
+    ///
+    /// Returns `(system_index, GM, HermiteSamples)` for each massive body.
+    /// Workers can build an `EphemerisCache::from_timeline_data()` from this,
+    /// ensuring body positions are identical to the timeline's (no re-integration).
+    pub fn massive_body_data(&self) -> Vec<(usize, f64, HermiteSamples)> {
+        self.massive
+            .iter()
+            .enumerate()
+            .map(|(i, bt)| (bt.system_idx, self.massive_mu[i], bt.samples.clone()))
+            .collect()
+    }
 }
 
 /// Pre-computed extension data that can be computed on a background thread
@@ -652,6 +665,24 @@ mod tests {
         let tl = WorldTimeline::new(&system, 0.0, 86_400.0, 3600.0);
         let sys = tl.system();
         assert_eq!(sys.bodies.len(), system.bodies.len());
+    }
+
+    #[test]
+    fn test_massive_body_data_round_trip() {
+        let system = simple_system();
+        let tl = WorldTimeline::new(&system, 0.0, 86_400.0 * 30.0, 3600.0);
+        let data = tl.massive_body_data();
+        // Should have one entry per massive body
+        assert_eq!(data.len(), tl.n_massive());
+        // Verify spline data matches timeline queries at many sample times
+        for &(sys_idx, _mu, ref samples) in &data {
+            for step in 0..50 {
+                let t = f64::from(step) * 3600.0;
+                let (spline_pos, _) = samples.at(t);
+                let tl_pos = tl.body_position(sys_idx, t);
+                assert!(spline_pos.distance(tl_pos) < 1.0);
+            }
+        }
     }
 
     #[test]
