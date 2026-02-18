@@ -408,7 +408,7 @@ impl EphemerisCache {
             }
             prev_error = err_len;
 
-            // Numerical Jacobian (2 extra simulations per iteration)
+            // Numerical Jacobian (2 extra simulations per iteration).
             let h = vel.length() * 1e-7;
             let (end_x, _) =
                 self.simulate_endpoint(from_pos, vel + DVec2::new(h, 0.0), t_dep, t_arr, dt);
@@ -427,7 +427,6 @@ impl EphemerisCache {
             let dvx = j22.mul_add(error.x, -(j12 * error.y)) / det;
             let dvy = j11.mul_add(error.y, -(j21 * error.x)) / det;
 
-            // Damped Newton step
             let dv_mag = dvx.hypot(dvy);
             let max_step = vel.length() * 0.5;
             let scale = if dv_mag > max_step { max_step / dv_mag } else { 1.0 };
@@ -436,6 +435,129 @@ impl EphemerisCache {
             steps.push(vel);
         }
         (vel, steps)
+    }
+
+    /// Like `correct_departure` but includes fixed mid-course burns in each
+    /// simulation. Designed for slingshot trajectories where the flyby
+    /// body's gravitational lens creates caustics that defeat Newton-Raphson.
+    ///
+    /// Uses multi-level grid search: progressively finer grids centered on
+    /// the best candidate. Robust against the nonlinear folding near flybys.
+    ///
+    /// Returns `(corrected_velocity, intermediate_velocities)`.
+    #[allow(clippy::cast_precision_loss, clippy::too_many_arguments)]
+    pub fn correct_departure_with_burns(
+        &self,
+        from_pos: DVec2,
+        to_idx: usize,
+        initial_vel: DVec2,
+        burns: &[(f64, DVec2)],
+        t_dep: f64,
+        t_arr: f64,
+        dt: f64,
+        grid_levels: usize,
+    ) -> (DVec2, Vec<DVec2>) {
+        let dest_pos = self.body_position_at(to_idx, t_arr);
+        let mut best_vel = initial_vel;
+        let mut best_error = f64::INFINITY;
+
+        if grid_levels > 0 {
+            // Level 0: coarse grid ±20% of velocity magnitude.
+            let coarse_n = if grid_levels >= 5 { 31_usize } else { 11 };
+            let mut range = initial_vel.length() * 0.2;
+            let mut center = initial_vel;
+            for iy in 0..coarse_n {
+                for ix in 0..coarse_n {
+                    let dx = range * (2.0 * (ix as f64) / (coarse_n - 1) as f64 - 1.0);
+                    let dy = range * (2.0 * (iy as f64) / (coarse_n - 1) as f64 - 1.0);
+                    let test_vel = center + DVec2::new(dx, dy);
+                    let (ship_end, _, _) =
+                        self.propagate_with_burns(from_pos, test_vel, burns, t_dep, t_arr, dt);
+                    let err = ship_end.distance(dest_pos);
+                    if err < best_error {
+                        best_error = err;
+                        best_vel = test_vel;
+                    }
+                }
+            }
+
+            // Refinement levels with 11×11 grids.
+            let n_fine = 11_usize;
+            for _ in 1..grid_levels {
+                range = range * 2.0 / (coarse_n - 1) as f64;
+                center = best_vel;
+                for iy in 0..n_fine {
+                    for ix in 0..n_fine {
+                        let dx = range * (2.0 * (ix as f64) / (n_fine - 1) as f64 - 1.0);
+                        let dy = range * (2.0 * (iy as f64) / (n_fine - 1) as f64 - 1.0);
+                        let test_vel = center + DVec2::new(dx, dy);
+                        let (ship_end, _, _) =
+                            self.propagate_with_burns(from_pos, test_vel, burns, t_dep, t_arr, dt);
+                        let err = ship_end.distance(dest_pos);
+                        if err < best_error {
+                            best_error = err;
+                            best_vel = test_vel;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Newton-Raphson polish from the best candidate.
+        let mut vel = best_vel;
+        let mut prev_err = best_error;
+        for _ in 0..20 {
+            let (ship_end, _, _) =
+                self.propagate_with_burns(from_pos, vel, burns, t_dep, t_arr, dt);
+            let error = ship_end - dest_pos;
+            let err_len = error.length();
+
+            if err_len < best_error {
+                best_error = err_len;
+                best_vel = vel;
+            }
+            if err_len < 1e6 || err_len > prev_err * 2.0 {
+                break;
+            }
+            prev_err = err_len;
+
+            let h = vel.length() * 1e-4;
+            let (end_x, _, _) = self.propagate_with_burns(
+                from_pos,
+                vel + DVec2::new(h, 0.0),
+                burns,
+                t_dep,
+                t_arr,
+                dt,
+            );
+            let (end_y, _, _) = self.propagate_with_burns(
+                from_pos,
+                vel + DVec2::new(0.0, h),
+                burns,
+                t_dep,
+                t_arr,
+                dt,
+            );
+
+            let j11 = (end_x.x - ship_end.x) / h;
+            let j12 = (end_y.x - ship_end.x) / h;
+            let j21 = (end_x.y - ship_end.y) / h;
+            let j22 = (end_y.y - ship_end.y) / h;
+            let det = j11.mul_add(j22, -(j12 * j21));
+            if det.abs() < 1e-30 {
+                break;
+            }
+
+            let dvx = j22.mul_add(error.x, -(j12 * error.y)) / det;
+            let dvy = j11.mul_add(error.y, -(j21 * error.x)) / det;
+            let dv_mag = dvx.hypot(dvy);
+            let max_step = vel.length() * 0.05;
+            let scale = if dv_mag > max_step { max_step / dv_mag } else { 1.0 };
+            vel.x -= dvx * scale;
+            vel.y -= dvy * scale;
+        }
+
+        (best_vel, vec![initial_vel, best_vel])
     }
 
     /// Compute unpowered (zero-thrust) ship trajectory and store as Hermite spline.
@@ -1326,5 +1448,63 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_correct_departure_with_burns_grid_search() {
+        use crate::transfer::solve_lambert_fast;
+
+        let system = system_with_small_body_and_giant();
+        let from_idx = 1;
+        let to_idx = 3;
+        let t_dep = 86_400.0 * 60.0;
+        let travel = 86_400.0 * 300.0;
+        let t_arr = t_dep + travel;
+        let dt = 86_400.0;
+
+        let cache = EphemerisCache::precompute_gravity_only(&system, 0.0, t_arr + 86_400.0, 3600.0);
+        let from_pos = cache.body_position_at(from_idx, t_dep);
+        let to_pos = cache.body_position_at(to_idx, t_arr);
+
+        let (v_lambert, _) = solve_lambert_fast(system.star_mass, from_pos, to_pos, travel)
+            .expect("Lambert must converge");
+
+        // Use 1 grid level (11×11 coarse only) so NR polish can improve
+        let (corrected, intermediates) = cache.correct_departure_with_burns(
+            from_pos,
+            to_idx,
+            v_lambert,
+            &[],
+            t_dep,
+            t_arr,
+            dt,
+            1,
+        );
+
+        assert!(corrected.x.is_finite());
+        assert!(corrected.y.is_finite());
+        assert!(!intermediates.is_empty());
+
+        let (end_pos, _) = cache.simulate_endpoint(from_pos, corrected, t_dep, t_arr, dt);
+        let dest_pos = cache.body_position_at(to_idx, t_arr);
+        let miss_ratio = end_pos.distance(dest_pos) / dest_pos.length().max(1.0);
+        assert!(miss_ratio < 0.5);
+    }
+
+    #[test]
+    fn test_correct_departure_with_burns_degenerate() {
+        // Near-zero travel time → all endpoints equal regardless of velocity
+        // → Jacobian is zero → det < 1e-30 → NR bails out gracefully.
+        let system = simple_system();
+        let t_end = 86_400.0 * 30.0;
+        let cache = EphemerisCache::precompute_gravity_only(&system, 0.0, t_end, 3600.0);
+
+        let pos = DVec2::new(AU, 0.0);
+        let vel = DVec2::new(0.0, 30_000.0);
+        // Travel time of 1 second with dt=3600 → zero propagation steps → degenerate Jacobian
+        let (result, _) = cache.correct_departure_with_burns(pos, 1, vel, &[], 0.0, 1.0, 3600.0, 1);
+
+        assert!(result.x.is_finite());
+        assert!(result.y.is_finite());
     }
 }

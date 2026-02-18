@@ -75,9 +75,10 @@ fn print_porkchop(points: &[PorkChopPoint]) {
         if i > 0 {
             print!(",");
         }
+        let fuel = if p.fuel_required.is_finite() { p.fuel_required } else { -1.0 };
         print!(
             "\n      {{\"t_dep\":{},\"t_arr\":{},\"dv_total\":{:.1},\"fuel\":{:.1}}}",
-            p.t_dep, p.t_arr, p.dv_total, p.fuel_required
+            p.t_dep, p.t_arr, p.dv_total, fuel
         );
     }
     print!("]");

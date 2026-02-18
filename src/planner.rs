@@ -1361,94 +1361,61 @@ pub fn plan_route(
                     dv_flyby1 + dv_flyby2 + leg2_correction_dv + leg3_correction_dv;
                 (cur_vel, wp_all, total_flyby_dv, correction_burns)
             } else if route.via_bodies.len() == 1 && route.burn_sequence.len() >= 2 {
-                // Single-flyby: 2-leg propagation (departure → via → destination)
-                let t_flyby = route.burn_sequence[1].time;
-                let via_idx = route.via_bodies[0];
+                // Single-flyby N-body refinement:
+                //
+                // First try the sampling's departure velocity under N-body
+                // gravity (fast path). If the trajectory misses the
+                // destination, fall back to grid search over departure
+                // velocities to find one that uses the gravity assist
+                // naturally. No Oberth burn — the flyby body's gravity
+                // provides the deflection.
+                let dep_dv_sampling =
+                    route.burn_sequence.first().map_or(0.0, |b| b.delta_v.length());
 
-                // Leg 1: departure → flyby
-                let (leg1_end_pos, leg1_end_vel, mut wp_all) = cache.propagate_with_burns(
+                // Fast path: try the sampling's velocity under N-body.
+                let (endpos_fast, endvel_fast, waypoints_fast) = cache.propagate_with_burns(
                     dep_pos,
                     dep_vel,
                     &[],
                     route.departure_time,
-                    t_flyby,
+                    arrival_time,
                     phase5_dt,
                 );
+                let fast_error = endpos_fast.distance(arrival_pos) / arrival_pos.length().max(1.0);
 
-                // Lambert solve for leg 2 from flyby position to destination
-                let tof2 = arrival_time - t_flyby;
-                let via_vel = nbody_velocity(&cache, system, via_idx, t_flyby);
-                let leg2_sols = lambert_multi_mu(
-                    &cache,
-                    system,
-                    leg1_end_pos,
-                    arrival_pos,
-                    tof2,
-                    t_flyby,
-                    arrival_time,
-                    via_vel,
-                );
+                let (dep_corrected, ev, wp_all) = if fast_error < 0.01 {
+                    // Sampling velocity works under N-body — use as-is.
+                    (dep_vel, endvel_fast, waypoints_fast)
+                } else {
+                    // Grid search for departure velocity that reaches the
+                    // destination under full N-body gravity. Scale grid
+                    // resolution to the refinement budget.
+                    let grid_levels = config.n_refine.min(8);
+                    let (corr, _) = cache.correct_departure_with_burns(
+                        dep_pos,
+                        to_idx,
+                        dep_vel,
+                        &[],
+                        route.departure_time,
+                        arrival_time,
+                        phase5_dt,
+                        grid_levels,
+                    );
+                    let (_ep, ev2, wp2) = cache.propagate_with_burns(
+                        dep_pos,
+                        corr,
+                        &[],
+                        route.departure_time,
+                        arrival_time,
+                        phase5_dt,
+                    );
+                    (corr, ev2, wp2)
+                };
 
-                // Compute flyby delta-v via Oberth maneuver
-                // Compute flyby delta-v via Oberth maneuver
-                let &(v2_dep, _) = leg2_sols.first()?;
-                let via_body = &system.bodies[via_idx];
-                let dv_flyby =
-                    oberth_flyby_dv(leg1_end_vel, v2_dep, via_vel, via_body.radius, via_body.mass);
-                let leg2_vel = v2_dep;
+                let dep_dv_corrected = (dep_corrected - dep_ship_vel).length();
+                let flyby_correction_dv = dep_dv_corrected - dep_dv_sampling;
 
-                // Leg 2: propagate flyby → destination with mid-course corrections
-                let correction_interval = (tof2 / 8.0).min(365.0 * 86_400.0);
-                let mut cur_pos = leg1_end_pos;
-                let mut cur_vel = leg2_vel;
-                let mut t_seg_start = t_flyby;
-                let mut leg2_correction_dv = 0.0_f64;
-                let mut correction_burns = Vec::new();
-
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let n_seg = ((tof2 / correction_interval).ceil() as usize).max(1);
-                for _ in 0..n_seg {
-                    let remaining = arrival_time - t_seg_start;
-                    if remaining > phase5_dt {
-                        if remaining > config.min_tof {
-                            let target = nbody_position(&cache, system, to_idx, arrival_time);
-                            let ref_vel = nbody_velocity(&cache, system, to_idx, t_seg_start);
-                            let corr = lambert_multi_mu(
-                                &cache,
-                                system,
-                                cur_pos,
-                                target,
-                                remaining,
-                                t_seg_start,
-                                arrival_time,
-                                ref_vel,
-                            );
-                            if let Some(&(cv, _)) = corr.first() {
-                                let dv = cv - cur_vel;
-                                leg2_correction_dv += dv.length();
-                                correction_burns
-                                    .push(PlannedBurn { time: t_seg_start, delta_v: dv });
-                                cur_vel = cv;
-                            }
-                        }
-
-                        let t_seg_end = (t_seg_start + correction_interval).min(arrival_time);
-                        let (ep, ev, seg_wp) = cache.propagate_with_burns(
-                            cur_pos,
-                            cur_vel,
-                            &[],
-                            t_seg_start,
-                            t_seg_end,
-                            phase5_dt,
-                        );
-                        wp_all.extend_from_slice(&seg_wp[1..]);
-                        cur_pos = ep;
-                        cur_vel = ev;
-                        t_seg_start = t_seg_end;
-                    }
-                }
-
-                (cur_vel, wp_all, dv_flyby + leg2_correction_dv, correction_burns)
+                (ev, wp_all, flyby_correction_dv, Vec::new())
             } else {
                 // Direct transfer: propagate with periodic mid-course corrections
                 // to counteract N-body drift from the Lambert 2-body assumption.

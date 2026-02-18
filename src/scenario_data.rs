@@ -707,7 +707,9 @@ fn construct_jovian_params() -> Vec<f64> {
             let mut params = base.clone();
             params[2] = anomaly;
             let (system, _) = build_jovian_system(&params);
-            let config = PlannerConfig::coverage().for_transfer(&system, 1, 3);
+            let config =
+                PlannerConfig { n_single_flyby: 0, n_double_flyby: 0, ..PlannerConfig::coverage() }
+                    .for_transfer(&system, 1, 3);
             let result = jovian_eval_inner(&system, &ship, &config, &params);
             if result.is_feasible() && result.objective > best_obj {
                 best_obj = result.objective;
@@ -815,10 +817,14 @@ fn jovian_eval_inner(
     ScoreResult { objective, constraints: vec![c_affordable, c_between, c_hill, c_diverse] }
 }
 
-fn jovian_eval(v: &[f64]) -> ScoreResult {
+fn jovian_eval_with_base(v: &[f64], base: PlannerConfig) -> ScoreResult {
     let (system, ship) = build_jovian_system(v);
-    let config = PlannerConfig::default().for_transfer(&system, 1, 3);
+    let config = base.for_transfer(&system, 1, 3);
     jovian_eval_inner(&system, &ship, &config, v)
+}
+
+fn jovian_eval(v: &[f64]) -> ScoreResult {
+    jovian_eval_with_base(v, PlannerConfig::default())
 }
 
 fn parse_jovian_params(json: &str) -> Vec<f64> {
@@ -882,7 +888,7 @@ fn optimize_jovian_progress(
     constrained_optimize_with_progress(initial, &problem, max_evals, &config, &mut progress_cb)
 }
 
-fn inspect_jovian() -> ScenarioReport {
+fn inspect_jovian_with_config(base: PlannerConfig) -> ScenarioReport {
     let params = load_jovian_params();
     let (system, ship) = build_jovian_system(&params);
 
@@ -905,7 +911,7 @@ fn inspect_jovian() -> ScenarioReport {
     for &from in &inhabited {
         for &to in &inhabited {
             if from != to {
-                let cfg = PlannerConfig::default().for_transfer(&system, from, to);
+                let cfg = base.clone().for_transfer(&system, from, to);
                 horizon = horizon.max(cfg.horizon);
                 // Cover destination's orbital period for quick_transfer_cost search
                 let r2 = system.approx_star_distance(to).max(1.0);
@@ -931,7 +937,7 @@ fn inspect_jovian() -> ScenarioReport {
         }
     }
 
-    let result = jovian_eval(&params);
+    let result = jovian_eval_with_base(&params, base);
     let constraint_status: Vec<ConstraintStatus> = JOVIAN_CONSTRAINT_NAMES
         .iter()
         .zip(result.constraints.iter())
@@ -950,6 +956,10 @@ fn inspect_jovian() -> ScenarioReport {
         objective: result.objective,
         feasible: result.is_feasible(),
     }
+}
+
+fn inspect_jovian() -> ScenarioReport {
+    inspect_jovian_with_config(PlannerConfig::default())
 }
 
 // ---------------------------------------------------------------------------
@@ -1033,9 +1043,9 @@ fn build_slingshot_system(v: &[f64]) -> (SolarSystem, Ship) {
     (system, ship)
 }
 
-fn slingshot_eval(v: &[f64]) -> ScoreResult {
+fn slingshot_eval_with_base(v: &[f64], base: PlannerConfig) -> ScoreResult {
     let (system, ship) = build_slingshot_system(v);
-    let config = PlannerConfig::default().for_transfer(&system, 1, 3);
+    let config = base.for_transfer(&system, 1, 3);
 
     // Direct transfers
     let direct = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config, None);
@@ -1070,6 +1080,10 @@ fn slingshot_eval(v: &[f64]) -> ScoreResult {
     };
 
     ScoreResult { objective: savings, constraints: vec![c_sling, c_direct] }
+}
+
+fn slingshot_eval(v: &[f64]) -> ScoreResult {
+    slingshot_eval_with_base(v, PlannerConfig::default())
 }
 
 fn parse_slingshot_params(json: &str) -> Vec<f64> {
@@ -1133,7 +1147,7 @@ fn optimize_slingshot_progress(
     constrained_optimize_with_progress(initial, &problem, max_evals, &config, &mut progress_cb)
 }
 
-fn inspect_slingshot() -> ScenarioReport {
+fn inspect_slingshot_with_config(base: PlannerConfig) -> ScenarioReport {
     let params = load_slingshot_params();
     let (system, ship) = build_slingshot_system(&params);
 
@@ -1156,7 +1170,7 @@ fn inspect_slingshot() -> ScenarioReport {
     for &from in &inhabited {
         for &to in &inhabited {
             if from != to {
-                let cfg = PlannerConfig::default().for_transfer(&system, from, to);
+                let cfg = base.clone().for_transfer(&system, from, to);
                 horizon = horizon.max(cfg.horizon);
                 let r2 = system.approx_star_distance(to).max(1.0);
                 let dest_period = TAU * (r2.powi(3) / (crate::orbit::G * system.star_mass)).sqrt();
@@ -1180,7 +1194,7 @@ fn inspect_slingshot() -> ScenarioReport {
         }
     }
 
-    let result = slingshot_eval(&params);
+    let result = slingshot_eval_with_base(&params, base);
     let constraint_status: Vec<ConstraintStatus> = SLINGSHOT_CONSTRAINT_NAMES
         .iter()
         .zip(result.constraints.iter())
@@ -1199,6 +1213,10 @@ fn inspect_slingshot() -> ScenarioReport {
         objective: result.objective,
         feasible: result.is_feasible(),
     }
+}
+
+fn inspect_slingshot() -> ScenarioReport {
+    inspect_slingshot_with_config(PlannerConfig::default())
 }
 
 // ---------------------------------------------------------------------------
@@ -1547,10 +1565,15 @@ mod tests {
         assert_eq!(system.bodies[2].body_type, BodyType::GasGiant);
     }
 
+    /// Config for Jovian tests: default grid size (reliable), no slingshot search (fast).
+    fn jovian_test_config() -> PlannerConfig {
+        PlannerConfig { n_single_flyby: 0, n_double_flyby: 0, ..PlannerConfig::default() }
+    }
+
     #[test]
     fn test_jovian_eval_structure() {
         let v = load_jovian_params();
-        let result = jovian_eval(&v);
+        let result = jovian_eval_with_base(&v, jovian_test_config());
         assert_eq!(result.constraints.len(), 4);
         assert!(result.objective.is_finite());
     }
@@ -1567,7 +1590,7 @@ mod tests {
 
     #[test]
     fn test_jovian_inspect() {
-        let report = inspect_jovian();
+        let report = inspect_jovian_with_config(jovian_test_config());
         assert_eq!(report.scenario_name, "jovian");
         assert_eq!(report.bodies.len(), 4);
     }
@@ -1575,7 +1598,7 @@ mod tests {
     #[test]
     fn test_jovian_constraints_feasible() {
         let v = load_jovian_params();
-        let result = jovian_eval(&v);
+        let result = jovian_eval_with_base(&v, jovian_test_config());
         assert!(result.is_feasible());
     }
 
@@ -1637,7 +1660,7 @@ mod tests {
     #[test]
     fn test_construct_jovian_has_affordable_routes() {
         let params = construct_jovian_params();
-        let result = jovian_eval(&params);
+        let result = jovian_eval_with_base(&params, jovian_test_config());
         // The construction must at least produce affordable transfers
         assert!(result.constraints[0] > 0.0);
         assert!(result.objective > 1.0);
@@ -1649,7 +1672,7 @@ mod tests {
         // With body-radius exclusion zones (not SOI), routes must still exist.
         let params = construct_jovian_base();
         let (system, ship) = build_jovian_system(&params);
-        let config = PlannerConfig::default().for_transfer(&system, 1, 3);
+        let config = jovian_test_config().for_transfer(&system, 1, 3);
         let options = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config, None);
         let fuel_budget = ship.fuel * 0.9;
         assert!(options.iter().any(|o| o.fuel_required <= fuel_budget));
@@ -1661,7 +1684,7 @@ mod tests {
         // players use when selecting a destination.
         let v = load_jovian_params();
         let (system, ship) = build_jovian_system(&v);
-        let config = PlannerConfig::default().for_transfer(&system, 1, 3);
+        let config = jovian_test_config().for_transfer(&system, 1, 3);
         let options = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config, None);
         let fuel_budget = ship.fuel * 0.9;
         // Must have at least one affordable option with 10% fuel margin
@@ -1673,7 +1696,7 @@ mod tests {
         // Use the game's actual planner pipeline to verify route diversity.
         let v = load_jovian_params();
         let (system, ship) = build_jovian_system(&v);
-        let config = PlannerConfig::default().for_transfer(&system, 1, 3);
+        let config = jovian_test_config().for_transfer(&system, 1, 3);
         let options = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config, None);
         let fuel_budget = ship.fuel * 0.9;
         let affordable: Vec<&TransferOption> =
@@ -1689,7 +1712,7 @@ mod tests {
     fn test_jovian_affordable_constraint_uses_margin() {
         // Verify the constraint value reflects 10% margin, not raw fuel
         let v = load_jovian_params();
-        let result = jovian_eval(&v);
+        let result = jovian_eval_with_base(&v, jovian_test_config());
         // c_affordable is the first constraint
         let c_affordable = result.constraints[0];
         // Must be positive (feasible) and represent fuel_budget - fuel, not ship.fuel - fuel
@@ -1721,7 +1744,8 @@ mod tests {
     #[test]
     fn test_slingshot_eval_structure() {
         let v = load_slingshot_params();
-        let result = slingshot_eval(&v);
+        let config = PlannerConfig { n_single_flyby: 10, ..PlannerConfig::coverage() };
+        let result = slingshot_eval_with_base(&v, config);
         assert_eq!(result.constraints.len(), 2);
         assert!(result.objective.is_finite());
     }
@@ -1738,7 +1762,8 @@ mod tests {
 
     #[test]
     fn test_slingshot_inspect() {
-        let report = inspect_slingshot();
+        let config = PlannerConfig { n_single_flyby: 10, ..PlannerConfig::coverage() };
+        let report = inspect_slingshot_with_config(config);
         assert_eq!(report.scenario_name, "slingshot");
         assert_eq!(report.bodies.len(), 4);
     }
