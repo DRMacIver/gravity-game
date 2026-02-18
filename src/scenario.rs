@@ -1,6 +1,8 @@
 use crate::game::{Camera, Game, GameConfig};
 use crate::orbit::AU;
-use crate::scenario_data::{build_basic_from_data, build_jovian_from_data};
+use crate::scenario_data::{
+    build_basic_from_data, build_jovian_from_data, build_slingshot_from_data,
+};
 use crate::ship::ShipConfig;
 
 /// A playtest scenario with a hand-crafted game state.
@@ -31,6 +33,14 @@ pub fn scenarios() -> Vec<Scenario> {
                            Its gravity well blocks direct Hohmann transfers \u{2014} plan your route carefully.",
             build: build_jovian_scenario,
         },
+        Scenario {
+            id: "slingshot",
+            name: "Slingshot",
+            description:
+                "A massive gas giant sits between Kepler Station and distant Frontier Post. \
+                           Direct transfer is too expensive \u{2014} use the giant\u{2019}s gravity to sling yourself there.",
+            build: build_slingshot_scenario,
+        },
     ]
 }
 
@@ -59,6 +69,12 @@ pub fn build_jovian_scenario() -> Game {
     scenario_game(1337, system, 10.0)
 }
 
+/// Build the Slingshot scenario.
+pub fn build_slingshot_scenario() -> Game {
+    let (system, _ship) = build_slingshot_from_data();
+    scenario_game(42, system, 30.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,9 +82,10 @@ mod tests {
     #[test]
     fn test_scenario_count() {
         let all = scenarios();
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 3);
         assert_eq!(all[0].id, "basic");
         assert_eq!(all[1].id, "jovian");
+        assert_eq!(all[2].id, "slingshot");
     }
 
     #[test]
@@ -96,6 +113,20 @@ mod tests {
     #[test]
     fn test_jovian_scenario_full_fuel() {
         let game = build_jovian_scenario();
+        assert!((game.ship.fuel - game.ship.fuel_capacity).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_slingshot_scenario_builds() {
+        let game = build_slingshot_scenario();
+        assert!(game.docked_at.is_some());
+        assert_eq!(game.system.bodies.len(), 4);
+        assert_eq!(game.system.inhabited_indices().len(), 2);
+    }
+
+    #[test]
+    fn test_slingshot_scenario_full_fuel() {
+        let game = build_slingshot_scenario();
         assert!((game.ship.fuel - game.ship.fuel_capacity).abs() < 1e-6);
     }
 }

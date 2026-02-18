@@ -953,6 +953,255 @@ fn inspect_jovian() -> ScenarioReport {
 }
 
 // ---------------------------------------------------------------------------
+// Slingshot scenario — gas giant flyby, direct transfer too expensive
+// ---------------------------------------------------------------------------
+
+const SLINGSHOT_N_PARAMS: usize = 5;
+
+fn slingshot_bounds() -> Vec<(f64, f64)> {
+    vec![
+        (3.0, 8.0),                   // jove_dist_au: Jove orbital radius (AU)
+        (8.0, 25.0),                  // frontier_dist_au: Frontier Post radius (AU)
+        (0.0, std::f64::consts::TAU), // jove_anomaly: Jove mean anomaly
+        (0.0, std::f64::consts::TAU), // frontier_anomaly: Frontier Post anomaly
+        (3.0, 15.0),                  // jove_mass_mult: mass in Jupiter masses
+    ]
+}
+
+const SLINGSHOT_CONSTRAINT_NAMES: [&str; 2] = ["sling_affordable", "direct_unaffordable"];
+
+const SLINGSHOT_KEYS: [&str; 5] =
+    ["jove_dist_au", "frontier_dist_au", "jove_anomaly", "frontier_anomaly", "jove_mass_mult"];
+
+fn build_slingshot_system(v: &[f64]) -> (SolarSystem, Ship) {
+    let star_mass = 1.989e30;
+    let jove_dist = v[0];
+    let frontier_dist = v[1];
+    let jove_anomaly = v[2];
+    let frontier_anomaly = v[3];
+    let jove_mass = v[4] * JUPITER_MASS;
+
+    let bodies = vec![
+        Body {
+            name: "Sol".to_string(),
+            mass: star_mass,
+            radius: 7e8,
+            body_type: BodyType::Star,
+            parent: None,
+            orbit: None,
+            inhabited: false,
+            settlement: None,
+        },
+        Body {
+            name: "Kepler Station".to_string(),
+            mass: 1.0,
+            radius: 1e3,
+            body_type: BodyType::Rocky,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(AU, 0.0, star_mass)),
+            inhabited: true,
+            settlement: Some(SettlementType::Colony),
+        },
+        Body {
+            name: "Jove".to_string(),
+            mass: jove_mass,
+            radius: 7e7,
+            body_type: BodyType::GasGiant,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(jove_dist * AU, jove_anomaly, star_mass)),
+            inhabited: false,
+            settlement: None,
+        },
+        Body {
+            name: "Frontier Post".to_string(),
+            mass: 1.0,
+            radius: 1e3,
+            body_type: BodyType::Rocky,
+            parent: Some(0),
+            orbit: Some(OrbitalElements::circular(frontier_dist * AU, frontier_anomaly, star_mass)),
+            inhabited: true,
+            settlement: Some(SettlementType::TechHub),
+        },
+    ];
+
+    let system = SolarSystem { bodies, star_mass };
+    let ship = Ship::new_from_config(&ShipConfig {
+        fuel_fraction: 1.0,
+        engine_level: 2,
+        fuel_tank_level: 1,
+    });
+    (system, ship)
+}
+
+fn slingshot_eval(v: &[f64]) -> ScoreResult {
+    let (system, ship) = build_slingshot_system(v);
+    let config = PlannerConfig::default().for_transfer(&system, 1, 3);
+
+    // Direct transfers
+    let direct = porkchop_pipeline(&system, &ship, 1, 3, 0.0, &config, None);
+    let cheapest_direct_fuel = direct.iter().map(|t| t.fuel_required).fold(f64::INFINITY, f64::min);
+
+    // Slingshot transfers
+    let slingshots = plan_route(&system, &ship, 1, 3, 0.0, None, &config);
+    let sling_routes: Vec<_> = slingshots.iter().filter(|t| !t.via_bodies.is_empty()).collect();
+    let cheapest_sling_fuel =
+        sling_routes.iter().map(|t| t.fuel_required).fold(f64::INFINITY, f64::min);
+
+    let fuel_budget = ship.fuel * 0.9;
+
+    // Constraint 1: slingshot affordable (fuel <= 90% of capacity)
+    let c_sling =
+        if cheapest_sling_fuel.is_finite() { fuel_budget - cheapest_sling_fuel } else { -1.0 };
+
+    // Constraint 2: direct unaffordable (fuel >= 110% of capacity)
+    let c_direct = if cheapest_direct_fuel.is_finite() {
+        ship.fuel.mul_add(-1.1, cheapest_direct_fuel)
+    } else {
+        1.0 // No direct route found = effectively unaffordable
+    };
+
+    // Objective: maximize fuel savings gap
+    let savings = if cheapest_direct_fuel.is_finite() && cheapest_sling_fuel.is_finite() {
+        (cheapest_direct_fuel - cheapest_sling_fuel) / ship.fuel
+    } else if cheapest_sling_fuel.is_finite() {
+        (ship.fuel - cheapest_sling_fuel) / ship.fuel
+    } else {
+        0.0
+    };
+
+    ScoreResult { objective: savings, constraints: vec![c_sling, c_direct] }
+}
+
+fn parse_slingshot_params(json: &str) -> Vec<f64> {
+    let mut v = vec![0.0; SLINGSHOT_N_PARAMS];
+    for line in json.lines() {
+        let line = line.trim().trim_end_matches(',');
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim().trim_matches('"');
+        let Ok(value) = val.trim().parse::<f64>() else {
+            continue;
+        };
+        if let Some(i) = SLINGSHOT_KEYS.iter().position(|&k| k == key) {
+            v[i] = value;
+        }
+    }
+    v
+}
+
+fn slingshot_to_json(v: &[f64]) -> String {
+    use std::fmt::Write;
+    let mut s = String::from("{\n");
+    for (i, &key) in SLINGSHOT_KEYS.iter().enumerate() {
+        let comma = if i + 1 < SLINGSHOT_KEYS.len() { "," } else { "" };
+        let _ = writeln!(s, "  \"{key}\": {}{comma}", v[i]);
+    }
+    s += "}\n";
+    s
+}
+
+fn load_slingshot_params() -> Vec<f64> {
+    parse_slingshot_params(include_str!("../data/scenarios/slingshot.json"))
+}
+
+/// Build the Slingshot Demo system and ship from the embedded data file.
+pub fn build_slingshot_from_data() -> (SolarSystem, Ship) {
+    let params = load_slingshot_params();
+    build_slingshot_system(&params)
+}
+
+fn optimize_slingshot_progress(
+    initial: &[f64],
+    max_evals: usize,
+    on_progress: &mut dyn FnMut(&str, &ScoreResult),
+) -> (Vec<f64>, ScoreResult) {
+    let bounds = slingshot_bounds();
+    let constraints = SLINGSHOT_CONSTRAINT_NAMES.map(|name| Constraint { name });
+    let problem =
+        ConstrainedProblem { bounds: &bounds, constraints: &constraints, scorer: &slingshot_eval };
+    let config = ConstrainedConfig {
+        outer_iters: 10,
+        initial_penalty: 10.0,
+        penalty_growth: 3.0,
+        ..ConstrainedConfig::default()
+    };
+    let mut progress_cb = |v: &[f64], r: &ScoreResult| {
+        let json = slingshot_to_json(v);
+        on_progress(&json, r);
+    };
+    constrained_optimize_with_progress(initial, &problem, max_evals, &config, &mut progress_cb)
+}
+
+fn inspect_slingshot() -> ScenarioReport {
+    let params = load_slingshot_params();
+    let (system, ship) = build_slingshot_system(&params);
+
+    let bodies: Vec<BodySummary> = system
+        .bodies
+        .iter()
+        .enumerate()
+        .map(|(i, b)| BodySummary {
+            index: i,
+            name: b.name.clone(),
+            body_type: format!("{:?}", b.body_type),
+            orbit_radius_au: b.orbit.as_ref().map_or(0.0, |o| o.semi_major_axis / AU),
+            mass: b.mass,
+            inhabited: b.inhabited,
+        })
+        .collect();
+
+    let inhabited = system.inhabited_indices();
+    let mut horizon: f64 = 86_400.0 * 365.0 * 3.0;
+    for &from in &inhabited {
+        for &to in &inhabited {
+            if from != to {
+                let cfg = PlannerConfig::default().for_transfer(&system, from, to);
+                horizon = horizon.max(cfg.horizon);
+                let r2 = system.approx_star_distance(to).max(1.0);
+                let dest_period = TAU * (r2.powi(3) / (crate::orbit::G * system.star_mass)).sqrt();
+                horizon = horizon.max(dest_period * 1.5);
+            }
+        }
+    }
+    let cache = EphemerisCache::precompute(&system, 0.0, horizon, 86_400.0);
+
+    let mut routes = Vec::new();
+    for &from in &inhabited {
+        for &to in &inhabited {
+            if from == to {
+                continue;
+            }
+            if let Some((time, fuel, affordable)) =
+                quick_transfer_cost(&cache, &system, &ship, from, to, 0.0)
+            {
+                routes.push(HopCost { from, to, total_time_s: time, fuel_kg: fuel, affordable });
+            }
+        }
+    }
+
+    let result = slingshot_eval(&params);
+    let constraint_status: Vec<ConstraintStatus> = SLINGSHOT_CONSTRAINT_NAMES
+        .iter()
+        .zip(result.constraints.iter())
+        .map(|(&name, &v)| ConstraintStatus {
+            name: name.to_string(),
+            value: v,
+            satisfied: v >= 0.0,
+        })
+        .collect();
+
+    ScenarioReport {
+        scenario_name: "slingshot".to_string(),
+        bodies,
+        routes,
+        constraint_status,
+        objective: result.objective,
+        feasible: result.is_feasible(),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Scenario registry
 // ---------------------------------------------------------------------------
 
@@ -977,6 +1226,11 @@ pub fn optimize_scenario_with_progress(
             let (optimized, result) = optimize_jovian_progress(&initial, max_evals, on_progress);
             (jovian_to_json(&optimized), result)
         }
+        "slingshot" => {
+            let initial = load_slingshot_params();
+            let (optimized, result) = optimize_slingshot_progress(&initial, max_evals, on_progress);
+            (slingshot_to_json(&optimized), result)
+        }
         _ => panic!("unknown scenario: {name}"),
     }
 }
@@ -990,13 +1244,14 @@ pub fn inspect_scenario(name: &str) -> ScenarioReport {
     match name {
         "basic" => inspect_basic(),
         "jovian" => inspect_jovian(),
+        "slingshot" => inspect_slingshot(),
         _ => panic!("unknown scenario: {name}"),
     }
 }
 
 /// List all registered scenario names.
 pub fn registered_scenarios() -> Vec<&'static str> {
-    vec!["basic", "jovian"]
+    vec!["basic", "jovian", "slingshot"]
 }
 
 /// Random search: perturb or randomize parameters, keeping the best score.
@@ -1265,9 +1520,10 @@ mod tests {
     #[test]
     fn test_registered_scenarios() {
         let names = registered_scenarios();
-        assert_eq!(names.len(), 2);
+        assert_eq!(names.len(), 3);
         assert!(names.contains(&"basic"));
         assert!(names.contains(&"jovian"));
+        assert!(names.contains(&"slingshot"));
     }
 
     // --- Jovian scenario tests ---
@@ -1439,5 +1695,51 @@ mod tests {
         // Must be positive (feasible) and represent fuel_budget - fuel, not ship.fuel - fuel
         assert!(c_affordable > 0.0);
         assert!(c_affordable.is_finite());
+    }
+
+    // --- Slingshot scenario tests ---
+
+    #[test]
+    fn test_slingshot_bounds() {
+        let bounds = slingshot_bounds();
+        assert_eq!(bounds.len(), SLINGSHOT_N_PARAMS);
+        for &(lo, hi) in &bounds {
+            assert!(lo < hi);
+        }
+    }
+
+    #[test]
+    fn test_slingshot_build_system() {
+        let v = load_slingshot_params();
+        let (system, _ship) = build_slingshot_system(&v);
+        assert_eq!(system.bodies.len(), 4);
+        let inhabited_count = system.bodies.iter().filter(|b| b.inhabited).count();
+        assert_eq!(inhabited_count, 2);
+        assert_eq!(system.bodies[2].body_type, BodyType::GasGiant);
+    }
+
+    #[test]
+    fn test_slingshot_eval_structure() {
+        let v = load_slingshot_params();
+        let result = slingshot_eval(&v);
+        assert_eq!(result.constraints.len(), 2);
+        assert!(result.objective.is_finite());
+    }
+
+    #[test]
+    fn test_slingshot_json_roundtrip() {
+        let v = load_slingshot_params();
+        let json = slingshot_to_json(&v);
+        let v2 = parse_slingshot_params(&json);
+        for (a, b) in v.iter().zip(v2.iter()) {
+            assert!((a - b).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn test_slingshot_inspect() {
+        let report = inspect_slingshot();
+        assert_eq!(report.scenario_name, "slingshot");
+        assert_eq!(report.bodies.len(), 4);
     }
 }
