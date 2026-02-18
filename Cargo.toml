@@ -32,6 +32,15 @@ path = "src/bin/optimize_scenario.rs"
 name = "inspect-scenario"
 path = "src/bin/inspect_scenario.rs"
 
+[[bin]]
+name = "route-survey"
+path = "src/bin/route_survey.rs"
+
+[[bin]]
+name = "route-renderer"
+path = "src/bin/route_renderer.rs"
+required-features = ["gui"]
+
 [features]
 default = []
 gui = ["dep:macroquad", "dep:env_logger", "dep:png"]

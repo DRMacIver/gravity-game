@@ -24,6 +24,9 @@ tests/snapshots/report/
 tests/snapshots/verify/
 .claude-reliability/
 
+# Route analysis reports
+reports/
+
 # claude-reliability managed
 .claude/bin/
 .claude/*.local.md

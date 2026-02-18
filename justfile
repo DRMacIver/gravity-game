@@ -293,3 +293,19 @@ inspect SCENARIO="slingshot":
 # Run the game (requires gui feature and display)
 run *ARGS:
 	cargo run --features gui -- {{ARGS}}
+
+# Survey a scenario's routes (outputs JSON to stdout)
+survey SCENARIO="basic" EFFORT="normal":
+	cargo run --release --bin route-survey -- {{SCENARIO}} {{EFFORT}}
+
+# Render a scenario's routes as images (requires xvfb)
+render-routes SCENARIO="basic" OUTPUT="reports/output" EFFORT="normal":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	cargo build --release --features gui --bin route-renderer
+	xvfb-run -a -s "-screen 0 1920x1080x24" \
+		target/release/route-renderer {{SCENARIO}} {{OUTPUT}} --effort {{EFFORT}}
+
+# Generate a full route analysis report
+report SCENARIO="basic" EFFORT="normal":
+	uv run scripts/route_report.py {{SCENARIO}} --effort {{EFFORT}}
