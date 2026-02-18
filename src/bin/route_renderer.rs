@@ -13,17 +13,41 @@ use gravity_game::test_harness::{
 use macroquad::prelude::*;
 use std::path::Path;
 
-/// Save raw RGBA pixel data as a PNG file.
+const RENDER_WIDTH: i32 = 1920;
+const RENDER_HEIGHT: i32 = 1080;
+
+fn renderer_conf() -> Conf {
+    Conf {
+        window_title: "Route Renderer".to_string(),
+        window_width: RENDER_WIDTH,
+        window_height: RENDER_HEIGHT,
+        window_resizable: false,
+        ..Default::default()
+    }
+}
+
+/// Save raw RGBA pixel data as a PNG file (flipped vertically).
+///
+/// macroquad's `get_screen_data()` returns pixels in OpenGL order (bottom-to-top).
+/// We flip rows so the PNG is right-side-up.
 fn save_png(path: &Path, bytes: &[u8], width: u32, height: u32) {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).ok();
     }
+    // Flip vertically: OpenGL framebuffer is bottom-to-top
+    let row_bytes = (width * 4) as usize;
+    let mut flipped = Vec::with_capacity(bytes.len());
+    for row in (0..height as usize).rev() {
+        let start = row * row_bytes;
+        flipped.extend_from_slice(&bytes[start..start + row_bytes]);
+    }
+
     let file = std::fs::File::create(path).unwrap();
     let mut encoder = png::Encoder::new(file, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().unwrap();
-    writer.write_image_data(bytes).unwrap();
+    writer.write_image_data(&flipped).unwrap();
 }
 
 /// Capture the current frame's back-buffer and save as PNG.
@@ -197,7 +221,7 @@ fn make_config(effort: &str) -> PlannerConfig {
     }
 }
 
-#[macroquad::main("Route Renderer")]
+#[macroquad::main(renderer_conf)]
 async fn main() {
     let cli = parse_args();
     let all_scenarios = scenarios();
@@ -301,8 +325,8 @@ async fn main() {
                     eprintln!("  Rendering transfer view: {}", path.display());
                     render_frame(&mut game, &path).await;
 
-                    // 3. Transit frame sequences for cheapest and fastest
-                    if ni < 2 {
+                    // 3. Transit frame sequences for ALL interesting transfers
+                    {
                         let frame_dir = output_dir.join(format!("transit_{pair_label}_{ni}"));
                         std::fs::create_dir_all(&frame_dir).ok();
                         eprintln!("  Rendering transit frames: {}", frame_dir.display());
@@ -420,5 +444,41 @@ mod tests {
     fn test_make_config_extreme() {
         let c = make_config("extreme");
         assert_eq!(c.n_depart, 100);
+    }
+
+    #[test]
+    fn test_renderer_conf() {
+        let conf = renderer_conf();
+        assert_eq!(conf.window_width, 1920);
+        assert_eq!(conf.window_height, 1080);
+        assert!(!conf.window_resizable);
+    }
+
+    #[test]
+    fn test_save_png_flips_vertically() {
+        let dir = std::env::temp_dir().join("route_renderer_test");
+        std::fs::create_dir_all(&dir).ok();
+        let path = dir.join("flip_test.png");
+
+        // 2x2 RGBA image: row 0 = red, row 1 = blue (OpenGL bottom-to-top)
+        let bytes: Vec<u8> = vec![
+            255, 0, 0, 255, 255, 0, 0, 255, // row 0 (bottom in GL) = red
+            0, 0, 255, 255, 0, 0, 255, 255, // row 1 (top in GL) = blue
+        ];
+        save_png(&path, &bytes, 2, 2);
+
+        // Read back and verify the flip happened
+        let file = std::io::BufReader::new(std::fs::File::open(&path).unwrap());
+        let decoder = png::Decoder::new(file);
+        let mut reader = decoder.read_info().unwrap();
+        let mut buf = vec![0u8; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut buf).unwrap();
+
+        // After flip: row 0 in PNG should be blue (was row 1 / top in GL)
+        assert_eq!(buf[0..4], [0, 0, 255, 255]);
+        // row 1 in PNG should be red (was row 0 / bottom in GL)
+        assert_eq!(buf[8..12], [255, 0, 0, 255]);
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
