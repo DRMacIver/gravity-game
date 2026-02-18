@@ -3,9 +3,9 @@
 use crate::economy::SettlementType;
 use crate::ephemeris::EphemerisCache;
 use crate::orbit::{sphere_of_influence, OrbitalElements, AU, G};
-use crate::planner::{porkchop_pipeline, quick_transfer_cost, PlannerConfig};
+use crate::planner::{plan_route, porkchop_pipeline, quick_transfer_cost, PlannerConfig};
 use crate::ship::{Ship, ShipConfig};
-use crate::transfer::TransferOption;
+use crate::transfer::{pareto_filter, TransferOption};
 use crate::world::{Body, BodyType, SolarSystem};
 
 use std::f64::consts::TAU;
@@ -780,7 +780,12 @@ fn jovian_eval_inner(
         ((jovian_r - inner_r).abs() - hill_r_au).min((outer_r - jovian_r).abs() - hill_r_au);
 
     // Run the game's actual planner pipeline (Lambert grid + Pareto + N-body + exclusion zones)
-    let options = porkchop_pipeline(system, ship, 1, 3, 0.0, config, None);
+    let mut options = porkchop_pipeline(system, ship, 1, 3, 0.0, config, None);
+    let slingshot = plan_route(system, ship, 1, 3, 0.0, None, config);
+    if !slingshot.is_empty() {
+        options.extend(slingshot);
+        pareto_filter(&mut options);
+    }
     let fuel_budget = ship.fuel * 0.9; // 10% margin for debug/release differences
     let affordable: Vec<&TransferOption> =
         options.iter().filter(|o| o.fuel_required <= fuel_budget).collect();

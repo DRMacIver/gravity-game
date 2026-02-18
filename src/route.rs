@@ -398,7 +398,7 @@ pub fn try_direct(
         planner_config.ephemeris_dt,
     );
     let options =
-        planner::plan_route(system, ship, from, to, current_time, &cache, &planner_config);
+        planner::plan_route(system, ship, from, to, current_time, Some(cache), &planner_config);
     best_affordable_route(&options, to, current_time)
 }
 

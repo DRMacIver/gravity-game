@@ -605,7 +605,8 @@ impl Game {
                 self.recompute_worker = Some(BackgroundWorker::spawn(move |_cancel| {
                     crate::assert_not_main_thread("transfer_recompute");
                     let planner_config = PlannerConfig::default().for_transfer(&system, from, to);
-                    let options = planner::porkchop_pipeline(
+                    let slingshot_cache = cache.clone();
+                    let mut options = planner::porkchop_pipeline(
                         &system,
                         &ship,
                         from,
@@ -614,6 +615,24 @@ impl Game {
                         &planner_config,
                         Some(cache),
                     );
+                    let slingshot_config = PlannerConfig {
+                        deadline: Some(
+                            std::time::Instant::now() + std::time::Duration::from_secs(3),
+                        ),
+                        ..planner_config
+                    };
+                    let slingshot = planner::plan_route(
+                        &system,
+                        &ship,
+                        from,
+                        to,
+                        time,
+                        Some(slingshot_cache),
+                        &slingshot_config,
+                    );
+                    if !slingshot.is_empty() {
+                        Self::merge_options(&mut options, slingshot);
+                    }
                     RecomputeResult { options, computed_at: time }
                 }));
             }
@@ -795,7 +814,8 @@ impl Game {
         cache: EphemerisCache,
     ) -> DestinationResult {
         let planner_config = PlannerConfig::default().for_transfer(&system, from, to);
-        let options = planner::porkchop_pipeline(
+        let slingshot_cache = cache.clone();
+        let mut options = planner::porkchop_pipeline(
             &system,
             &ship,
             from,
@@ -806,6 +826,25 @@ impl Game {
         );
         let affordable = options.iter().filter(|o| o.affordable).count();
         debug!("Porkchop options: {} total, {affordable} affordable", options.len());
+
+        // Also compute slingshot/flyby options with a 5-second deadline
+        let slingshot_config = PlannerConfig {
+            deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(5)),
+            ..planner_config
+        };
+        let slingshot = planner::plan_route(
+            &system,
+            &ship,
+            from,
+            to,
+            time,
+            Some(slingshot_cache),
+            &slingshot_config,
+        );
+        if !slingshot.is_empty() {
+            debug!("Slingshot options: {}", slingshot.len());
+            Self::merge_options(&mut options, slingshot);
+        }
 
         DestinationResult { body_idx: to, options }
     }
