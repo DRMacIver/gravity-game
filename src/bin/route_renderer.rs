@@ -116,6 +116,8 @@ fn mock_transfer(from_pos: DVec2, to_pos: DVec2) -> TransferOption {
         fuel_per_burn: vec![100.0, 100.0],
         burn_fractions: vec![0.0, 1.0],
         correction_steps: vec![],
+        finishing_waypoints: vec![],
+        finishing_burn_frac: 1.0,
     }
 }
 
@@ -404,6 +406,8 @@ mod tests {
             fuel_per_burn: vec![],
             burn_fractions: vec![],
             correction_steps: vec![],
+            finishing_waypoints: vec![],
+            finishing_burn_frac: 1.0,
         }];
         let selected = select_interesting(&opts);
         assert_eq!(selected, vec![0]);
@@ -427,6 +431,8 @@ mod tests {
             fuel_per_burn: vec![],
             burn_fractions: vec![],
             correction_steps: vec![],
+            finishing_waypoints: vec![],
+            finishing_burn_frac: 1.0,
         };
         let opts: Vec<TransferOption> = (0..10)
             .map(|i| {

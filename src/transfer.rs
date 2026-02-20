@@ -166,6 +166,12 @@ pub struct TransferOption {
     /// convergence from the uncorrected Lambert trajectory to the final.
     /// Empty when no significant correction was needed.
     pub correction_steps: Vec<Vec<DVec2>>,
+    /// Waypoints for the finishing burn arc (rendered in red).
+    /// Empty for Lambert-based transfers that don't use a finishing burn.
+    pub finishing_waypoints: Vec<DVec2>,
+    /// Time fraction (0.0–1.0) where the finishing burn starts.
+    /// 1.0 means no finishing burn (entire trajectory is main phase).
+    pub finishing_burn_frac: f64,
 }
 
 /// Sort transfer options by fuel ascending and retain only Pareto-optimal
@@ -1411,6 +1417,8 @@ mod tests {
             fuel_per_burn: vec![],
             burn_fractions: vec![],
             correction_steps: vec![],
+            finishing_waypoints: vec![],
+            finishing_burn_frac: 1.0,
         };
         // opt1: cheap + slow, opt2: medium + fast, opt3: dominated by opt2
         let mut opts = vec![mk(50.0, 1000.0, 0.0), mk(80.0, 500.0, 0.0), mk(90.0, 600.0, 0.0)];

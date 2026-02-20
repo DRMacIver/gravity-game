@@ -8,10 +8,9 @@ use glam::DVec2;
 use gravity_game::test_harness::{
     drain_text_rects, draw_arrowhead, draw_scenario_list, gravity_color, init_font, menu_button,
     run_game_frame, scenarios, set_collect_text_rects, step_app, text_width, window_conf,
-    wrap_text, AppScreen, BackgroundWorker, BodyType, BurnMarker, Camera, CameraFollow,
-    DestinationResult, DragState, FrameResult, Game, GameConfig, GameState, InputState,
-    NavComputerState, NotificationLevel, ScenarioListResult, SolarSystem, Trajectory,
-    TransferOption,
+    wrap_text, AppScreen, BodyType, BurnMarker, Camera, CameraFollow, DragState, FrameResult, Game,
+    GameConfig, GameState, InputState, NavComputerState, NotificationLevel, ScenarioListResult,
+    SolarSystem, Trajectory, TransferOption,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -47,6 +46,9 @@ fn mock_transfer(from_pos: DVec2, to_pos: DVec2) -> TransferOption {
         fuel_per_burn: vec![100.0, 100.0],
         burn_fractions: vec![0.0, 1.0],
         correction_steps: vec![],
+        // Include finishing waypoints so the rendering path is exercised.
+        finishing_waypoints: vec![to_pos, to_pos + DVec2::new(1e9, 0.0)],
+        finishing_burn_frac: 0.95,
     }
 }
 
@@ -61,7 +63,10 @@ fn set_transfer_select(game: &mut Game, to: usize) {
     let mid = (from_pos + to_pos) * 0.5;
     let deflected1 = vec![from_pos, mid + DVec2::new(0.0, 1e11), to_pos + DVec2::new(1e11, 0.0)];
     let deflected2 = vec![from_pos, mid + DVec2::new(0.0, 3e10), to_pos + DVec2::new(3e10, 0.0)];
-    opt.correction_steps = vec![deflected1, deflected2];
+    // Third step that won't be revealed yet at timer=0.5s (appears at 0.8s).
+    // This exercises the `age < 0.0` and `0.5_f32` (newest visible) branches.
+    let deflected3 = vec![from_pos, mid + DVec2::new(0.0, 1e10), to_pos + DVec2::new(1e10, 0.0)];
+    opt.correction_steps = vec![deflected1, deflected2, deflected3];
 
     let fuel_req = opt.fuel_required;
     game.state = GameState::TransferSelect {
@@ -73,9 +78,9 @@ fn set_transfer_select(game: &mut Game, to: usize) {
         fuel_min: fuel_req,
         fuel_max: game.ship.fuel,
     };
-    // Set animation timer past the step reveal interval (0.4s per step)
-    // so the fade-out code path is exercised for rendering coverage.
-    game.correction_anim_timer = 2.0;
+    // Timer at 0.5s: step 0 (at 0.0s) → faded; step 1 (at 0.4s) → newest visible;
+    // step 2 (at 0.8s) → not yet revealed. Exercises all three rendering branches.
+    game.correction_anim_timer = 0.5;
     game.correction_anim_option = 0;
 }
 
@@ -407,13 +412,18 @@ async fn phase_navigation(screenshots: &mut Vec<Snapshot>) {
     capture_screenshot(screenshots, "game_transfer_select");
     next_frame().await;
 
-    // Cover "COMPUTING..." loading indicator with active refine worker
-    game.refine_worker = Some(BackgroundWorker::spawn(|_| vec![]));
+    // Cover "COMPUTING..." loading indicator by simulating pending computation
+    game.optimizer_worker =
+        Some(gravity_game::test_support::ProgressiveWorker::spawn(|cancel, _sender| {
+            while !cancel.is_cancelled() {
+                std::thread::yield_now();
+            }
+        }));
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &input);
     capture_screenshot(screenshots, "game_transfer_computing");
     next_frame().await;
-    game.refine_worker = None;
+    game.optimizer_worker = None;
 
     // Launch transfer with a wait time to cover WAITING UI
     if let GameState::TransferSelect { ref mut options, .. } = game.state {
@@ -778,6 +788,8 @@ async fn phase_navcomputer(screenshots: &mut Vec<Snapshot>) {
         fuel_per_burn: vec![],
         burn_fractions: vec![],
         correction_steps: vec![],
+        finishing_waypoints: vec![wp_world, wp_world + DVec2::new(1e9, 0.0)],
+        finishing_burn_frac: 0.95,
     };
     let far_opt = mock_transfer(DVec2::ZERO, DVec2::new(1e12, 1e12));
     game.state = GameState::TransferSelect {
@@ -1100,13 +1112,13 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
         fuel_min: 0.0,
         fuel_max: game.ship.fuel,
     };
-    game.destination_worker = Some(BackgroundWorker::spawn(|cancel| {
-        while !cancel.is_cancelled() {
-            std::hint::spin_loop();
-        }
-        DestinationResult { body_idx: 0, options: vec![] }
-    }));
-    // Render loading state (shows "Computing transfer options...")
+    game.optimizer_worker =
+        Some(gravity_game::test_support::ProgressiveWorker::spawn(|cancel, _sender| {
+            while !cancel.is_cancelled() {
+                std::hint::spin_loop();
+            }
+        }));
+    // Render loading state (shows "Optimizing transfers...")
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
     run_game_frame(&mut game, &InputState::empty(0.016));
     capture_screenshot(screenshots, "transfer_computing");
@@ -1464,6 +1476,8 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             fuel_per_burn: vec![],
             burn_fractions: vec![],
             correction_steps: vec![],
+            finishing_waypoints: vec![],
+            finishing_burn_frac: 1.0,
         });
     }
     game.state = GameState::TransferSelect {
@@ -1511,6 +1525,8 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
         fuel_per_burn: vec![],
         burn_fractions: vec![],
         correction_steps: vec![],
+        finishing_waypoints: vec![],
+        finishing_burn_frac: 1.0,
     }];
     game.state = GameState::TransferSelect {
         to: dest,
@@ -1575,6 +1591,8 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             fuel_per_burn: vec![],
             burn_fractions: vec![],
             correction_steps: vec![],
+            finishing_waypoints: vec![],
+            finishing_burn_frac: 1.0,
         },
         TransferOption {
             label: "Option B".to_string(),
@@ -1595,6 +1613,8 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
             fuel_per_burn: vec![],
             burn_fractions: vec![],
             correction_steps: vec![],
+            finishing_waypoints: vec![],
+            finishing_burn_frac: 1.0,
         },
     ];
     game.state = GameState::TransferSelect {

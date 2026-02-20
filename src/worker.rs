@@ -155,6 +155,92 @@ impl<T> Drop for BackgroundWorker<T> {
     }
 }
 
+/// Runs a closure on a background thread that can send multiple results progressively.
+///
+/// Unlike `BackgroundWorker` which returns a single value, the closure receives
+/// a `Sender<T>` and can send results as they become available. The consumer
+/// drains all pending results each frame via `drain_available()`.
+pub struct ProgressiveWorker<T> {
+    receiver: mpsc::Receiver<T>,
+    cancel_token: CancelToken,
+    handle: Option<thread::JoinHandle<()>>,
+    done: bool,
+    stashed: Vec<T>,
+}
+
+impl<T: Send + 'static> ProgressiveWorker<T> {
+    /// Spawn a new progressive worker.
+    ///
+    /// The closure receives a `CancelToken` and a `Sender<T>` to stream results.
+    pub fn spawn<F>(f: F) -> Self
+    where
+        F: FnOnce(CancelToken, mpsc::Sender<T>) + Send + 'static,
+    {
+        let (sender, receiver) = mpsc::channel();
+        let cancel_token = CancelToken::new();
+        let token = cancel_token.clone();
+
+        let handle = thread::spawn(move || {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(token, sender)));
+            if let Err(payload) = result {
+                let msg = payload
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                    .unwrap_or("(unknown panic)");
+                eprintln!("[ProgressiveWorker] thread panicked: {msg}");
+            }
+        });
+
+        Self { receiver, cancel_token, handle: Some(handle), done: false, stashed: Vec::new() }
+    }
+
+    /// Non-blocking drain of all pending results.
+    pub fn drain_available(&mut self) -> Vec<T> {
+        let mut results = std::mem::take(&mut self.stashed);
+        loop {
+            match self.receiver.try_recv() {
+                Ok(val) => results.push(val),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.done = true;
+                    break;
+                }
+            }
+        }
+        results
+    }
+
+    /// Whether the worker thread has finished (sender dropped or thread exited).
+    pub fn is_done(&mut self) -> bool {
+        if !self.done {
+            match self.receiver.try_recv() {
+                Ok(val) => {
+                    self.stashed.push(val);
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.done = true;
+                }
+            }
+        }
+        self.done
+    }
+
+    /// Request cancellation.
+    pub fn cancel(&self) {
+        self.cancel_token.cancel();
+    }
+}
+
+impl<T> Drop for ProgressiveWorker<T> {
+    fn drop(&mut self) {
+        self.cancel_token.cancel();
+        self.handle.take();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,6 +391,140 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(50));
         // take_result detects disconnected channel and marks done
         assert!(worker.take_result().is_none());
+        assert!(worker.is_done());
+    }
+
+    // --- ProgressiveWorker tests ---
+
+    #[test]
+    fn progressive_send_multiple() {
+        let mut worker = ProgressiveWorker::spawn(|_cancel, sender| {
+            for i in 0..5 {
+                sender.send(i).unwrap();
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let results = worker.drain_available();
+        assert_eq!(results, vec![0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn progressive_drain_empty_returns_empty() {
+        let mut worker = ProgressiveWorker::spawn(|cancel, _sender: mpsc::Sender<i32>| {
+            while !cancel.is_cancelled() {
+                std::thread::yield_now();
+            }
+        });
+        // Let thread start executing the loop body before draining
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let results = worker.drain_available();
+        assert!(results.is_empty());
+        worker.cancel();
+    }
+
+    #[test]
+    fn progressive_is_done_after_sender_dropped() {
+        let mut worker = ProgressiveWorker::spawn(|_cancel, sender| {
+            sender.send(1).unwrap();
+            drop(sender);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        worker.drain_available();
+        assert!(worker.is_done());
+    }
+
+    #[test]
+    fn progressive_is_done_detects_disconnected() {
+        // Sender drops immediately without sending anything.
+        // is_done() should detect Disconnected on the empty channel.
+        let mut worker = ProgressiveWorker::spawn(|_cancel, sender: mpsc::Sender<i32>| {
+            drop(sender);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // Call is_done() directly (not drain_available) to hit the Disconnected arm
+        assert!(worker.is_done());
+    }
+
+    #[test]
+    fn progressive_is_done_preserves_stashed_values() {
+        let mut worker = ProgressiveWorker::spawn(|_cancel, sender| {
+            sender.send(42).unwrap();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // is_done probes channel — may receive the value and stash it
+        let _done = worker.is_done();
+        // drain_available should include any stashed values
+        let results = worker.drain_available();
+        assert!(results.contains(&42));
+    }
+
+    #[test]
+    fn progressive_cancel_stops_work() {
+        let mut worker = ProgressiveWorker::spawn(|cancel, sender: mpsc::Sender<i32>| {
+            let mut i = 0;
+            while !cancel.is_cancelled() {
+                let _ = sender.send(i);
+                i += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        worker.cancel();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let results = worker.drain_available();
+        assert!(!results.is_empty());
+        assert!(worker.is_done());
+    }
+
+    #[test]
+    fn progressive_drop_cancels() {
+        let token = CancelToken::new();
+        let t2 = token.clone();
+        let worker = ProgressiveWorker::spawn(move |cancel, _sender: mpsc::Sender<()>| {
+            while !cancel.is_cancelled() {
+                std::thread::yield_now();
+            }
+            t2.cancel();
+        });
+        // Let thread start executing the loop body before dropping
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        drop(worker);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(token.is_cancelled());
+    }
+
+    #[test]
+    fn progressive_incremental_drain() {
+        use std::sync::Barrier;
+
+        let b1 = Arc::new(Barrier::new(2));
+        let b2 = Arc::new(Barrier::new(2));
+        let b1c = b1.clone();
+        let b2c = b2.clone();
+        let mut worker = ProgressiveWorker::spawn(move |_cancel, sender| {
+            sender.send(1).unwrap();
+            sender.send(2).unwrap();
+            b1c.wait();
+            b2c.wait();
+            sender.send(3).unwrap();
+        });
+        b1.wait();
+        let batch1 = worker.drain_available();
+        assert_eq!(batch1, vec![1, 2]);
+        b2.wait();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let batch2 = worker.drain_available();
+        assert_eq!(batch2, vec![3]);
+    }
+
+    #[test]
+    fn progressive_panic_handled() {
+        let mut worker: ProgressiveWorker<i32> = ProgressiveWorker::spawn(|_cancel, _sender| {
+            panic!("progressive panic");
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let results = worker.drain_available();
+        assert!(results.is_empty());
         assert!(worker.is_done());
     }
 }

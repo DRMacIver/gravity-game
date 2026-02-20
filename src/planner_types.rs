@@ -137,6 +137,8 @@ impl PlannerRouteOption {
             burn_fractions: vec![],
             burns,
             correction_steps: vec![],
+            finishing_waypoints: vec![],
+            finishing_burn_frac: 1.0,
         }
     }
 }

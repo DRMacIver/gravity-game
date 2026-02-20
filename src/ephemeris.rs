@@ -57,11 +57,6 @@ impl EphemerisCache {
         for (sys_idx, mu, samples) in splines {
             let idx = massive.len();
             index_map[sys_idx] = (true, idx);
-            // Resample to uniform spacing if mixed-dt (e.g. 3600s + 86400s
-            // from timeline orbit coverage extension). This restores O(1)
-            // direct-index lookups in HermiteSamples::at().
-            let dt = samples.native_dt().unwrap_or(3600.0);
-            let samples = samples.resample_uniform(dt);
             if idx == 0 {
                 t_start = samples.t_start();
                 t_end = samples.t_end();

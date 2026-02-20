@@ -1535,6 +1535,8 @@ pub fn plan_route(
                 fuel_per_burn,
                 burn_fractions,
                 correction_steps: vec![],
+                finishing_waypoints: vec![],
+                finishing_burn_frac: 1.0,
             })
         })
         .collect();
@@ -1705,6 +1707,8 @@ pub fn quick_transfers(
                 fuel_per_burn,
                 burn_fractions: vec![0.0, 1.0],
                 correction_steps: vec![],
+                finishing_waypoints: vec![],
+                finishing_burn_frac: 1.0,
             })
         })
         .collect();
@@ -2113,6 +2117,8 @@ pub fn porkchop_pipeline(
                 fuel_per_burn,
                 burn_fractions: vec![0.0, 1.0],
                 correction_steps: step_trajectories,
+                finishing_waypoints: vec![],
+                finishing_burn_frac: 1.0,
             })
         })
         .collect();
@@ -2775,6 +2781,8 @@ mod tests {
             fuel_per_burn: vec![],
             burn_fractions: vec![],
             correction_steps: vec![],
+            finishing_waypoints: vec![],
+            finishing_burn_frac: 1.0,
         }];
         assign_labels(&mut options, &system, &labels);
         assert!(options[0].label.contains("Giant + Star"));
@@ -3149,6 +3157,8 @@ mod tests {
                 fuel_per_burn: vec![],
                 burn_fractions: vec![],
                 correction_steps: vec![],
+                finishing_waypoints: vec![],
+                finishing_burn_frac: 1.0,
             },
             TransferOption {
                 label: String::new(),
@@ -3166,6 +3176,8 @@ mod tests {
                 fuel_per_burn: vec![],
                 burn_fractions: vec![],
                 correction_steps: vec![],
+                finishing_waypoints: vec![],
+                finishing_burn_frac: 1.0,
             },
         ];
         assign_labels(&mut options, &system, &labels);
@@ -3339,6 +3351,8 @@ mod tests {
             fuel_per_burn: vec![],
             burn_fractions: vec![],
             correction_steps: vec![],
+            finishing_waypoints: vec![],
+            finishing_burn_frac: 1.0,
         }];
         assign_labels(&mut options, &system, &labels);
         assert!(options[0].label.contains("(Oberth)"));
@@ -3367,6 +3381,8 @@ mod tests {
             fuel_per_burn: vec![],
             burn_fractions: vec![],
             correction_steps: vec![],
+            finishing_waypoints: vec![],
+            finishing_burn_frac: 1.0,
         }];
         assign_labels(&mut options2, &system, &labels);
         assert!(!options2[0].label.contains("(Oberth)"));

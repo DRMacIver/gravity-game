@@ -10,6 +10,7 @@
 // test_support re-exports pub items from private modules — suppress missing_docs.
 #![allow(missing_docs)]
 
+mod burn_optimizer;
 mod economy;
 mod ephemeris;
 mod game;
@@ -207,7 +208,10 @@ pub mod test_support {
     pub use crate::timeline::{TimelineExtension, WorldTimeline};
 
     // --- worker ---
-    pub use crate::worker::{BackgroundWorker, CancelToken};
+    pub use crate::worker::{BackgroundWorker, CancelToken, ProgressiveWorker};
+
+    // --- burn_optimizer ---
+    pub use crate::burn_optimizer::{OptimizerConfig, OptimizerSolution};
 }
 
 /// Re-exports for the screenshot integration test binary.
@@ -235,7 +239,7 @@ pub mod test_harness {
     pub use crate::ship::ShipConfig;
     pub use crate::timeline::WorldTimeline;
     pub use crate::transfer::{BurnMarker, Trajectory, TransferOption};
-    pub use crate::worker::BackgroundWorker;
+    pub use crate::worker::{BackgroundWorker, ProgressiveWorker};
     pub use crate::world::{BodyType, SolarSystem};
     pub use crate::{step_app, window_conf, AppScreen};
 }

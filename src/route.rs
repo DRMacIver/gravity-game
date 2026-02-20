@@ -666,6 +666,8 @@ mod tests {
                 fuel_per_burn: vec![],
                 burn_fractions: vec![],
                 correction_steps: vec![],
+                finishing_waypoints: vec![],
+                finishing_burn_frac: 1.0,
             },
             fuel_cost: 50.0,
             refuel_cost: 1000.0,

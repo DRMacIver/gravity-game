@@ -680,6 +680,20 @@ fn draw_system_map(game: &mut Game) {
         ));
     }
 
+    // Draw exploration trajectories (ephemeral, with fade-out)
+    if !game.exploration_trajectories.is_empty() {
+        let current_frame = game.frame_counter;
+        let fade_frames = 180_u64; // ~3 seconds at 60fps
+        for (wps, spawn_frame) in &game.exploration_trajectories {
+            let age = current_frame.saturating_sub(*spawn_frame);
+            let alpha = (1.0 - age as f32 / fade_frames as f32).max(0.0) * 0.3;
+            if alpha > 0.001 {
+                let color = Color::new(0.4, 0.7, 1.0, alpha);
+                draw_trajectory(wps, game, color);
+            }
+        }
+    }
+
     // Draw transfer trajectory
     match &game.state {
         GameState::TransferSelect { options, selected, .. } => {
@@ -694,9 +708,13 @@ fn draw_system_map(game: &mut Game) {
                     .collect();
                 let indices = crate::game::select_trajectory_indices(options, *selected, 10);
                 let dim_burn = Color::new(BURN_COLOR.r, BURN_COLOR.g, BURN_COLOR.b, 0.2);
+                let dim_finish = Color::new(DANGER.r, DANGER.g, DANGER.b, 0.15);
                 for &i in &indices {
                     if i != *selected && affordable.contains(&i) {
                         draw_trajectory(options[i].trajectory.waypoints(), game, dim);
+                        if !options[i].finishing_waypoints.is_empty() {
+                            draw_trajectory(&options[i].finishing_waypoints, game, dim_finish);
+                        }
                         draw_burn_markers_colored(&options[i].burns, game, dim_burn);
                         if let Some(pt) = game.preview_time {
                             let opt = &options[i];
@@ -750,6 +768,9 @@ fn draw_system_map(game: &mut Game) {
             }
             if *selected < options.len() {
                 draw_trajectory(options[*selected].trajectory.waypoints(), game, TRAJECTORY);
+                if !options[*selected].finishing_waypoints.is_empty() {
+                    draw_trajectory(&options[*selected].finishing_waypoints, game, DANGER);
+                }
                 draw_burn_markers(&options[*selected].burns, game);
                 // Draw ship marker at preview position on trajectory
                 if let Some(pt) = game.preview_time {
@@ -767,6 +788,9 @@ fn draw_system_map(game: &mut Game) {
         }
         GameState::InTransit { ref transfer, .. } => {
             draw_trajectory(transfer.trajectory.waypoints(), game, TRAJECTORY);
+            if !transfer.finishing_waypoints.is_empty() {
+                draw_trajectory(&transfer.finishing_waypoints, game, DANGER);
+            }
             draw_burn_markers(&transfer.burns, game);
         }
         GameState::Docked => {}
@@ -1193,12 +1217,11 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
     y += 10.0;
 
     // Show loading indicator when options are being computed
-    if options_data.is_empty() && game.destination_worker.is_some() {
+    if options_data.is_empty() && game.optimizer_worker.is_some() {
         let dots = loading_dots();
-        let computing_text = format!("Computing transfer options{dots}");
-        // Left-justify below the centered NAVCOMPUTER title (dots don't shift position)
+        let computing_text = format!("Optimizing transfers{dots}");
         let sw_approx = px + PANEL_W + 5.0;
-        let base_text = "Computing transfer options...";
+        let base_text = "Optimizing transfers...";
         let base_tw = text_width(base_text, FONT_BODY);
         let comp_x = (sw_approx - base_tw) / 2.0;
         bold_text(&computing_text, comp_x, 52.0, FONT_BODY, DIM_TEXT);
