@@ -261,17 +261,18 @@ fn find_intercept_time(
 ///
 /// `total_dv = 2g * T + |v_arrival_approx - v_target|`
 /// where T is the pursuit arrival time. Returns `(total_dv, flight_time)`.
+/// Returns `(position_match_dv, velocity_match_dv, flight_time)`.
 fn pursuit_cleanup_dv(
     pos: DVec2,
     vel: DVec2,
     target_pos: DVec2,
     target_vel: DVec2,
     accel: f64,
-) -> (f64, f64) {
+) -> (f64, f64, f64) {
     let flight = pursuit_arrival_time(pos, vel, target_pos, accel);
     let dv_thrust = accel * flight;
     let vel_match = (vel - target_vel).length();
-    (dv_thrust + vel_match, flight)
+    (dv_thrust, vel_match, flight)
 }
 
 /// Penalty scale for proximity violations in the optimizer cost function.
@@ -595,13 +596,14 @@ fn evaluate(
     let target_vel = cache.body_state_at(target_idx, t_arr).1;
 
     let accel = PURSUIT_ACCEL.min(ship.max_acceleration());
-    let (finish_dv, _) = pursuit_cleanup_dv(end_pos, end_vel, target_pos, target_vel, accel);
+    let (pos_match_dv, vel_match_dv, _) =
+        pursuit_cleanup_dv(end_pos, end_vel, target_pos, target_vel, accel);
 
     // Return total delta-v (not fuel) as cost.  The CMA-ES objective must be
     // linear in burn magnitudes so the landscape is smooth.  Fuel (exponential
     // via Tsiolkovsky) creates a landscape too steep for CMA-ES to navigate.
     let burn_dv = plan.total_dv();
-    (burn_dv + finish_dv, end_pos, end_vel, waypoints, burn_fuel)
+    (burn_dv + pos_match_dv + vel_match_dv, end_pos, end_vel, waypoints, burn_fuel)
 }
 
 /// Compute total delta-v cost for a burn plan + finishing burn.
@@ -672,8 +674,9 @@ fn build_solution(
     let accel = PURSUIT_ACCEL.min(ship.max_acceleration());
     let target_pos = cache.body_position_at(target_idx, t_burn_end);
     let target_vel = cache.body_state_at(target_idx, t_burn_end).1;
-    let (finish_dv, finish_duration) =
+    let (pos_dv, vel_dv, finish_duration) =
         pursuit_cleanup_dv(end_pos, end_vel, target_pos, target_vel, accel);
+    let finish_dv = pos_dv + vel_dv;
     let finish_fuel = ship.fuel_for_delta_v(finish_dv);
 
     // For exploration, skip full finishing burn simulation (just use estimate)
@@ -1079,11 +1082,16 @@ fn variable_cmaes_search(
             let t_arr = t_dep + plan.total_time;
             let target_pos = cache.body_position_at(target_idx, t_arr);
             let target_vel = cache.body_state_at(target_idx, t_arr).1;
-            let (finish_dv, _) =
+            let (pos_match_dv, vel_match_dv, _) =
                 pursuit_cleanup_dv(end_pos, end_vel, target_pos, target_vel, accel);
             let burn_dv = plan.total_dv();
             let penalty = proximity_penalty(&waypoints, cache, system, t_dep, plan.total_time);
-            current_lambda.mul_add(finish_dv, burn_dv) + penalty
+            // For lambda <= 1.0, both components scale equally.
+            // For lambda > 1.0, velocity matching is capped at 1.0 weight
+            // while position matching continues to increase.
+            let vel_weight = current_lambda.min(1.0);
+            current_lambda.mul_add(pos_match_dv, vel_weight.mul_add(vel_match_dv, burn_dv))
+                + penalty
         };
 
         // Ensure dim >= 1 (always true since n_burns >= 1 and dim = 3 * n_burns)
@@ -1172,11 +1180,12 @@ fn variable_cmaes_search(
             }
         }
 
-        // Send final best for this round
+        // Send final best for this round and check convergence
+        let mut finishing_dv = f64::INFINITY;
         if let Some(individual) = state.overall_best_individual() {
             let p: Vec<f64> = individual.point.iter().copied().collect();
             params = p;
-            let (plan, _, _, _) = params_to_plan_and_sim(
+            let (plan, end_pos, end_vel, _) = params_to_plan_and_sim(
                 &params,
                 n_burns,
                 cache,
@@ -1185,6 +1194,15 @@ fn variable_cmaes_search(
                 t_dep,
                 config.explore_dt,
             );
+            // Check finishing burn magnitude for convergence
+            let t_arr = t_dep + plan.total_time;
+            if t_arr <= cache.t_end() {
+                let target_pos = cache.body_position_at(target_idx, t_arr);
+                let target_vel = cache.body_state_at(target_idx, t_arr).1;
+                let (pos_dv, vel_dv, _) =
+                    pursuit_cleanup_dv(end_pos, end_vel, target_pos, target_vel, accel);
+                finishing_dv = pos_dv + vel_dv;
+            }
             if let Some(sol) = build_solution(
                 &plan,
                 cache,
@@ -1206,16 +1224,19 @@ fn variable_cmaes_search(
             break;
         }
 
-        // Escalate lambda by 0.01 each round (0.01 → 0.02 → ... → 1.0),
-        // running CMA-ES to convergence at each step before tightening.
-        if lambda < 1.0 {
-            lambda = (lambda + 0.01).min(1.0);
-            continue;
+        // Stop when the finishing burn is negligible — the optimized burns
+        // already deliver the ship to the target with matching velocity.
+        if finishing_dv < 1.0 {
+            break;
         }
 
-        // Check doubling limits
+        // Escalate lambda by 0.01 each round. For lambda <= 1.0 both position
+        // and velocity matching scale together. Beyond 1.0, velocity matching
+        // stays at weight 1.0 while position matching keeps increasing.
+        lambda += 0.01;
         if n_burns >= config.max_burns {
-            break;
+            // At max burns: keep escalating lambda
+            continue;
         }
 
         // Split each burn into two: original + zero-magnitude copy
@@ -1422,8 +1443,8 @@ mod tests {
     fn test_pursuit_cleanup_dv_at_target() {
         let pos = DVec2::new(AU, 0.0);
         let vel = DVec2::new(0.0, 30_000.0);
-        let (dv, t) = pursuit_cleanup_dv(pos, vel, pos, vel, PURSUIT_ACCEL);
-        assert!(dv < 1.0, "dv at target should be near zero: {dv}");
+        let (pos_dv, vel_dv, t) = pursuit_cleanup_dv(pos, vel, pos, vel, PURSUIT_ACCEL);
+        assert!(pos_dv + vel_dv < 1.0, "dv at target should be near zero: {}", pos_dv + vel_dv);
         assert!(t < 1.0, "flight time at target should be near zero: {t}");
     }
 
@@ -1433,11 +1454,11 @@ mod tests {
         let target_vel = DVec2::new(0.0, 30_000.0);
         let vel = DVec2::new(0.0, 30_000.0);
 
-        let (dv1, _) =
+        let (p1, v1, _) =
             pursuit_cleanup_dv(DVec2::new(AU - 1e9, 0.0), vel, target, target_vel, PURSUIT_ACCEL);
-        let (dv2, _) =
+        let (p2, v2, _) =
             pursuit_cleanup_dv(DVec2::new(AU - 1e10, 0.0), vel, target, target_vel, PURSUIT_ACCEL);
-        assert!(dv2 > dv1);
+        assert!(p2 + v2 > p1 + v1);
     }
 
     #[test]
@@ -2292,13 +2313,13 @@ mod tests {
         let vel = DVec2::new(0.0, 30_000.0);
         let target_pos = DVec2::new(AU, 0.0);
         let target_vel = DVec2::new(0.0, 30_000.0);
-        let (dv, t) = pursuit_cleanup_dv(pos, vel, target_pos, target_vel, PURSUIT_ACCEL);
-        assert!(dv > 0.0);
+        let (pos_dv, vel_dv, t) = pursuit_cleanup_dv(pos, vel, target_pos, target_vel, PURSUIT_ACCEL);
+        assert!(pos_dv + vel_dv > 0.0);
         assert!(t > 0.0);
-        // dv = accel * T + vel_match; with matching velocities, vel_match ≈ 0
-        // so dv ≈ accel * T
+        // pos_dv = accel * T; with matching velocities, vel_dv ≈ 0
+        // so total ≈ accel * T
         let expected = PURSUIT_ACCEL * t;
-        assert!((dv - expected).abs() / expected < 0.01);
+        assert!((pos_dv - expected).abs() / expected < 0.01);
     }
 
     #[test]
@@ -2800,10 +2821,10 @@ mod tests {
             }
             let target_pos = cache.body_position_at(target_idx, t_arr);
             let target_vel = cache.body_state_at(target_idx, t_arr).1;
-            let (finish_dv, _) =
+            let (pos_dv, vel_dv, _) =
                 pursuit_cleanup_dv(end_pos, end_vel, target_pos, target_vel, accel);
             let penalty = proximity_penalty(&waypoints, &cache, &system, 0.0, plan.total_time);
-            let cost = plan.total_dv() + finish_dv + penalty;
+            let cost = plan.total_dv() + pos_dv + vel_dv + penalty;
             costs.push((delay_days, cost));
         }
 
@@ -2839,9 +2860,9 @@ mod tests {
         let t_arr_c = plan_coast.total_time;
         let target_pos_c = cache.body_position_at(target_idx, t_arr_c);
         let target_vel_c = cache.body_state_at(target_idx, t_arr_c).1;
-        let (finish_dv_c, _) =
+        let (pos_dv_c, vel_dv_c, _) =
             pursuit_cleanup_dv(end_pos_c, end_vel_c, target_pos_c, target_vel_c, accel);
-        let coast_cost = plan_coast.total_dv() + finish_dv_c;
+        let coast_cost = plan_coast.total_dv() + pos_dv_c + vel_dv_c;
 
         // Prograde burn toward target: 1000 m/s, 60 days (normalized units)
         let to_target = cache.body_position_at(target_idx, 86400.0 * 60.0) - from_pos;
@@ -2854,9 +2875,9 @@ mod tests {
         let t_arr_b = plan_burn.total_time;
         let target_pos_b = cache.body_position_at(target_idx, t_arr_b);
         let target_vel_b = cache.body_state_at(target_idx, t_arr_b).1;
-        let (finish_dv_b, _) =
+        let (pos_dv_b, vel_dv_b, _) =
             pursuit_cleanup_dv(end_pos_b, end_vel_b, target_pos_b, target_vel_b, accel);
-        let burn_cost = plan_burn.total_dv() + finish_dv_b;
+        let burn_cost = plan_burn.total_dv() + pos_dv_b + vel_dv_b;
 
         eprintln!("coast_cost={coast_cost:.0}, burn_cost={burn_cost:.0}");
         // A 1000 m/s burn toward target should reduce total cost if it brings us closer
