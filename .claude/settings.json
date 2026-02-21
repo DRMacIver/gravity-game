@@ -1,5 +1,5 @@
 {
   "enabledPlugins": {
-    "claude-reliability@claude-reliability-marketplace": true
+    "claude-reliability@claude-reliability-marketplace": false
   }
 }
