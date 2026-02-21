@@ -1026,6 +1026,9 @@ fn variable_cmaes_search(
 ) {
     let accel = PURSUIT_ACCEL.min(ship.max_acceleration());
     let mut n_burns = 1_usize;
+    // Lagrangian relaxation: start with heavily discounted finishing cost
+    // so CMA-ES can explore the trajectory space freely, then tighten.
+    let mut lambda = 0.01_f64;
     // Start: launch_delay=0, single zero-magnitude burn + full wait = pure coast
     let mut params = vec![0.0, 0.0, 0.0, intercept_flight_time];
 
@@ -1037,6 +1040,7 @@ fn variable_cmaes_search(
         let dim = 3 * n_burns + 1;
         let sigma = 1.0_f64;
         let initial_mean = params.clone();
+        let current_lambda = lambda;
 
         let objective = |x: &DVector<f64>| -> f64 {
             if cancel.is_cancelled() {
@@ -1067,7 +1071,7 @@ fn variable_cmaes_search(
                 pursuit_cleanup_dv(end_pos, end_vel, target_pos, target_vel, accel);
             let burn_dv = plan.total_dv();
             let penalty = proximity_penalty(&waypoints, cache, system, t_dep, plan.total_time);
-            burn_dv + finish_dv + penalty
+            current_lambda.mul_add(finish_dv, burn_dv) + penalty
         };
 
         // Ensure dim >= 1 (always true since n_burns >= 1 and dim = 3 * n_burns)
@@ -1206,6 +1210,7 @@ fn variable_cmaes_search(
         }
 
         n_burns *= 2;
+        lambda = (lambda * 2.0).min(1.0);
         params = new_params;
     }
 }
