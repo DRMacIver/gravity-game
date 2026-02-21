@@ -1970,7 +1970,11 @@ mod tests {
             fuel_max: g.ship.fuel,
         };
         let sol = OptimizerSolution {
-            burn_plan: BurnPlan { burns: vec![DVec2::new(100.0, 0.0)], total_time: 86400.0 },
+            burn_plan: BurnPlan {
+                burns: vec![DVec2::new(100.0, 0.0)],
+                waits: vec![86400.0],
+                total_time: 86400.0,
+            },
             finishing: FinishingBurn {
                 fuel_cost: 10.0,
                 delta_v: 50.0,

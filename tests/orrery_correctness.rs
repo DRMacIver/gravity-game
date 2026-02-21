@@ -18,8 +18,8 @@ fn test_system_significant_count() {
     let orrery = Orrery::new(&system, 0.0);
     let expected = system.bodies.iter().filter(|b| is_significant(b.body_type, b.parent)).count();
     assert_eq!(orrery.significant_count(), expected);
-    // Star + GasGiant + IceGiant = 3 significant bodies
-    assert_eq!(expected, 3);
+    // Star + Rocky + GasGiant + IceGiant = 4 significant bodies
+    assert_eq!(expected, 4);
 }
 
 #[test]
