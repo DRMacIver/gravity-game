@@ -58,6 +58,12 @@ impl Ship {
         self.dry_mass + self.fuel
     }
 
+    /// Maximum delta-v the ship can produce with all current fuel.
+    /// Inverse Tsiolkovsky: `v_e * ln((dry_mass + fuel) / dry_mass)`.
+    pub fn max_delta_v(&self) -> f64 {
+        self.exhaust_velocity * (self.total_mass() / self.dry_mass).ln()
+    }
+
     /// Fuel required for a given delta-v using the Tsiolkovsky rocket equation.
     /// Always returns a finite value — the rocket equation always has a solution.
     /// The result may exceed fuel capacity for unaffordable maneuvers.
@@ -226,6 +232,15 @@ mod tests {
             let ship = Ship::new_from_config(&config);
             assert!(ship.fuel_flow_rate > 0.0);
         }
+    }
+
+    #[test]
+    fn test_max_delta_v_roundtrips_with_fuel_for_delta_v() {
+        let ship = Ship::new_starter();
+        let max_dv = ship.max_delta_v();
+        assert!(max_dv > 0.0);
+        let fuel_needed = ship.fuel_for_delta_v(max_dv);
+        assert!((fuel_needed - ship.fuel).abs() < 1e-6);
     }
 
     #[test]

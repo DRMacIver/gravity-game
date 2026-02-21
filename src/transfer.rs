@@ -772,6 +772,83 @@ pub fn simulate_with_orrery(
     (waypoints, sim.particle_velocity(ship_idx))
 }
 
+/// Compute a Lambert (two-body) reference trajectory using all available fuel.
+///
+/// Sweeps travel times to find the fastest transfer where total delta-v
+/// (departure + arrival burns) fits within `max_dv`. Returns the N-body
+/// propagated waypoints and travel time, or empty if no solution fits.
+///
+/// Display-only — does not participate in route planning or transfer selection.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_lambert_reference(
+    star_mass: f64,
+    from_pos: DVec2,
+    from_vel: DVec2,
+    to_idx: usize,
+    t_dep: f64,
+    max_dv: f64,
+    cache: &crate::ephemeris::EphemerisCache,
+    prop_dt: f64,
+) -> (Vec<DVec2>, f64) {
+    use crate::orbit::G;
+
+    // Target orbital radius for Hohmann estimate
+    let to_pos = cache.body_position_at(to_idx, t_dep);
+    let r_target = to_pos.length().max(1.0);
+    let r_from = from_pos.length().max(1.0);
+    let a_hohmann = (r_from + r_target) / 2.0;
+    let hohmann_time = PI * (a_hohmann.powi(3) / (G * star_mass)).sqrt();
+
+    // Sweep 200 travel times from a short minimum up to 3× Hohmann
+    let t_min = hohmann_time * 0.05;
+    let t_max = hohmann_time * 3.0;
+    let n_sweep = 200;
+    let mut best_travel_time: Option<f64> = None;
+    let mut best_dep_vel = DVec2::ZERO;
+
+    for i in 0..n_sweep {
+        let frac = f64::from(i) / f64::from(n_sweep - 1);
+        let travel_time = frac.mul_add(t_max - t_min, t_min);
+        let t_arr = t_dep + travel_time;
+        let target_pos = cache.body_position_at(to_idx, t_arr);
+        let (_, target_vel) = cache.body_state_at(to_idx, t_arr);
+
+        let Some((v_dep, v_arr)) = solve_lambert_fast(star_mass, from_pos, target_pos, travel_time)
+        else {
+            continue;
+        };
+
+        let dv_dep = (v_dep - from_vel).length();
+        let dv_arr = (v_arr - target_vel).length();
+        let total_dv = dv_dep + dv_arr;
+
+        if total_dv <= max_dv {
+            match best_travel_time {
+                Some(prev) if travel_time >= prev => {}
+                _ => {
+                    best_travel_time = Some(travel_time);
+                    best_dep_vel = v_dep;
+                }
+            }
+            // Found the shortest — since we sweep from short to long, break
+            break;
+        }
+    }
+
+    let Some(travel_time) = best_travel_time else {
+        return (vec![], 0.0);
+    };
+
+    // Propagate with N-body gravity via the cache (departure burn as impulse)
+    let dv_vector = best_dep_vel - from_vel;
+    let burn = (t_dep, dv_vector);
+    let t_end = t_dep + travel_time;
+    let (_, _, waypoints) =
+        cache.propagate_with_burns(from_pos, from_vel, &[burn], t_dep, t_end, prop_dt);
+
+    (waypoints, travel_time)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1427,5 +1504,71 @@ mod tests {
         assert!(opts[0].fuel_required < opts[1].fuel_required);
         assert_eq!(opts[0].label, "Option 1");
         assert_eq!(opts[1].label, "Option 2");
+    }
+
+    #[test]
+    fn test_compute_lambert_reference_returns_waypoints() {
+        use crate::ephemeris::EphemerisCache;
+        use crate::ship::Ship;
+
+        let system = SolarSystem::generate_simple();
+        let ship = Ship::new_starter();
+        let max_dv = ship.max_delta_v();
+        let t_dep = 0.0;
+        let from_idx = 1;
+        let to_idx = 2;
+
+        // Need cache covering enough time for the transfer
+        let t_horizon = 86_400.0 * 365.0 * 3.0;
+        let cache = EphemerisCache::precompute(&system, 0.0, t_horizon, 3600.0);
+
+        let from_pos = cache.body_position_at(from_idx, t_dep);
+        let (_, from_vel) = cache.body_state_at(from_idx, t_dep);
+
+        let (waypoints, travel_time) = compute_lambert_reference(
+            system.star_mass,
+            from_pos,
+            from_vel,
+            to_idx,
+            t_dep,
+            max_dv,
+            &cache,
+            3600.0,
+        );
+
+        assert!(!waypoints.is_empty(), "should find a Lambert reference trajectory");
+        assert!(travel_time > 0.0);
+        // Travel time should be reasonable (between 1 day and 3 years)
+        assert!(travel_time > 86_400.0);
+        assert!(travel_time < 86_400.0 * 365.0 * 3.0);
+    }
+
+    #[test]
+    fn test_compute_lambert_reference_zero_dv_returns_empty() {
+        use crate::ephemeris::EphemerisCache;
+
+        let system = SolarSystem::generate_simple();
+        let t_dep = 0.0;
+        let to_idx = 2;
+
+        let t_horizon = 86_400.0 * 365.0 * 3.0;
+        let cache = EphemerisCache::precompute(&system, 0.0, t_horizon, 3600.0);
+
+        let from_pos = cache.body_position_at(1, t_dep);
+        let (_, from_vel) = cache.body_state_at(1, t_dep);
+
+        let (waypoints, travel_time) = compute_lambert_reference(
+            system.star_mass,
+            from_pos,
+            from_vel,
+            to_idx,
+            t_dep,
+            0.0, // zero delta-v budget
+            &cache,
+            3600.0,
+        );
+
+        assert!(waypoints.is_empty());
+        assert!((travel_time).abs() < f64::EPSILON);
     }
 }

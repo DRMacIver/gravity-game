@@ -288,6 +288,11 @@ pub struct Game {
     pub frame_counter: u64,
     /// Optimizer configuration (overridden in tests for speed).
     pub optimizer_config: OptimizerConfig,
+    /// Lambert (two-body) reference trajectory waypoints for display.
+    /// Computed when entering `TransferSelect`, cleared on exit.
+    pub lambert_reference_line: Vec<DVec2>,
+    /// Travel time of the Lambert reference trajectory (seconds).
+    pub lambert_reference_time: f64,
 }
 
 /// Pick a sensible time warp using logarithmic scaling.
@@ -448,6 +453,8 @@ impl Game {
             exploration_trajectories: vec![],
             frame_counter: 0,
             optimizer_config: OptimizerConfig::default_config(),
+            lambert_reference_line: vec![],
+            lambert_reference_time: 0.0,
         };
         game.time_warp = game.default_time_warp();
         game
@@ -504,6 +511,8 @@ impl Game {
             exploration_trajectories: vec![],
             frame_counter: 0,
             optimizer_config: OptimizerConfig::default_config(),
+            lambert_reference_line: vec![],
+            lambert_reference_time: 0.0,
         };
         game.time_warp = game.default_time_warp();
         game
@@ -754,6 +763,21 @@ impl Game {
                 let from_pos = self.timeline.body_position(docked, self.time);
                 let from_vel = self.timeline.body_velocity(docked, self.time);
 
+                // Compute Lambert reference line (~200 Lambert solves, near-instant)
+                let max_dv = self.ship.max_delta_v();
+                let (ref_wps, ref_time) = crate::transfer::compute_lambert_reference(
+                    self.system.star_mass,
+                    from_pos,
+                    from_vel,
+                    body_idx,
+                    self.time,
+                    max_dv,
+                    &cache,
+                    3600.0,
+                );
+                self.lambert_reference_line = ref_wps;
+                self.lambert_reference_time = ref_time;
+
                 // Spawn optimizer background worker
                 let system = self.system.clone();
                 let ship = self.ship.clone();
@@ -816,6 +840,8 @@ impl Game {
             self.slider_last_moved = None;
             self.preview_time = None;
             self.exploration_trajectories.clear();
+            self.lambert_reference_line.clear();
+            self.lambert_reference_time = 0.0;
             // Also close the navcomputer modal (restore camera state)
             if let Some(nc) = self.navcomputer.take() {
                 self.camera = nc.saved_camera;
@@ -898,6 +924,8 @@ impl Game {
                 self.camera_follow = Some(CameraFollow::Ship);
                 self.time_warp = transit_time_warp(wait_time + travel_time);
                 self.clear_highlight();
+                self.lambert_reference_line.clear();
+                self.lambert_reference_time = 0.0;
                 self.notify(format!("Departing for {dest_name}"), NotificationLevel::Info, 3.0);
             }
         }
@@ -2859,6 +2887,33 @@ mod tests {
     }
 
     #[test]
+    fn lambert_reference_populated_in_transfer_select() {
+        let mut g = Game::new_simple();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        g.select_destination(dest);
+        assert!(
+            !g.lambert_reference_line.is_empty(),
+            "Lambert reference should be populated on entering TransferSelect"
+        );
+        assert!(g.lambert_reference_time > 0.0);
+    }
+
+    #[test]
+    fn lambert_reference_cleared_on_cancel() {
+        let mut g = Game::new_simple();
+        let inhabited = g.system.inhabited_indices();
+        let from = g.docked_at.unwrap();
+        let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
+        g.select_destination(dest);
+        assert!(!g.lambert_reference_line.is_empty());
+        g.cancel_transfer();
+        assert!(g.lambert_reference_line.is_empty());
+        assert!((g.lambert_reference_time).abs() < f64::EPSILON);
+    }
+
+    #[test]
     fn launch_transfer_clears_preview_time() {
         let mut g = Game::new_simple();
         let inhabited = g.system.inhabited_indices();
@@ -2915,6 +2970,8 @@ mod tests {
             exploration_trajectories: vec![],
             frame_counter: 0,
             optimizer_config: OptimizerConfig::coverage(),
+            lambert_reference_line: vec![],
+            lambert_reference_time: 0.0,
         };
         game.ship.fuel = 100_000.0;
         game.ship.fuel_capacity = 100_000.0;

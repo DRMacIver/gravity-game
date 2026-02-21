@@ -65,6 +65,7 @@ const ORBIT_DIM: Color = Color::new(0.15, 0.15, 0.25, 0.4);
 const TRAJECTORY: Color = Color::new(1.0, 0.9, 0.2, 0.7);
 const BURN_COLOR: Color = Color::new(1.0, 0.4, 0.1, 0.9);
 const SHIP_COLOR: Color = Color::new(0.0, 1.0, 1.0, 1.0);
+const LAMBERT_REF: Color = Color::new(0.3, 0.6, 1.0, 0.8);
 
 const PANEL_W: f32 = 400.0;
 const FONT_TITLE: f32 = 60.0;
@@ -766,6 +767,10 @@ fn draw_system_map(game: &mut Game) {
                     }
                 }
             }
+            // Lambert (two-body) reference line — drawn underneath the selected trajectory
+            if !game.lambert_reference_line.is_empty() {
+                draw_trajectory_thick(&game.lambert_reference_line, game, LAMBERT_REF, 4.0);
+            }
             if *selected < options.len() {
                 draw_trajectory(options[*selected].trajectory.waypoints(), game, TRAJECTORY);
                 if !options[*selected].finishing_waypoints.is_empty() {
@@ -848,6 +853,16 @@ fn draw_trajectory(waypoints: &[glam::DVec2], game: &Game, color: Color) {
                 draw_arrowhead(mid_x, mid_y, dx, dy, 8.0, color);
             }
         }
+    }
+}
+
+fn draw_trajectory_thick(waypoints: &[glam::DVec2], game: &Game, color: Color, thickness: f32) {
+    let sw = screen_width();
+    let sh = screen_height();
+    for pair in waypoints.windows(2) {
+        let (x0, y0) = game.camera.world_to_screen(pair[0], sw, sh);
+        let (x1, y1) = game.camera.world_to_screen(pair[1], sw, sh);
+        draw_line(x0, y0, x1, y1, thickness, color);
     }
 }
 
@@ -1211,6 +1226,16 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
     }
     if let Some(dist) = distance_au {
         bold_text(&format!("Distance: {dist:.2} AU"), px + 8.0, y + 14.0, FONT_SMALL, DIM_TEXT);
+        y += 18.0;
+    }
+    if game.lambert_reference_time > 0.0 {
+        bold_text(
+            &format!("Lambert: {}", Game::format_time(game.lambert_reference_time)),
+            px + 8.0,
+            y + 14.0,
+            FONT_SMALL,
+            LAMBERT_REF,
+        );
         y += 18.0;
     }
     draw_line(px + 8.0, y + 4.0, px + PANEL_W - 8.0, y + 4.0, 0.5, BORDER);
