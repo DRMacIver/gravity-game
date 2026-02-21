@@ -1224,6 +1224,10 @@ impl Game {
         let finishing_burn_frac =
             if total_waypoints > 0 { n_main as f64 / total_waypoints as f64 } else { 1.0 };
 
+        // Compute burn markers from burn plan timing + main waypoints.
+        // Each burn fires at cumulative wait time; interpolate into waypoints.
+        let burn_markers = Self::burn_plan_to_markers(&sol.burn_plan, &sol.main_waypoints);
+
         // Build combined trajectory: main waypoints + finishing waypoints
         let mut all_waypoints = sol.main_waypoints;
         all_waypoints.extend_from_slice(&sol.finishing.waypoints);
@@ -1242,13 +1246,40 @@ impl Game {
             orbital_vel: DVec2::ZERO,
             arrival_pos: sol.finishing.waypoints.last().copied().unwrap_or(DVec2::ZERO),
             via_bodies: vec![],
-            burns: vec![],
+            burns: burn_markers,
             fuel_per_burn: vec![],
             burn_fractions: vec![],
             correction_steps: vec![],
             finishing_waypoints: sol.finishing.waypoints,
             finishing_burn_frac,
         }
+    }
+
+    /// Convert a `BurnPlan` into `BurnMarker`s by interpolating burn times
+    /// into the main waypoint array.
+    fn burn_plan_to_markers(
+        plan: &burn_optimizer::BurnPlan,
+        waypoints: &[DVec2],
+    ) -> Vec<crate::transfer::BurnMarker> {
+        if plan.burns.is_empty() || waypoints.len() < 2 || plan.total_time <= 0.0 {
+            return vec![];
+        }
+        let mut markers = Vec::with_capacity(plan.burns.len());
+        let mut cumulative_time = 0.0_f64;
+        let n = waypoints.len();
+        for (i, burn) in plan.burns.iter().enumerate() {
+            // Burn fires at the start of its wait segment
+            let frac = (cumulative_time / plan.total_time).clamp(0.0, 1.0);
+            let idx_f = frac * (n - 1) as f64;
+            let idx = (idx_f as usize).min(n - 2);
+            let t = idx_f - idx as f64;
+            let position = waypoints[idx] * (1.0 - t) + waypoints[idx + 1] * t;
+            if burn.length() > 1.0 {
+                markers.push(crate::transfer::BurnMarker { position, dv_vector: *burn });
+            }
+            cumulative_time += plan.waits[i];
+        }
+        markers
     }
 
     /// Poll the suggestions worker for results.

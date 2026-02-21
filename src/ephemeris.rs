@@ -38,6 +38,32 @@ struct BodyEphemeris {
     samples: HermiteSamples,
 }
 
+/// Interpolate a position along a polyline at fraction `frac` (0..1).
+fn point_along_path(points: &[DVec2], frac: f64) -> DVec2 {
+    if points.len() < 2 {
+        return points.first().copied().unwrap_or(DVec2::ZERO);
+    }
+    let clamped = frac.clamp(0.0, 1.0);
+    if clamped >= 1.0 {
+        return *points.last().unwrap();
+    }
+    let total_len: f64 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
+    if total_len < 1e-10 {
+        return points[0];
+    }
+    let target_dist = clamped * total_len;
+    let mut accumulated = 0.0;
+    for w in points.windows(2) {
+        let seg_len = w[0].distance(w[1]);
+        if accumulated + seg_len >= target_dist && seg_len > 1e-10 {
+            let local_frac = (target_dist - accumulated) / seg_len;
+            return w[0] + (w[1] - w[0]) * local_frac;
+        }
+        accumulated += seg_len;
+    }
+    *points.last().unwrap()
+}
+
 impl EphemerisCache {
     /// Build an ephemeris cache from pre-existing timeline spline data.
     ///
@@ -338,6 +364,139 @@ impl EphemerisCache {
             cur_vel = half_vel + accel_new * (step * 0.5);
 
             // Record waypoints at base_dt intervals (same count as before)
+            if t >= base_dt.mul_add(-0.01, next_wp_time) {
+                waypoints.push(cur_pos);
+                next_wp_time += base_dt;
+            }
+        }
+
+        (cur_pos, cur_vel, waypoints)
+    }
+
+    /// Forward-propagate with continuous pursuit thrust toward a target body.
+    ///
+    /// At each integration step, applies `thrust_accel` (m/s^2) toward the
+    /// target body's current position. Uses Velocity Verlet with the thrust
+    /// included in the acceleration (gravity + thrust) at both half-steps.
+    /// Returns `(final_position, final_velocity, waypoints)`.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::while_float,
+        clippy::too_many_arguments
+    )]
+    pub fn propagate_with_pursuit(
+        &self,
+        pos: DVec2,
+        vel: DVec2,
+        target_idx: usize,
+        t_start: f64,
+        t_end: f64,
+        thrust_accel: f64,
+        base_dt: f64,
+    ) -> (DVec2, DVec2, Vec<DVec2>) {
+        let mut cur_pos = pos;
+        let mut cur_vel = vel;
+        let mut t = t_start;
+        let n_steps = ((t_end - t_start) / base_dt).ceil() as usize;
+        let mut waypoints = Vec::with_capacity(n_steps + 1);
+        waypoints.push(cur_pos);
+        let mut next_wp_time = t_start + base_dt;
+
+        while t < base_dt.mul_add(-0.01, t_end) {
+            // Gravity + pursuit thrust
+            let gravity = self.compute_gravity(cur_pos, t);
+            let target_pos = self.body_position_at(target_idx, t);
+            let thrust_dir = (target_pos - cur_pos).normalize_or_zero();
+            let accel = gravity + thrust_dir * thrust_accel;
+
+            // Adaptive step sizing based on total acceleration
+            let a_mag = accel.length();
+            let r = cur_pos.length().max(1.0);
+            let dt_adaptive =
+                if a_mag > 0.0 { (0.01 * r / a_mag).sqrt().clamp(10.0, base_dt) } else { base_dt };
+            let step = dt_adaptive.min(t_end - t).min(next_wp_time - t).max(1.0);
+
+            // Velocity Verlet
+            let half_vel = cur_vel + accel * (step * 0.5);
+            cur_pos += half_vel * step;
+            t += step;
+
+            let gravity_new = self.compute_gravity(cur_pos, t);
+            let target_pos_new = self.body_position_at(target_idx, t);
+            let thrust_dir_new = (target_pos_new - cur_pos).normalize_or_zero();
+            let accel_new = gravity_new + thrust_dir_new * thrust_accel;
+            cur_vel = half_vel + accel_new * (step * 0.5);
+
+            if t >= base_dt.mul_add(-0.01, next_wp_time) {
+                waypoints.push(cur_pos);
+                next_wp_time += base_dt;
+            }
+        }
+
+        (cur_pos, cur_vel, waypoints)
+    }
+
+    /// Forward-propagate with continuous thrust along a polyline path.
+    ///
+    /// At each step, computes a target point from `path_points` based on
+    /// the elapsed time fraction and thrusts toward it. Used for obstacle-
+    /// avoidance finishing burns where the path routes around bodies.
+    /// Returns `(final_position, final_velocity, waypoints)`.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::while_float,
+        clippy::too_many_arguments
+    )]
+    pub fn propagate_with_path_pursuit(
+        &self,
+        pos: DVec2,
+        vel: DVec2,
+        path_points: &[DVec2],
+        t_start: f64,
+        t_end: f64,
+        thrust_accel: f64,
+        base_dt: f64,
+    ) -> (DVec2, DVec2, Vec<DVec2>) {
+        let duration = t_end - t_start;
+        let mut cur_pos = pos;
+        let mut cur_vel = vel;
+        let mut t = t_start;
+        let n_steps = ((t_end - t_start) / base_dt).ceil() as usize;
+        let mut waypoints = Vec::with_capacity(n_steps + 1);
+        waypoints.push(cur_pos);
+        let mut next_wp_time = t_start + base_dt;
+
+        while t < base_dt.mul_add(-0.01, t_end) {
+            let frac = ((t - t_start) / duration).clamp(0.0, 1.0);
+            // Look ahead slightly on the path for smoother guidance
+            let look_ahead = (frac + 0.05).min(1.0);
+            let target_pos = point_along_path(path_points, look_ahead);
+
+            let gravity = self.compute_gravity(cur_pos, t);
+            let thrust_dir = (target_pos - cur_pos).normalize_or_zero();
+            let accel = gravity + thrust_dir * thrust_accel;
+
+            let a_mag = accel.length();
+            let r = cur_pos.length().max(1.0);
+            let dt_adaptive =
+                if a_mag > 0.0 { (0.01 * r / a_mag).sqrt().clamp(10.0, base_dt) } else { base_dt };
+            let step = dt_adaptive.min(t_end - t).min(next_wp_time - t).max(1.0);
+
+            let half_vel = cur_vel + accel * (step * 0.5);
+            cur_pos += half_vel * step;
+            t += step;
+
+            let frac_new = ((t - t_start) / duration).clamp(0.0, 1.0);
+            let look_ahead_new = (frac_new + 0.05).min(1.0);
+            let target_pos_new = point_along_path(path_points, look_ahead_new);
+
+            let gravity_new = self.compute_gravity(cur_pos, t);
+            let thrust_dir_new = (target_pos_new - cur_pos).normalize_or_zero();
+            let accel_new = gravity_new + thrust_dir_new * thrust_accel;
+            cur_vel = half_vel + accel_new * (step * 0.5);
+
             if t >= base_dt.mul_add(-0.01, next_wp_time) {
                 waypoints.push(cur_pos);
                 next_wp_time += base_dt;

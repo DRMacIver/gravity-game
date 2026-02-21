@@ -32,7 +32,7 @@ impl OptimizerConfig {
     /// Full-resolution config for gameplay.
     pub const fn default_config() -> Self {
         Self {
-            max_burns: 128,
+            max_burns: 2,
             cmaes_evals: 1_000_000,
             cmaes_evals_per_round: 200_000,
             prop_dt: 600.0,
@@ -519,13 +519,13 @@ fn simulate_intercept_finishing(
     vel: DVec2,
     target_idx: usize,
     t_start: f64,
-    n_burns: usize,
     prop_dt: f64,
 ) -> FinishingBurn {
     let accel = PURSUIT_ACCEL.min(ship.max_acceleration());
     let (t_intercept, intercept_pos, target_vel) =
         find_intercept_time(pos, vel, t_start, target_idx, cache, accel);
     let flight_time = (t_intercept - t_start).max(prop_dt * 2.0);
+    let t_end = (t_start + flight_time).min(cache.t_end());
 
     // Build obstacle list using gravity keep-out radii
     let mid_t = t_start + flight_time / 2.0;
@@ -547,30 +547,21 @@ fn simulate_intercept_finishing(
 
     let safe_wps = plan_safe_path(pos, intercept_pos, &obstacles);
 
-    // Build path and generate burn plan: 2G burns pointing along path
-    let mut path_points = vec![pos];
-    path_points.extend_from_slice(&safe_wps);
+    // Continuous 2G pursuit thrust along obstacle-avoidance path
+    let (_, end_vel, waypoints) = if safe_wps.is_empty() {
+        // Direct pursuit — no obstacles
+        cache.propagate_with_pursuit(pos, vel, target_idx, t_start, t_end, accel, prop_dt)
+    } else {
+        // Route around obstacles via polyline path
+        let mut path_points = vec![pos];
+        path_points.extend_from_slice(&safe_wps);
+        path_points.push(intercept_pos);
+        cache.propagate_with_path_pursuit(pos, vel, &path_points, t_start, t_end, accel, prop_dt)
+    };
 
-    let segment_dt = flight_time / n_burns as f64;
-    let dv_per_burn = accel * segment_dt;
-    let mut burns = Vec::with_capacity(n_burns);
-    for i in 0..n_burns {
-        let frac = (i as f64 + 0.5) / n_burns as f64;
-        let target_along = point_along_path(&path_points, frac);
-        let cur_frac = i as f64 / n_burns as f64;
-        let cur_pos = point_along_path(&path_points, cur_frac);
-        let dir = (target_along - cur_pos).normalize_or_zero();
-        burns.push(dir * dv_per_burn);
-    }
-    let plan =
-        BurnPlan { burns, waits: uniform_waits(n_burns, flight_time), total_time: flight_time };
-
-    // Simulate under real gravity
-    let (_, end_vel, waypoints, _) = forward_sim(&plan, cache, ship, pos, vel, t_start, prop_dt);
-
-    // Velocity-matching delta-v at endpoint
+    // Delta-v = integral of thrust = accel * duration, plus velocity-matching at endpoint
+    let thrust_dv = accel * (t_end - t_start);
     let vel_match_dv = (end_vel - target_vel).length();
-    let thrust_dv = plan.total_dv();
     let total_dv = thrust_dv + vel_match_dv;
     let fuel_cost = ship.fuel_for_delta_v(total_dv);
 
@@ -702,7 +693,6 @@ fn build_solution(
             end_vel,
             target_idx,
             t_burn_end,
-            config.max_burns,
             config.prop_dt,
         )
     };
@@ -1044,14 +1034,15 @@ fn variable_cmaes_search(
     sender: &mpsc::Sender<OptimizerSolution>,
 ) {
     let accel = PURSUIT_ACCEL.min(ship.max_acceleration());
-    let mut n_burns = 1_usize;
-    // Lagrangian relaxation: start with heavily discounted finishing cost
-    // so CMA-ES can explore the trajectory space freely, then tighten.
+    let mut n_burns = 2_usize;
+    // Lagrangian relaxation for N=1: start lambda at 0.01, double each round
+    // to convergence, capping at 1.0. For N>1 rounds, lambda is always 1.0.
     let mut lambda = 0.01_f64;
-    // Start: launch_delay=0, single zero-magnitude burn + full wait = pure coast
+    // Start: launch_delay=0, two zero-magnitude burns splitting the flight time
     // All values in normalized CMA-ES units (O(1)):
     //   time / TIME_SCALE, delta-v / DV_SCALE, angles in radians (unscaled)
-    let mut params = vec![0.0, 0.0, 0.0, intercept_flight_time / TIME_SCALE];
+    let half_time = intercept_flight_time / TIME_SCALE / 2.0;
+    let mut params = vec![0.0, 0.0, 0.0, half_time, 0.0, 0.0, half_time];
 
     loop {
         if cancel.is_cancelled() {
@@ -1211,8 +1202,19 @@ fn variable_cmaes_search(
             }
         }
 
+        if cancel.is_cancelled() {
+            break;
+        }
+
+        // Escalate lambda by 0.01 each round (0.01 → 0.02 → ... → 1.0),
+        // running CMA-ES to convergence at each step before tightening.
+        if lambda < 1.0 {
+            lambda = (lambda + 0.01).min(1.0);
+            continue;
+        }
+
         // Check doubling limits
-        if n_burns >= config.max_burns || cancel.is_cancelled() {
+        if n_burns >= config.max_burns {
             break;
         }
 
@@ -1231,7 +1233,8 @@ fn variable_cmaes_search(
         }
 
         n_burns *= 2;
-        lambda = (lambda * 2.0).min(1.0);
+        // Reset lambda for new burn count
+        lambda = 0.01;
         params = new_params;
     }
 }
@@ -1243,9 +1246,8 @@ fn variable_cmaes_search(
 /// Run the full optimization pipeline with variable-size CMA-ES search.
 ///
 /// Algorithm:
-/// 1. Send quick coast (O(1) instant placeholder)
-/// 2. Get intercept flight time for initial wait
-/// 3. Variable-size CMA-ES (start N=1, double each round)
+/// 1. Get intercept flight time for initial wait
+/// 2. Variable-size CMA-ES (start N=1, double each round)
 #[allow(clippy::too_many_arguments)]
 pub fn run_optimizer(
     cache: &EphemerisCache,
@@ -1259,9 +1261,6 @@ pub fn run_optimizer(
     cancel: &CancelToken,
     sender: &mpsc::Sender<OptimizerSolution>,
 ) {
-    // Step 0: Instant placeholder
-    send_quick_coast(cache, system, ship, from_pos, from_vel, target_idx, t_dep, config, sender);
-
     if cancel.is_cancelled() {
         return;
     }
@@ -1337,7 +1336,7 @@ mod tests {
     #[test]
     fn test_config_default() {
         let config = OptimizerConfig::default_config();
-        assert_eq!(config.max_burns, 128);
+        assert_eq!(config.max_burns, 1);
         assert_eq!(config.cmaes_evals, 1_000_000);
         assert_eq!(config.cmaes_evals_per_round, 200_000);
     }
@@ -1451,7 +1450,7 @@ mod tests {
         let vel = target_vel;
 
         let finishing = simulate_intercept_finishing(
-            &cache, &ship, &system, pos, vel, target_idx, 86400.0, 10, 600.0,
+            &cache, &ship, &system, pos, vel, target_idx, 86400.0, 600.0,
         );
         assert!(finishing.delta_v > 0.0);
         assert!(!finishing.waypoints.is_empty());
@@ -1504,7 +1503,7 @@ mod tests {
         let target_vel = cache.body_state_at(target_idx, 0.0).1;
 
         let finishing = simulate_intercept_finishing(
-            &cache, &ship, &system, target_pos, target_vel, target_idx, 0.0, 10, 600.0,
+            &cache, &ship, &system, target_pos, target_vel, target_idx, 0.0, 600.0,
         );
         // Already at target — fuel cost should be finite
         assert!(finishing.fuel_cost.is_finite());
@@ -1905,7 +1904,6 @@ mod tests {
             vel,
             target_idx,
             86400.0 * 60.0,
-            10,
             600.0,
         );
         assert!(finishing.delta_v > 0.0);
@@ -1926,7 +1924,7 @@ mod tests {
         let vel = cache.body_state_at(target_idx, t_start).1;
 
         let finishing = simulate_intercept_finishing(
-            &cache, &ship, &system, pos, vel, target_idx, t_start, 10, 600.0,
+            &cache, &ship, &system, pos, vel, target_idx, t_start, 600.0,
         );
         assert!(!finishing.waypoints.is_empty());
     }
@@ -2153,7 +2151,7 @@ mod tests {
         let vel = target_vel;
 
         let finishing = simulate_intercept_finishing(
-            &cache, &ship, &system, pos, vel, target_idx, 86400.0, 10, 600.0,
+            &cache, &ship, &system, pos, vel, target_idx, 86400.0, 600.0,
         );
         assert!(finishing.delta_v > 0.0);
         assert!(!finishing.waypoints.is_empty());
@@ -2262,7 +2260,7 @@ mod tests {
         let vel = DVec2::new(0.0, -20_000.0);
 
         let finishing = simulate_intercept_finishing(
-            &cache, &ship, &system, pos, vel, target_idx, t_start, 10, 600.0,
+            &cache, &ship, &system, pos, vel, target_idx, t_start, 600.0,
         );
         assert!(finishing.delta_v > 0.0);
         assert!(!finishing.waypoints.is_empty());
@@ -2457,7 +2455,7 @@ mod tests {
         let vel = target_vel + DVec2::new(100.0, 0.0);
 
         let finishing = simulate_intercept_finishing(
-            &cache, &ship, &system, pos, vel, target_idx, 0.0, 10, 600.0,
+            &cache, &ship, &system, pos, vel, target_idx, 0.0, 600.0,
         );
         assert!(finishing.delta_v >= 0.0);
         assert!(!finishing.waypoints.is_empty());
@@ -2473,7 +2471,7 @@ mod tests {
         let pos = pos + DVec2::new(1e10, 0.0);
 
         let finishing = simulate_intercept_finishing(
-            &cache, &ship, &system, pos, vel, target_idx, t_start, 10, 600.0,
+            &cache, &ship, &system, pos, vel, target_idx, t_start, 600.0,
         );
         assert!(!finishing.waypoints.is_empty());
     }
@@ -2555,7 +2553,7 @@ mod tests {
         let vel = DVec2::new(0.0, 5000.0);
 
         let finishing = simulate_intercept_finishing(
-            &cache, &ship, &system, pos, vel, target_idx, t_start, 10, 60.0,
+            &cache, &ship, &system, pos, vel, target_idx, t_start, 60.0,
         );
         assert!(!finishing.waypoints.is_empty());
     }
@@ -2574,7 +2572,7 @@ mod tests {
         let vel = DVec2::new(0.0, 5_000.0);
 
         let finishing = simulate_intercept_finishing(
-            &cache, &ship, &system, pos, vel, target_idx, t_start, 10, 60.0,
+            &cache, &ship, &system, pos, vel, target_idx, t_start, 60.0,
         );
         assert!(!finishing.waypoints.is_empty());
         assert!(finishing.delta_v > 0.0);
