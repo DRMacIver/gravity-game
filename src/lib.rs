@@ -219,6 +219,7 @@ pub mod test_support {
 #[doc(hidden)]
 #[allow(missing_docs)]
 pub mod test_harness {
+    pub use crate::burn_optimizer::OptimizerConfig;
     pub use crate::economy::SettlementType;
     pub use crate::ephemeris::EphemerisCache;
     pub use crate::game::{

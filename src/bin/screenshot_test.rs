@@ -9,8 +9,8 @@ use gravity_game::test_harness::{
     drain_text_rects, draw_arrowhead, draw_scenario_list, gravity_color, init_font, menu_button,
     run_game_frame, scenarios, set_collect_text_rects, step_app, text_width, window_conf,
     wrap_text, AppScreen, BodyType, BurnMarker, Camera, CameraFollow, DragState, FrameResult, Game,
-    GameConfig, GameState, InputState, NavComputerState, NotificationLevel, ScenarioListResult,
-    SolarSystem, Trajectory, TransferOption,
+    GameConfig, GameState, InputState, NavComputerState, NotificationLevel, OptimizerConfig,
+    ScenarioListResult, SolarSystem, Trajectory, TransferOption,
 };
 use macroquad::prelude::*;
 use std::path::Path;
@@ -22,7 +22,9 @@ const SNAPSHOT_DIR: &str = "tests/snapshots";
 fn fast_game() -> Game {
     let system = SolarSystem::generate_simple();
     let config = GameConfig { seed: 0, ..GameConfig::default() };
-    Game::new_scenario(config, system)
+    let mut game = Game::new_scenario(config, system);
+    game.optimizer_config = OptimizerConfig::coverage();
+    game
 }
 
 /// Create a mock `TransferOption` with a synthetic trajectory between two points.

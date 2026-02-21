@@ -115,10 +115,17 @@ impl PlannerRouteOption {
         orbital_vel: DVec2,
         arrival_pos: DVec2,
     ) -> TransferOption {
+        let travel_time = self.trajectory.travel_time();
         let burns = self
             .burn_sequence
             .iter()
-            .map(|b| BurnMarker { position: DVec2::ZERO, dv_vector: b.delta_v })
+            .map(|b| {
+                let elapsed = b.time - self.departure_time;
+                let fraction =
+                    if travel_time > 0.0 { (elapsed / travel_time).clamp(0.0, 1.0) } else { 0.0 };
+                let position = self.trajectory.position_at(fraction);
+                BurnMarker { position, dv_vector: b.delta_v }
+            })
             .collect();
 
         TransferOption {

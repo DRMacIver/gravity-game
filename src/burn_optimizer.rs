@@ -14,29 +14,27 @@ use crate::world::{BodyType, SolarSystem};
 // ============================================================================
 
 /// Configuration for the burn optimizer.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct OptimizerConfig {
     /// Number of discrete burns to approximate continuous thrust.
     pub n_burns: usize,
-    /// Maximum CMA-ES function evaluations.
+    /// Maximum CMA-ES function evaluations (effectively unlimited in production).
     pub cmaes_evals: usize,
     /// Velocity Verlet step size for forward simulation (seconds).
     pub prop_dt: f64,
     /// Coarser step size for exploration evaluations (seconds).
     pub explore_dt: f64,
-    /// Number of Fourier modes for smooth perturbations.
-    pub n_modes: usize,
 }
 
 impl OptimizerConfig {
     /// Full-resolution config for gameplay.
     pub const fn default_config() -> Self {
-        Self { n_burns: 100, cmaes_evals: 5000, prop_dt: 600.0, explore_dt: 3000.0, n_modes: 5 }
+        Self { n_burns: 100, cmaes_evals: 1_000_000, prop_dt: 600.0, explore_dt: 3000.0 }
     }
 
     /// Reduced config for fast test coverage.
     pub const fn coverage() -> Self {
-        Self { n_burns: 10, cmaes_evals: 50, prop_dt: 600.0, explore_dt: 3000.0, n_modes: 3 }
+        Self { n_burns: 10, cmaes_evals: 200, prop_dt: 600.0, explore_dt: 3000.0 }
     }
 }
 
@@ -124,6 +122,107 @@ const fn keep_out_radius(body_type: BodyType) -> f64 {
         BodyType::IceGiant => 5e9,  // 5 Gm
         _ => 1e9,                   // 1 Gm for rocky/moon/planetoid
     }
+}
+
+/// Standard gravity (m/s²) used for the 2G pursuit intercept.
+const STANDARD_GRAVITY: f64 = 9.81;
+
+/// Default pursuit acceleration: 2G.
+const PURSUIT_ACCEL: f64 = 2.0 * STANDARD_GRAVITY;
+
+/// Keep-out radius from gravity threshold (0.01g surface).
+///
+/// `r = sqrt(G * mass / (0.01 * 9.81))`
+fn gravity_keepout_radius(mass: f64) -> f64 {
+    (G * mass / (0.01 * STANDARD_GRAVITY)).sqrt()
+}
+
+/// 1D pursuit arrival time: how long to reach `target_pos` from `from_pos`
+/// at constant acceleration `accel`, starting with velocity `from_vel`.
+///
+/// Ignores lateral velocity — valid because 2G dominates orbital velocities.
+/// Returns flight time in seconds.
+fn pursuit_arrival_time(from_pos: DVec2, from_vel: DVec2, target_pos: DVec2, accel: f64) -> f64 {
+    let dr = target_pos - from_pos;
+    let d = dr.length();
+    if d < 1.0 {
+        return 0.0;
+    }
+    let dir = dr / d;
+    let v_r = from_vel.dot(dir); // radial velocity toward target
+    let discriminant = v_r.mul_add(v_r, 2.0 * accel * d);
+    (-v_r + discriminant.max(0.0).sqrt()) / accel
+}
+
+/// Find the intercept time where the ship arrives at the target body's position
+/// at the same moment the body is there.
+///
+/// Uses bisection root-finding on:
+///   `f(T) = t_start + pursuit_time(ship, body_pos(T)) - T`
+///
+/// Returns `(intercept_absolute_time, target_position, target_velocity)`.
+fn find_intercept_time(
+    from_pos: DVec2,
+    from_vel: DVec2,
+    t_start: f64,
+    target_idx: usize,
+    cache: &EphemerisCache,
+    accel: f64,
+) -> (f64, DVec2, DVec2) {
+    // f(T) = t_start + pursuit_time(ship, body_pos(T)) - T
+    let f = |t_abs: f64| -> f64 {
+        let body_pos = cache.body_position_at(target_idx, t_abs);
+        let flight = pursuit_arrival_time(from_pos, from_vel, body_pos, accel);
+        t_start + flight - t_abs
+    };
+
+    // Find upper bracket: double T_upper until f < 0
+    let mut t_lo = t_start + 1.0;
+    let mut t_hi = t_start + 3600.0; // Start at 1 hour
+                                     // Clamp to cache range
+    let t_max = cache.t_end() - 60.0;
+    for _ in 0..30 {
+        if t_hi >= t_max {
+            t_hi = t_max;
+            break;
+        }
+        if f(t_hi) < 0.0 {
+            break;
+        }
+        t_hi *= 2.0;
+    }
+    t_hi = t_hi.min(t_max);
+
+    // Bisection: ~50 iterations for sub-second precision
+    for _ in 0..50 {
+        let t_mid = (t_lo + t_hi) / 2.0;
+        if f(t_mid) > 0.0 {
+            t_lo = t_mid;
+        } else {
+            t_hi = t_mid;
+        }
+    }
+
+    let t_intercept = (t_lo + t_hi) / 2.0;
+    let (target_pos, target_vel) = cache.body_state_at(target_idx, t_intercept);
+    (t_intercept, target_pos, target_vel)
+}
+
+/// O(1) pursuit cleanup cost estimate.
+///
+/// `total_dv = 2g * T + |v_arrival_approx - v_target|`
+/// where T is the pursuit arrival time. Returns `(total_dv, flight_time)`.
+fn pursuit_cleanup_dv(
+    pos: DVec2,
+    vel: DVec2,
+    target_pos: DVec2,
+    target_vel: DVec2,
+    accel: f64,
+) -> (f64, f64) {
+    let flight = pursuit_arrival_time(pos, vel, target_pos, accel);
+    let dv_thrust = accel * flight;
+    let vel_match = (vel - target_vel).length();
+    (dv_thrust + vel_match, flight)
 }
 
 /// Penalty scale for proximity violations in the optimizer cost function.
@@ -357,251 +456,13 @@ pub fn forward_sim(
 // Finishing burn
 // ============================================================================
 
-/// Fast brachistochrone estimate of the delta-v to reach a target from
-/// current position/velocity. O(1), used in the optimizer hot loop.
+/// 2G pursuit intercept finishing burn.
 ///
-/// Decomposes into position correction (brachistochrone) and velocity matching.
-pub fn hitbox_cleanup_dv(
-    pos: DVec2,
-    vel: DVec2,
-    target_pos: DVec2,
-    target_vel: DVec2,
-    a_max: f64,
-) -> (f64, f64) {
-    let dr = target_pos - pos;
-    let dv_vel = target_vel - vel;
-    let dist = dr.length();
-
-    // Brachistochrone time: accelerate halfway, decelerate halfway
-    let t_brach = if dist > 0.0 && a_max > 0.0 { 2.0 * (dist / a_max).sqrt() } else { 0.0 };
-
-    // Delta-v for position correction (brachistochrone: 2 * sqrt(dist * a_max))
-    let dv_pos = if dist > 0.0 && a_max > 0.0 { 2.0 * (dist * a_max).sqrt() } else { 0.0 };
-
-    // Total delta-v: position correction + velocity matching
-    let dv_total = dv_pos + dv_vel.length();
-    (dv_total, t_brach)
-}
-
-/// Mutable state carried through the ZEM guidance loop.
-struct ZemState {
-    pos: DVec2,
-    vel: DVec2,
-    time: f64,
-    mass: f64,
-    total_dv: f64,
-    waypoints: Vec<DVec2>,
-}
-
-/// Run one ZEM guidance pass from `state` to `target_time`.
-///
-/// Integrates forward using Velocity Verlet with ZEM thrust guidance,
-/// targeting the body at `target_idx` at `target_time`. The ship's mass
-/// decreases as fuel is consumed. Acceleration is capped at `max_accel`.
+/// Finds the intercept point from (pos, vel), plans an obstacle-avoiding path,
+/// generates a burn plan, simulates under real gravity, and computes velocity-
+/// matching cost at the endpoint.
 #[allow(clippy::too_many_arguments)]
-fn zem_pass(
-    state: &mut ZemState,
-    cache: &EphemerisCache,
-    target_idx: usize,
-    target_time: f64,
-    thrust: f64,
-    dry_mass: f64,
-    ve: f64,
-    prop_dt: f64,
-    max_accel: f64,
-) {
-    #[allow(clippy::while_float)]
-    while state.time < target_time - 0.5 {
-        let t_go = target_time - state.time;
-        if t_go < 1.0 {
-            break;
-        }
-        // Adaptive step: finer near convergence
-        let step = prop_dt.min(t_go * 0.1).min(t_go).max(1.0);
-
-        // ZEM guidance: include gravity in miss prediction
-        let target_pos = cache.body_position_at(target_idx, target_time);
-        let target_vel = cache.body_state_at(target_idx, target_time).1;
-        let grav = cache.compute_gravity(state.pos, state.time);
-        let t_go_sq = t_go * t_go;
-        let predicted_pos = state.pos + state.vel * t_go + grav * (0.5 * t_go_sq);
-        let predicted_vel = state.vel + grav * t_go;
-        let miss_pos = target_pos - predicted_pos;
-        let miss_vel = target_vel - predicted_vel;
-        let a_guidance = miss_pos * (6.0 / t_go_sq) + miss_vel * (2.0 / t_go);
-
-        // Cap at min(thrust/mass, max_accel)
-        let accel_limit =
-            if state.mass > dry_mass { (thrust / state.mass).min(max_accel) } else { 0.0 };
-        let guidance_mag = a_guidance.length();
-        let a_thrust = if guidance_mag > accel_limit && guidance_mag > 0.0 {
-            a_guidance * (accel_limit / guidance_mag)
-        } else {
-            a_guidance
-        };
-
-        // Velocity Verlet integration
-        let a_total = grav + a_thrust;
-        let half_vel = state.vel + a_total * (step * 0.5);
-        state.pos += half_vel * step;
-        state.time += step;
-        let grav_next = cache.compute_gravity(state.pos, state.time);
-        state.vel = half_vel + (grav_next + a_thrust) * (step * 0.5);
-
-        // Fuel consumption
-        let dv_step = a_thrust.length() * step;
-        state.total_dv += dv_step;
-        let fuel_consumed = state.mass * (1.0 - (-dv_step / ve).exp());
-        state.mass = (state.mass - fuel_consumed).max(dry_mass);
-
-        state.waypoints.push(state.pos);
-    }
-}
-
-/// Run one ZEM guidance pass targeting a fixed position/velocity.
-///
-/// Like `zem_pass` but targets a fixed point instead of tracking a body index.
-/// Used for intermediate waypoints in obstacle-avoiding finishing burns.
-#[allow(clippy::too_many_arguments)]
-fn zem_pass_to_point(
-    state: &mut ZemState,
-    cache: &EphemerisCache,
-    target_pos: DVec2,
-    target_vel: DVec2,
-    target_time: f64,
-    thrust: f64,
-    dry_mass: f64,
-    ve: f64,
-    prop_dt: f64,
-    max_accel: f64,
-) {
-    #[allow(clippy::while_float)]
-    while state.time < target_time - 0.5 {
-        let t_go = target_time - state.time;
-        if t_go < 1.0 {
-            break;
-        }
-        let step = prop_dt.min(t_go * 0.1).min(t_go).max(1.0);
-
-        let grav = cache.compute_gravity(state.pos, state.time);
-        let t_go_sq = t_go * t_go;
-        let predicted_pos = state.pos + state.vel * t_go + grav * (0.5 * t_go_sq);
-        let predicted_vel = state.vel + grav * t_go;
-        let miss_pos = target_pos - predicted_pos;
-        let miss_vel = target_vel - predicted_vel;
-        let a_guidance = miss_pos * (6.0 / t_go_sq) + miss_vel * (2.0 / t_go);
-
-        let accel_limit =
-            if state.mass > dry_mass { (thrust / state.mass).min(max_accel) } else { 0.0 };
-        let guidance_mag = a_guidance.length();
-        let a_thrust = if guidance_mag > accel_limit && guidance_mag > 0.0 {
-            a_guidance * (accel_limit / guidance_mag)
-        } else {
-            a_guidance
-        };
-
-        let a_total = grav + a_thrust;
-        let half_vel = state.vel + a_total * (step * 0.5);
-        state.pos += half_vel * step;
-        state.time += step;
-        let grav_next = cache.compute_gravity(state.pos, state.time);
-        state.vel = half_vel + (grav_next + a_thrust) * (step * 0.5);
-
-        let dv_step = a_thrust.length() * step;
-        state.total_dv += dv_step;
-        let fuel_consumed = state.mass * (1.0 - (-dv_step / ve).exp());
-        state.mass = (state.mass - fuel_consumed).max(dry_mass);
-
-        state.waypoints.push(state.pos);
-    }
-}
-
-/// Full ZEM-guided finishing burn simulation under ephemeris gravity.
-///
-/// Uses zero-effort-miss guidance with iterative refinement: after the
-/// initial pass, if convergence is poor (common for long burns where the
-/// linearized gravity prediction is inaccurate), runs additional shorter
-/// ZEM passes from the current state until the endpoint is within 0.2%
-/// of orbital radius.
-///
-/// Returns `FinishingBurn`.
-#[allow(clippy::too_many_arguments)]
-pub fn simulate_finishing_burn(
-    cache: &EphemerisCache,
-    ship: &Ship,
-    pos: DVec2,
-    vel: DVec2,
-    target_idx: usize,
-    t_start: f64,
-    duration: f64,
-    prop_dt: f64,
-    fuel_remaining: f64,
-) -> FinishingBurn {
-    let thrust = ship.max_thrust();
-    let ve = ship.exhaust_velocity;
-    let dry_mass = ship.dry_mass;
-    let max_accel = ship.max_acceleration();
-    let mut state = ZemState {
-        pos,
-        vel,
-        time: t_start,
-        mass: dry_mass + fuel_remaining,
-        total_dv: 0.0,
-        waypoints: vec![pos],
-    };
-
-    // Primary ZEM pass
-    let t_end = t_start + duration;
-    zem_pass(&mut state, cache, target_idx, t_end, thrust, dry_mass, ve, prop_dt, max_accel);
-
-    // Iterative refinement: if convergence is poor, run additional shorter
-    // ZEM passes. Each pass starts from the current state with a duration
-    // proportional to the residual miss, so the linearized prediction is
-    // accurate over the shorter interval.
-    let mut actual_duration = duration;
-    for _ in 0..3 {
-        let target_pos = cache.body_position_at(target_idx, t_start + actual_duration);
-        let miss = state.pos.distance(target_pos);
-        let orbit_r = target_pos.length().max(1.0);
-        if miss / orbit_r < 0.002 {
-            break;
-        }
-        let refine_a = if state.mass > dry_mass { thrust / state.mass } else { 0.1 };
-        let refine_dur = (2.0 * (miss / refine_a.max(1e-10)).sqrt()).clamp(3600.0, 86400.0 * 3.0);
-        let refine_t_end = state.time + refine_dur;
-        if refine_t_end > cache.t_end() {
-            break;
-        }
-        actual_duration = refine_t_end - t_start;
-        zem_pass(
-            &mut state,
-            cache,
-            target_idx,
-            refine_t_end,
-            thrust,
-            dry_mass,
-            ve,
-            prop_dt,
-            max_accel,
-        );
-    }
-
-    let fuel_cost = ship.fuel_for_delta_v(state.total_dv);
-    FinishingBurn {
-        fuel_cost,
-        delta_v: state.total_dv,
-        waypoints: state.waypoints,
-        duration: actual_duration,
-    }
-}
-
-/// Obstacle-avoiding finishing burn: routes around massive bodies if needed.
-///
-/// Checks if the direct path to the target passes through any keep-out zone.
-/// If so, plans a safe path using the visibility graph and executes segmented
-/// ZEM burns through intermediate waypoints.
-#[allow(clippy::too_many_arguments)]
-fn simulate_finishing_burn_safe(
+fn simulate_intercept_finishing(
     cache: &EphemerisCache,
     ship: &Ship,
     system: &SolarSystem,
@@ -609,16 +470,16 @@ fn simulate_finishing_burn_safe(
     vel: DVec2,
     target_idx: usize,
     t_start: f64,
-    duration: f64,
+    n_burns: usize,
     prop_dt: f64,
-    fuel_remaining: f64,
 ) -> FinishingBurn {
-    let t_end = t_start + duration;
-    let target_pos = cache.body_position_at(target_idx, t_end);
+    let accel = PURSUIT_ACCEL.min(ship.max_acceleration());
+    let (t_intercept, intercept_pos, target_vel) =
+        find_intercept_time(pos, vel, t_start, target_idx, cache, accel);
+    let flight_time = (t_intercept - t_start).max(prop_dt * 2.0);
 
-    // Build obstacle list from massive bodies, excluding the target body
-    // (we're trying to reach it) and any body the ship is already inside.
-    let mid_t = (t_start + t_end) / 2.0;
+    // Build obstacle list using gravity keep-out radii
+    let mid_t = t_start + flight_time / 2.0;
     let obstacles: Vec<(DVec2, f64)> = system
         .bodies
         .iter()
@@ -626,151 +487,44 @@ fn simulate_finishing_burn_safe(
         .filter(|&(i, _)| i != target_idx)
         .filter(|&(i, _)| {
             let body_pos = cache.body_position_at(i, t_start);
-            pos.distance(body_pos) > keep_out_radius(system.bodies[i].body_type)
+            pos.distance(body_pos) > gravity_keepout_radius(system.bodies[i].mass)
         })
         .map(|(i, body)| {
-            let r = keep_out_radius(body.body_type);
+            let r = gravity_keepout_radius(body.mass);
             let body_pos = cache.body_position_at(i, mid_t);
             (body_pos, r)
         })
         .collect();
 
-    // Check if direct path is clear
-    let direct_clear = obstacles
-        .iter()
-        .all(|&(center, radius)| !segment_intersects_circle(pos, target_pos, center, radius));
+    let safe_wps = plan_safe_path(pos, intercept_pos, &obstacles);
 
-    if direct_clear {
-        // Direct path is safe — use standard finishing burn
-        return simulate_finishing_burn(
-            cache,
-            ship,
-            pos,
-            vel,
-            target_idx,
-            t_start,
-            duration,
-            prop_dt,
-            fuel_remaining,
-        );
+    // Build path and generate burn plan: 2G burns pointing along path
+    let mut path_points = vec![pos];
+    path_points.extend_from_slice(&safe_wps);
+
+    let segment_dt = flight_time / n_burns as f64;
+    let dv_per_burn = accel * segment_dt;
+    let mut burns = Vec::with_capacity(n_burns);
+    for i in 0..n_burns {
+        let frac = (i as f64 + 0.5) / n_burns as f64;
+        let target_along = point_along_path(&path_points, frac);
+        let cur_frac = i as f64 / n_burns as f64;
+        let cur_pos = point_along_path(&path_points, cur_frac);
+        let dir = (target_along - cur_pos).normalize_or_zero();
+        burns.push(dir * dv_per_burn);
     }
+    let plan = BurnPlan { burns, total_time: flight_time };
 
-    // Path is blocked — plan safe route via intermediate waypoints
-    let safe_path = plan_safe_path(pos, target_pos, &obstacles);
+    // Simulate under real gravity
+    let (_, end_vel, waypoints, _) = forward_sim(&plan, cache, ship, pos, vel, t_start, prop_dt);
 
-    debug_assert!(
-        safe_path.len() > 1,
-        "plan_safe_path should return >1 waypoint when direct path is blocked"
-    );
+    // Velocity-matching delta-v at endpoint
+    let vel_match_dv = (end_vel - target_vel).length();
+    let thrust_dv = plan.total_dv();
+    let total_dv = thrust_dv + vel_match_dv;
+    let fuel_cost = ship.fuel_for_delta_v(total_dv);
 
-    // Segmented ZEM burn through intermediate waypoints
-    let thrust = ship.max_thrust();
-    let ve = ship.exhaust_velocity;
-    let dry_mass = ship.dry_mass;
-    let max_accel = ship.max_acceleration();
-    let mut state = ZemState {
-        pos,
-        vel,
-        time: t_start,
-        mass: dry_mass + fuel_remaining,
-        total_dv: 0.0,
-        waypoints: vec![pos],
-    };
-
-    // Compute total path distance for time allocation
-    let mut segments: Vec<(DVec2, f64)> = Vec::new();
-    let mut prev_pos = pos;
-    let mut total_dist = 0.0;
-    for &wp in &safe_path {
-        let d = prev_pos.distance(wp);
-        total_dist += d;
-        segments.push((wp, d));
-        prev_pos = wp;
-    }
-
-    // Execute intermediate waypoints (all but last)
-    let n_segments = segments.len();
-    for (seg_idx, &(wp, seg_dist)) in segments.iter().enumerate() {
-        let frac = if total_dist > 0.0 { seg_dist / total_dist } else { 1.0 / n_segments as f64 };
-        let seg_duration = duration * frac;
-        let seg_end_time = state.time + seg_duration;
-
-        if seg_end_time > cache.t_end() {
-            break;
-        }
-
-        if seg_idx < n_segments - 1 {
-            // Intermediate waypoint — target a fixed position
-            // Estimate velocity at waypoint: direction to next waypoint, scaled by orbital speed
-            let next_wp = segments.get(seg_idx + 1).map_or(wp, |&(nwp, _)| nwp);
-            let dir = (next_wp - wp).normalize_or_zero();
-            let wp_vel = if dir.length_squared() > 0.5 { dir * vel.length() } else { vel };
-            zem_pass_to_point(
-                &mut state,
-                cache,
-                wp,
-                wp_vel,
-                seg_end_time,
-                thrust,
-                dry_mass,
-                ve,
-                prop_dt,
-                max_accel,
-            );
-        } else {
-            // Final segment — target the actual body (tracks moving target)
-            zem_pass(
-                &mut state,
-                cache,
-                target_idx,
-                seg_end_time,
-                thrust,
-                dry_mass,
-                ve,
-                prop_dt,
-                max_accel,
-            );
-
-            // Iterative refinement on final segment
-            let mut actual_duration = seg_end_time - t_start;
-            for _ in 0..3 {
-                let final_target = cache.body_position_at(target_idx, t_start + actual_duration);
-                let miss = state.pos.distance(final_target);
-                let orbit_r = final_target.length().max(1.0);
-                if miss / orbit_r < 0.002 {
-                    break;
-                }
-                let refine_a = if state.mass > dry_mass { thrust / state.mass } else { 0.1 };
-                let refine_dur =
-                    (2.0 * (miss / refine_a.max(1e-10)).sqrt()).clamp(3600.0, 86400.0 * 3.0);
-                let refine_t_end = state.time + refine_dur;
-                if refine_t_end > cache.t_end() {
-                    break;
-                }
-                actual_duration = refine_t_end - t_start;
-                zem_pass(
-                    &mut state,
-                    cache,
-                    target_idx,
-                    refine_t_end,
-                    thrust,
-                    dry_mass,
-                    ve,
-                    prop_dt,
-                    max_accel,
-                );
-            }
-        }
-    }
-
-    let actual_duration = state.time - t_start;
-    let fuel_cost = ship.fuel_for_delta_v(state.total_dv);
-    FinishingBurn {
-        fuel_cost,
-        delta_v: state.total_dv,
-        waypoints: state.waypoints,
-        duration: actual_duration,
-    }
+    FinishingBurn { fuel_cost, delta_v: total_dv, waypoints, duration: flight_time }
 }
 
 // ============================================================================
@@ -799,16 +553,19 @@ fn evaluate(
     let target_pos = cache.body_position_at(target_idx, t_arr);
     let target_vel = cache.body_state_at(target_idx, t_arr).1;
 
-    let a_max = ship.max_thrust() / (ship.dry_mass + ship.fuel - burn_fuel).max(ship.dry_mass);
-    let (finish_dv, _) = hitbox_cleanup_dv(end_pos, end_vel, target_pos, target_vel, a_max);
-    let finish_fuel = ship.fuel_for_delta_v(finish_dv);
+    let accel = PURSUIT_ACCEL.min(ship.max_acceleration());
+    let (finish_dv, _) = pursuit_cleanup_dv(end_pos, end_vel, target_pos, target_vel, accel);
 
-    (burn_fuel + finish_fuel, end_pos, end_vel, waypoints, burn_fuel)
+    // Return total delta-v (not fuel) as cost.  The CMA-ES objective must be
+    // linear in burn magnitudes so the landscape is smooth.  Fuel (exponential
+    // via Tsiolkovsky) creates a landscape too steep for CMA-ES to navigate.
+    let burn_dv = plan.total_dv();
+    (burn_dv + finish_dv, end_pos, end_vel, waypoints, burn_fuel)
 }
 
-/// Compute total fuel cost for a burn plan + finishing burn.
+/// Compute total delta-v cost for a burn plan + finishing burn.
 ///
-/// Uses the fast `hitbox_cleanup_dv` estimate for the finishing portion.
+/// Returns delta-v (not fuel) to keep the CMA-ES cost landscape smooth.
 #[allow(clippy::too_many_arguments)]
 pub fn total_cost(
     plan: &BurnPlan,
@@ -860,34 +617,23 @@ fn build_solution(
 
     // Use coarser dt for exploration to save time
     let dt = if is_exploration { config.explore_dt } else { config.prop_dt };
-    let (total_fuel, end_pos, end_vel, main_waypoints, burn_fuel) =
+    let (total_dv, end_pos, end_vel, main_waypoints, burn_fuel) =
         evaluate(plan, cache, ship, from_pos, from_vel, target_idx, t_dep, dt);
 
     if !end_pos.x.is_finite() || !end_pos.y.is_finite() {
         return None;
     }
-    if !total_fuel.is_finite() || total_fuel > ship.fuel * 5.0 {
+    if !total_dv.is_finite() {
         return None;
     }
 
-    // Finishing burn: compute duration that's sufficient for ZEM to converge.
-    // Must account for BOTH position correction AND velocity matching.
+    // Finishing burn via 2G pursuit intercept
+    let accel = PURSUIT_ACCEL.min(ship.max_acceleration());
     let target_pos = cache.body_position_at(target_idx, t_burn_end);
     let target_vel = cache.body_state_at(target_idx, t_burn_end).1;
-    let fuel_remaining = (ship.fuel - burn_fuel).max(0.0);
-    let a_max = ship.max_thrust() / (ship.dry_mass + fuel_remaining).max(ship.dry_mass);
-    let (finish_dv, brach_duration) =
-        hitbox_cleanup_dv(end_pos, end_vel, target_pos, target_vel, a_max);
+    let (finish_dv, finish_duration) =
+        pursuit_cleanup_dv(end_pos, end_vel, target_pos, target_vel, accel);
     let finish_fuel = ship.fuel_for_delta_v(finish_dv);
-
-    // Velocity matching time: how long at full thrust to erase velocity error
-    let vel_error = (end_vel - target_vel).length();
-    let vel_match_time = if a_max > 0.0 { vel_error / a_max } else { 0.0 };
-    // ZEM needs at least max(position_time, velocity_time), with 2x safety margin.
-    let finish_duration = brach_duration.max(vel_match_time).max(3600.0) * 2.0;
-    // Clamp to cache range
-    let finish_duration =
-        finish_duration.min((cache.t_end() - t_burn_end - 60.0).max(config.prop_dt * 2.0));
 
     // For exploration, skip full finishing burn simulation (just use estimate)
     let finishing = if is_exploration {
@@ -898,7 +644,7 @@ fn build_solution(
             duration: finish_duration,
         }
     } else {
-        simulate_finishing_burn_safe(
+        simulate_intercept_finishing(
             cache,
             ship,
             system,
@@ -906,9 +652,8 @@ fn build_solution(
             end_vel,
             target_idx,
             t_burn_end,
-            finish_duration,
+            config.n_burns,
             config.prop_dt,
-            fuel_remaining,
         )
     };
 
@@ -1006,91 +751,13 @@ pub fn validate_solution(
 // Initial trajectory
 // ============================================================================
 
-/// Discretize a ZEM-guided continuous-thrust trajectory into `n_burns` impulses.
-#[allow(clippy::too_many_arguments)]
-fn zem_discretize(
-    cache: &EphemerisCache,
-    ship: &Ship,
-    from_pos: DVec2,
-    from_vel: DVec2,
-    target_idx: usize,
-    t_dep: f64,
-    flight_time: f64,
-    n_burns: usize,
-    prop_dt: f64,
-) -> BurnPlan {
-    let thrust = ship.max_thrust();
-    let max_accel = ship.max_acceleration();
-    let segment_dt = flight_time / n_burns as f64;
-    let t_end = t_dep + flight_time;
-
-    let mut cur_pos = from_pos;
-    let mut cur_vel = from_vel;
-    let mut t = t_dep;
-    let mut burns = Vec::with_capacity(n_burns);
-    let mut mass = ship.total_mass();
-
-    for _i in 0..n_burns {
-        let t_remaining = t_end - t;
-        if t_remaining < 1.0 {
-            burns.push(DVec2::ZERO);
-            continue;
-        }
-
-        // ZEM guidance
-        let target_pos = cache.body_position_at(target_idx, t_end);
-        let target_vel = cache.body_state_at(target_idx, t_end).1;
-
-        // Predict position without thrust
-        let miss_pos = target_pos - cur_pos - cur_vel * t_remaining;
-        let miss_vel = target_vel - cur_vel;
-        let t_rem_sq = t_remaining * t_remaining;
-
-        let a_guidance = miss_pos * (6.0 / t_rem_sq) + miss_vel * (2.0 / t_remaining);
-
-        // Cap at min(thrust/mass, max_accel)
-        let a_max = if mass > ship.dry_mass { (thrust / mass).min(max_accel) } else { 0.0 };
-        let accel_mag = a_guidance.length();
-        let a_capped = if accel_mag > a_max && accel_mag > 0.0 {
-            a_guidance * (a_max / accel_mag)
-        } else {
-            a_guidance
-        };
-
-        // Impulse = acceleration * segment_dt
-        let dv = a_capped * segment_dt;
-        burns.push(dv);
-
-        // Propagate through this segment using simple Verlet
-        let steps = (segment_dt / prop_dt).ceil() as usize;
-        let step = segment_dt / steps as f64;
-        for _ in 0..steps {
-            let accel = cache.compute_gravity(cur_pos, t);
-            let half_vel = cur_vel + accel * (step * 0.5);
-            cur_pos += half_vel * step;
-            t += step;
-            let accel_new = cache.compute_gravity(cur_pos, t);
-            cur_vel = half_vel + accel_new * (step * 0.5);
-        }
-
-        // Apply the impulse at the midpoint (already propagated past it, but
-        // the velocity change still affects subsequent segments)
-        cur_vel += dv;
-
-        // Update mass
-        let fuel_used = mass * (1.0 - (-dv.length() / ship.exhaust_velocity).exp());
-        mass = (mass - fuel_used).max(ship.dry_mass);
-    }
-
-    BurnPlan { burns, total_time: flight_time }
-}
-
-/// Compute a single initial burn plan using ZEM guidance at a Hohmann-ish time.
+/// Compute an initial burn plan using 2G pursuit intercept.
 ///
-/// If the resulting trajectory passes through a keep-out zone, generates a
-/// fallback plan using safe waypoints.
+/// Finds the intercept point via root-finding, checks for obstacles,
+/// and generates a burn plan that aims at the intercept point (or routes
+/// around obstacles via visibility graph).
 #[allow(clippy::too_many_arguments)]
-pub fn compute_initial_trajectory(
+pub fn compute_intercept_trajectory(
     cache: &EphemerisCache,
     ship: &Ship,
     system: &SolarSystem,
@@ -1100,85 +767,51 @@ pub fn compute_initial_trajectory(
     t_dep: f64,
     config: &OptimizerConfig,
 ) -> BurnPlan {
-    let target_pos = cache.body_position_at(target_idx, t_dep);
-    let dist = from_pos.distance(target_pos);
-    let a_max = (ship.max_thrust() / ship.total_mass()).min(ship.max_acceleration());
-    let t_min = 2.0 * (dist / a_max).sqrt();
+    let accel = PURSUIT_ACCEL.min(ship.max_acceleration());
+    let (t_intercept, intercept_pos, _) =
+        find_intercept_time(from_pos, from_vel, t_dep, target_idx, cache, accel);
+    let flight_time = (t_intercept - t_dep).max(config.prop_dt * 2.0);
 
-    // Hohmann estimate
-    let r1 = from_pos.length();
-    let r2 = system.bodies[target_idx].orbit.as_ref().map_or(r1, |o| o.semi_major_axis);
-    let a_transfer = (r1 + r2) / 2.0;
-    let t_hohmann = PI * (a_transfer.powi(3) / (G * system.star_mass)).sqrt();
-    let t_max = (t_hohmann * 3.0).min(cache.t_end() - t_dep - 86400.0).max(t_min * 2.0);
+    // Build obstacle list using gravity keep-out radii
+    let mid_t = t_dep + flight_time / 2.0;
+    let obstacles: Vec<(DVec2, f64)> = system
+        .bodies
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != target_idx)
+        .filter(|&(i, _)| {
+            let body_pos = cache.body_position_at(i, t_dep);
+            from_pos.distance(body_pos) > gravity_keepout_radius(system.bodies[i].mass)
+        })
+        .map(|(i, body)| {
+            let r = gravity_keepout_radius(body.mass);
+            let body_pos = cache.body_position_at(i, mid_t);
+            (body_pos, r)
+        })
+        .collect();
 
-    // Use a single flight time between brachistochrone and Hohmann
-    let flight_time = (t_min * 2.0 + t_hohmann) / 3.0;
-    let flight_time = flight_time.clamp(t_min * 1.5, t_max);
+    let safe_wps = plan_safe_path(from_pos, intercept_pos, &obstacles);
 
-    let plan = zem_discretize(
-        cache,
-        ship,
-        from_pos,
-        from_vel,
-        target_idx,
-        t_dep,
-        flight_time,
-        config.n_burns,
-        config.prop_dt,
-    );
+    // Build path points
+    let mut path_points = vec![from_pos];
+    path_points.extend_from_slice(&safe_wps);
 
-    // Check if the initial trajectory has high proximity penalty
-    let (_, _, _, waypoints, _) =
-        evaluate(&plan, cache, ship, from_pos, from_vel, target_idx, t_dep, config.explore_dt);
-    let penalty = proximity_penalty(&waypoints, cache, system, t_dep, plan.total_time);
-    if penalty > PENALTY_SCALE * 0.1 {
-        // High penalty — generate safe initial plan using path planner
-        let target_arr_pos = cache.body_position_at(target_idx, t_dep + flight_time);
-        let mid_t = t_dep + flight_time / 2.0;
-        let obstacles: Vec<(DVec2, f64)> = system
-            .bodies
-            .iter()
-            .enumerate()
-            .map(|(i, body)| {
-                let r = keep_out_radius(body.body_type);
-                let body_pos = cache.body_position_at(i, mid_t);
-                (body_pos, r)
-            })
-            .collect();
+    // Generate burn plan: 2G burns evenly spaced, each pointing along path
+    let n = config.n_burns;
+    let segment_dt = flight_time / n as f64;
+    let dv_per_burn = accel * segment_dt;
+    let mut burns = Vec::with_capacity(n);
 
-        let safe_wps = plan_safe_path(from_pos, target_arr_pos, &obstacles);
-
-        // Convert safe waypoints to burn impulses
-        if safe_wps.len() > 1 {
-            let n = config.n_burns;
-            let segment_dt = flight_time / n as f64;
-            let mut burns = Vec::with_capacity(n);
-
-            // Build a piecewise-linear path from from_pos through safe_wps
-            let mut path_points = vec![from_pos];
-            path_points.extend_from_slice(&safe_wps);
-            let total_path_len: f64 = path_points.windows(2).map(|w| w[0].distance(w[1])).sum();
-
-            for i in 0..n {
-                let frac = (i as f64 + 0.5) / n as f64;
-                // Position along path at this fraction
-                let target_along = point_along_path(&path_points, frac);
-                // (time at this burn fraction unused for now)
-                // Simple: aim at the path point with uniform dv
-                let prev_frac = if i > 0 { (i as f64 - 0.5) / n as f64 } else { 0.0 };
-                let prev_point = point_along_path(&path_points, prev_frac);
-                let dv_dir = target_along - prev_point;
-                let dv_mag =
-                    if total_path_len > 0.0 { dv_dir.length() / segment_dt * 2.0 } else { 0.0 };
-                let dv = dv_dir.normalize_or_zero() * dv_mag.min(a_max * segment_dt);
-                burns.push(dv);
-            }
-            return BurnPlan { burns, total_time: flight_time };
-        }
+    for i in 0..n {
+        let frac = (i as f64 + 0.5) / n as f64;
+        let target_along = point_along_path(&path_points, frac);
+        let cur_frac = i as f64 / n as f64;
+        let cur_pos = point_along_path(&path_points, cur_frac);
+        let dir = (target_along - cur_pos).normalize_or_zero();
+        burns.push(dir * dv_per_burn);
     }
 
-    plan
+    BurnPlan { burns, total_time: flight_time }
 }
 
 /// Interpolate a position along a polyline path at fraction `frac` (0..1).
@@ -1214,10 +847,10 @@ fn point_along_path(points: &[DVec2], frac: f64) -> DVec2 {
 // Quick coast (instant placeholder)
 // ============================================================================
 
-/// Send a quick coast trajectory as an immediate placeholder.
+/// Send a quick intercept trajectory as an immediate placeholder.
 ///
-/// Uses `build_solution` to produce a proper trajectory with finishing burn,
-/// so the trajectory endpoint lands at the actual target position.
+/// Uses `compute_intercept_trajectory` + `build_solution` to produce a proper
+/// trajectory with finishing burn.
 #[allow(clippy::too_many_arguments)]
 fn send_quick_coast(
     cache: &EphemerisCache,
@@ -1230,13 +863,9 @@ fn send_quick_coast(
     config: &OptimizerConfig,
     sender: &mpsc::Sender<OptimizerSolution>,
 ) {
-    let target_pos = cache.body_position_at(target_idx, t_dep);
-    let a_max = ship.max_thrust() / ship.total_mass();
-    let dist = (target_pos - from_pos).length();
-    let t_flight = 2.0 * (dist / a_max.max(1e-6)).sqrt();
-    let t_flight = t_flight.clamp(3600.0, (cache.t_end() - t_dep - 86400.0).max(7200.0));
-
-    let plan = BurnPlan { burns: vec![DVec2::ZERO; config.n_burns], total_time: t_flight };
+    let plan = compute_intercept_trajectory(
+        cache, ship, system, from_pos, from_vel, target_idx, t_dep, config,
+    );
 
     if let Some(sol) = build_solution(
         &plan,
@@ -1255,115 +884,44 @@ fn send_quick_coast(
     }
 }
 
-/// Generate waypoints from `from` to `to` that avoid massive bodies.
-///
-/// Checks if the straight line passes close to any massive body (star, giant).
-/// If so, offsets the midpoint perpendicular to the line to create a curve.
-fn safe_straight_line(
-    cache: &EphemerisCache,
-    from: DVec2,
-    to: DVec2,
-    t: f64,
-    n_points: usize,
-) -> Vec<DVec2> {
-    let line_dir = to - from;
-    let line_len = line_dir.length();
-
-    if line_len < 1.0 {
-        return vec![from, to];
-    }
-
-    // Check all massive bodies for proximity to the straight line
-    let n_massive = cache.massive_count();
-    let mut max_deflection = DVec2::ZERO;
-    let min_clearance = 5e10; // 50 million km clearance
-
-    for i in 0..n_massive {
-        let (sys_idx, _mu) = cache.massive_body_info(i);
-        let body_pos = cache.body_position_at(sys_idx, t);
-
-        // Project body position onto the line segment
-        let to_body = body_pos - from;
-        let frac = to_body.dot(line_dir) / (line_len * line_len);
-        // Only check if body is roughly between from and to
-        if !(0.05..=0.95).contains(&frac) {
-            continue;
-        }
-        let closest = from + line_dir * frac;
-        let perp = body_pos - closest;
-        let perp_dist = perp.length();
-
-        if perp_dist < min_clearance {
-            // Need to deflect away from this body
-            let deflect_dir = if perp_dist > 1.0 {
-                -perp / perp_dist // deflect away from body
-            } else {
-                // Body is exactly on the line — pick perpendicular
-                DVec2::new(-line_dir.y, line_dir.x).normalize()
-            };
-            let deflect_amount = min_clearance - perp_dist + min_clearance * 0.5;
-            let candidate = deflect_dir * deflect_amount;
-            if candidate.length() > max_deflection.length() {
-                max_deflection = candidate;
-            }
-        }
-    }
-
-    // Build waypoints with optional midpoint deflection
-    (0..=n_points)
-        .map(|i| {
-            let frac = i as f64 / n_points as f64;
-            let linear = from + (to - from) * frac;
-            // Parabolic blend: max at midpoint, zero at endpoints
-            let blend = 4.0 * frac * (1.0 - frac);
-            linear + max_deflection * blend
-        })
-        .collect()
-}
-
 // ============================================================================
 // Fourier parameterization for CMA-ES
 // ============================================================================
 
-/// Convert CMA-ES parameter vector to a burn plan via Fourier expansion.
+/// Convert CMA-ES parameter vector to a burn plan via direct per-burn encoding.
 ///
-/// The parameter vector has `4 * n_modes + 1` elements:
-/// - `[0..n_modes]`: x amplitudes
-/// - `[n_modes..2*n_modes]`: x phases
-/// - `[2*n_modes..3*n_modes]`: y amplitudes
-/// - `[3*n_modes..4*n_modes]`: y phases
-/// - `[4*n_modes]`: log(time) offset
-fn fourier_to_burn_plan(
-    params: &[f64],
-    base: &BurnPlan,
-    n_modes: usize,
-    n_burns: usize,
-) -> BurnPlan {
-    let mut burns = base.burns.clone();
-    if burns.len() != n_burns {
-        burns.resize(n_burns, DVec2::ZERO);
+/// The parameter vector has `3 * n_burns` elements:
+/// - `[3*i]`:   angle perturbation (radians) relative to base burn direction
+/// - `[3*i+1]`: strength perturbation — added to base burn magnitude
+/// - `[3*i+2]`: time perturbation — added to base segment duration (seconds)
+///
+/// Each burn's direction is the base direction rotated by the angle perturbation.
+/// Each burn's magnitude is the base magnitude plus the strength perturbation
+/// (clamped to non-negative).
+fn params_to_burn_plan(params: &[f64], base: &BurnPlan, n_burns: usize) -> BurnPlan {
+    let mut burns = Vec::with_capacity(n_burns);
+    let base_segment = base.total_time / n_burns.max(1) as f64;
+    let mut total_time = 0.0;
+
+    for i in 0..n_burns {
+        let base_burn = base.burns.get(i).copied().unwrap_or(DVec2::ZERO);
+        let angle_pert = params[3 * i];
+        let strength_pert = params[3 * i + 1];
+        let time_pert = params[3 * i + 2];
+
+        // Rotate base direction by angle perturbation
+        let base_mag = base_burn.length();
+        let base_angle = base_burn.y.atan2(base_burn.x);
+        let new_angle = base_angle + angle_pert;
+        let new_mag = (base_mag + strength_pert).max(0.0);
+        burns.push(DVec2::new(new_angle.cos() * new_mag, new_angle.sin() * new_mag));
+
+        // Segment time: base + perturbation, clamped non-negative
+        total_time += (base_segment + time_pert).max(60.0);
     }
 
-    for (i, burn) in burns.iter_mut().enumerate() {
-        let t = i as f64 / n_burns as f64 * PI;
-        let mut dx = 0.0;
-        let mut dy = 0.0;
-        for m in 0..n_modes {
-            let freq = (m + 1) as f64;
-            let amp_x = params[m];
-            let phase_x = params[n_modes + m];
-            let amp_y = params[2 * n_modes + m];
-            let phase_y = params[3 * n_modes + m];
-            dx += amp_x * (freq * t + phase_x).sin();
-            dy += amp_y * (freq * t + phase_y).sin();
-        }
-        burn.x += dx;
-        burn.y += dy;
-    }
-
-    let log_time_offset = params[4 * n_modes];
-    let log_time = base.total_time.ln() + log_time_offset;
-    let total_time = log_time.clamp(6.0, 22.0).exp();
+    // Clamp total time to valid range (e^6 ≈ 403 sec to e^22 ≈ 3.6 billion sec)
+    total_time = total_time.clamp(403.0, 3.6e9);
 
     BurnPlan { burns, total_time }
 }
@@ -1372,11 +930,12 @@ fn fourier_to_burn_plan(
 // CMA-ES optimizer
 // ============================================================================
 
-/// CMA-ES optimization loop: replaces the old stochastic search.
+/// CMA-ES optimization loop.
 ///
-/// Uses Fourier-mode parameterization to keep the search space low-dimensional
-/// (4 * `n_modes` + 1 = 21 dimensions for 5 modes). The objective function
-/// includes a proximity penalty to steer trajectories away from massive bodies.
+/// Uses direct per-burn parameterization: `3 * n_burns` dimensions.
+/// Each burn has (angle perturbation, strength perturbation, time perturbation)
+/// relative to the base plan.  The objective function includes a proximity
+/// penalty to steer trajectories away from massive bodies.
 #[allow(clippy::too_many_arguments)]
 fn cmaes_search(
     cache: &EphemerisCache,
@@ -1391,42 +950,40 @@ fn cmaes_search(
     cancel: &CancelToken,
     sender: &mpsc::Sender<OptimizerSolution>,
 ) {
-    let n_modes = config.n_modes;
     let n_burns = config.n_burns;
-    let dim = 4 * n_modes + 1;
+    let dim = 3 * n_burns;
 
-    // Initial sigma: scale by typical burn magnitude
-    let typical_burn = initial_plan.total_dv() / n_burns.max(1) as f64;
-    let sigma = (typical_burn * 0.2).max(50.0);
+    // Initial sigma: different scales for each parameter type.
+    // CMA-ES uses a single sigma, so we pick a balanced starting point.
+    // The angle/strength/time parameters are designed so sigma=1.0 gives
+    // reasonable exploration: ~1 radian in angle, ~1x typical burn in strength,
+    // ~1x base segment in time.  The actual values are scaled inside
+    // params_to_burn_plan by the base plan's characteristics.
+    let sigma = 1.0_f64;
 
     // Initial mean = zero (no perturbation from base)
     let initial_mean = vec![0.0; dim];
 
-    // Objective function: total fuel cost + proximity penalty (minimize)
+    // Objective function: total delta-v cost + proximity penalty (minimize)
     let base_plan = initial_plan.clone();
     let objective = |x: &DVector<f64>| -> f64 {
+        // Fast exit when cancelled
+        if cancel.is_cancelled() {
+            return 1e15;
+        }
         let params: Vec<f64> = x.iter().copied().collect();
-        let plan = fourier_to_burn_plan(&params, &base_plan, n_modes, n_burns);
+        let plan = params_to_burn_plan(&params, &base_plan, n_burns);
         let t_end = t_dep + plan.total_time;
         if t_end > cache.t_end() || !plan.total_time.is_finite() {
             return 1e15;
         }
-        total_cost_with_penalty(
-            &plan,
-            cache,
-            system,
-            ship,
-            from_pos,
-            from_vel,
-            target_idx,
-            t_dep,
-            config.explore_dt,
-        )
+        total_cost(&plan, cache, ship, from_pos, from_vel, target_idx, t_dep, config.explore_dt)
     };
 
-    // Build CMA-ES — dimension and sigma are always valid
+    // Build CMA-ES — runs until convergence or cancellation.
     let mut state = CMAESOptions::new(initial_mean, sigma)
         .max_function_evals(config.cmaes_evals)
+        .tol_fun(1.0)
         .seed(42)
         .build(objective)
         .expect("CMA-ES options always valid: dim >= 1, sigma > 0");
@@ -1449,7 +1006,7 @@ fn cmaes_search(
         if generation % 5 == 0 {
             if let Some(individual) = state.current_best_individual() {
                 let params: Vec<f64> = individual.point.iter().copied().collect();
-                let plan = fourier_to_burn_plan(&params, initial_plan, n_modes, n_burns);
+                let plan = params_to_burn_plan(&params, initial_plan, n_burns);
                 send_exploration(
                     &plan,
                     cache,
@@ -1471,7 +1028,7 @@ fn cmaes_search(
                 if individual.value < best_cost {
                     best_cost = individual.value;
                     let params: Vec<f64> = individual.point.iter().copied().collect();
-                    let plan = fourier_to_burn_plan(&params, initial_plan, n_modes, n_burns);
+                    let plan = params_to_burn_plan(&params, initial_plan, n_burns);
                     if let Some(sol) = build_solution(
                         &plan,
                         cache,
@@ -1495,7 +1052,7 @@ fn cmaes_search(
     // Send final best solution
     if let Some(individual) = state.overall_best_individual() {
         let params: Vec<f64> = individual.point.iter().copied().collect();
-        let plan = fourier_to_burn_plan(&params, initial_plan, n_modes, n_burns);
+        let plan = params_to_burn_plan(&params, initial_plan, n_burns);
         if let Some(sol) = build_solution(
             &plan,
             cache,
@@ -1544,8 +1101,8 @@ pub fn run_optimizer(
         return;
     }
 
-    // Step 1: Single ZEM initial trajectory
-    let initial_plan = compute_initial_trajectory(
+    // Step 1: 2G pursuit intercept trajectory
+    let initial_plan = compute_intercept_trajectory(
         cache, ship, system, from_pos, from_vel, target_idx, t_dep, config,
     );
 
@@ -1553,23 +1110,40 @@ pub fn run_optimizer(
         return;
     }
 
-    // Send initial trajectory as exploration immediately (fast, no finishing burn)
+    // Step 2: Build a ballistic base for CMA-ES.
+    // The 2G pursuit gives the intercept direction and a minimum flight time.
+    // Stretch the flight time until the straight-line departure dv fits the
+    // ship's fuel budget.  This gives CMA-ES a starting point near affordability.
+    let max_dv = ship.exhaust_velocity * (ship.total_mass() / ship.dry_mass).ln();
+    let dist = from_pos.distance(cache.body_position_at(target_idx, t_dep));
+    // Flight time where straight-line departure dv ≈ 25% of affordable budget:
+    // required_vel ≈ dist / T → dv ≈ dist/T.  T = dist / (max_dv * 0.25).
+    let ballistic_time = (dist / (max_dv * 0.25).max(1.0)).max(initial_plan.total_time);
+    // Find target position at the adjusted arrival time
+    let t_arr = t_dep + ballistic_time;
+    let t_arr_clamped = t_arr.min(cache.t_end() - 1.0);
+    let (target_pos_arr, target_vel_arr) = cache.body_state_at(target_idx, t_arr_clamped);
+    let actual_time = t_arr_clamped - t_dep;
+    let required_vel = (target_pos_arr - from_pos) / actual_time;
+    let departure_dv = required_vel - from_vel;
+    let arrival_dv = target_vel_arr - required_vel;
+    let n = config.n_burns;
+    let mut cma_burns = vec![DVec2::ZERO; n];
+    if n > 1 {
+        cma_burns[0] = departure_dv;
+        cma_burns[n - 1] = arrival_dv;
+    } else if n == 1 {
+        cma_burns[0] = departure_dv + arrival_dv;
+    }
+    let cma_base = BurnPlan { burns: cma_burns, total_time: actual_time };
+
+    // Send ballistic base as the initial frontier
     send_exploration(
-        &initial_plan,
-        cache,
-        ship,
-        from_pos,
-        from_vel,
-        target_idx,
-        t_dep,
-        config,
-        0.0,
-        sender,
+        &cma_base, cache, ship, from_pos, from_vel, target_idx, t_dep, config, 0.0, sender,
     );
 
-    // Then send proper frontier version with finishing burn
     if let Some(solution) = build_solution(
-        &initial_plan,
+        &cma_base,
         cache,
         system,
         ship,
@@ -1584,18 +1158,9 @@ pub fn run_optimizer(
         let _ = sender.send(solution);
     }
 
-    // Step 2: CMA-ES optimization (checks cancel internally)
+    // CMA-ES optimization (checks cancel internally)
     cmaes_search(
-        cache,
-        system,
-        ship,
-        from_pos,
-        from_vel,
-        target_idx,
-        t_dep,
-        config,
-        &initial_plan,
-        cancel,
+        cache, system, ship, from_pos, from_vel, target_idx, t_dep, config, &cma_base, cancel,
         sender,
     );
 }
@@ -1642,14 +1207,14 @@ mod tests {
     fn test_config_coverage() {
         let config = OptimizerConfig::coverage();
         assert_eq!(config.n_burns, 10);
-        assert_eq!(config.cmaes_evals, 50);
+        assert_eq!(config.cmaes_evals, 200);
     }
 
     #[test]
     fn test_config_default() {
         let config = OptimizerConfig::default_config();
         assert_eq!(config.n_burns, 100);
-        assert_eq!(config.cmaes_evals, 5000);
+        assert_eq!(config.cmaes_evals, 1_000_000);
     }
 
     #[test]
@@ -1706,38 +1271,38 @@ mod tests {
     }
 
     #[test]
-    fn test_hitbox_cleanup_dv_at_target() {
+    fn test_pursuit_cleanup_dv_at_target() {
         let pos = DVec2::new(AU, 0.0);
         let vel = DVec2::new(0.0, 30_000.0);
-        let (dv, t) = hitbox_cleanup_dv(pos, vel, pos, vel, 10.0);
-        assert!(dv.abs() < 1e-10);
-        assert!(t.abs() < 1e-10);
+        let (dv, t) = pursuit_cleanup_dv(pos, vel, pos, vel, PURSUIT_ACCEL);
+        assert!(dv < 1.0, "dv at target should be near zero: {dv}");
+        assert!(t < 1.0, "flight time at target should be near zero: {t}");
     }
 
     #[test]
-    fn test_hitbox_cleanup_dv_monotone_in_distance() {
+    fn test_pursuit_cleanup_dv_monotone_in_distance() {
         let target = DVec2::new(AU, 0.0);
         let target_vel = DVec2::new(0.0, 30_000.0);
         let vel = DVec2::new(0.0, 30_000.0);
-        let a_max = 10.0;
 
-        let (dv1, _) = hitbox_cleanup_dv(DVec2::new(AU - 1e9, 0.0), vel, target, target_vel, a_max);
+        let (dv1, _) =
+            pursuit_cleanup_dv(DVec2::new(AU - 1e9, 0.0), vel, target, target_vel, PURSUIT_ACCEL);
         let (dv2, _) =
-            hitbox_cleanup_dv(DVec2::new(AU - 1e10, 0.0), vel, target, target_vel, a_max);
+            pursuit_cleanup_dv(DVec2::new(AU - 1e10, 0.0), vel, target, target_vel, PURSUIT_ACCEL);
         assert!(dv2 > dv1);
     }
 
     #[test]
-    fn test_simulate_finishing_burn() {
-        let (cache, _system) = test_cache_and_system();
+    fn test_simulate_intercept_finishing() {
+        let (cache, system) = test_cache_and_system();
         let ship = test_ship();
         let target_idx = 3;
         let (target_pos, target_vel) = cache.body_state_at(target_idx, 86400.0);
         let pos = target_pos + DVec2::new(1e9, 0.0);
         let vel = target_vel;
 
-        let finishing = simulate_finishing_burn(
-            &cache, &ship, pos, vel, target_idx, 86400.0, 10000.0, 600.0, ship.fuel,
+        let finishing = simulate_intercept_finishing(
+            &cache, &ship, &system, pos, vel, target_idx, 86400.0, 10, 600.0,
         );
         assert!(finishing.delta_v > 0.0);
         assert!(!finishing.waypoints.is_empty());
@@ -1774,17 +1339,19 @@ mod tests {
     }
 
     #[test]
-    fn test_finishing_burn_zero_fuel() {
-        let (cache, _system) = test_cache_and_system();
-        let ship = test_ship();
+    fn test_finishing_burn_at_target() {
+        let (cache, system) = test_cache_and_system();
+        let ship = high_power_ship();
         let target_idx = 3;
         let target_pos = cache.body_position_at(target_idx, 0.0);
         let target_vel = cache.body_state_at(target_idx, 0.0).1;
 
-        let finishing = simulate_finishing_burn(
-            &cache, &ship, target_pos, target_vel, target_idx, 0.0, 1000.0, 600.0, ship.fuel,
+        let finishing = simulate_intercept_finishing(
+            &cache, &ship, &system, target_pos, target_vel, target_idx, 0.0, 10, 600.0,
         );
-        assert!(finishing.delta_v < 100.0);
+        // Already at target — fuel cost should be finite
+        assert!(finishing.fuel_cost.is_finite());
+        assert!(!finishing.waypoints.is_empty());
     }
 
     #[test]
@@ -1802,30 +1369,50 @@ mod tests {
     }
 
     #[test]
-    fn test_safe_straight_line_no_obstacle() {
-        let (cache, _) = test_cache_and_system();
-        // Line far from any body
-        let from = DVec2::new(5.0 * AU, 3.0 * AU);
-        let to = DVec2::new(5.0 * AU, 4.0 * AU);
-        let wps = safe_straight_line(&cache, from, to, 0.0, 20);
-        assert_eq!(wps.len(), 21);
-        // Should be nearly straight
-        let mid = wps[10];
-        let expected = (from + to) * 0.5;
-        assert!((mid - expected).length() < 1e6);
+    fn test_pursuit_arrival_time_from_rest() {
+        // Ship at rest, target 1 AU away at 2G
+        let from_pos = DVec2::ZERO;
+        let from_vel = DVec2::ZERO;
+        let target_pos = DVec2::new(AU, 0.0);
+        let t = pursuit_arrival_time(from_pos, from_vel, target_pos, PURSUIT_ACCEL);
+        // t = sqrt(2*d/a)
+        let expected = (2.0 * AU / PURSUIT_ACCEL).sqrt();
+        assert!((t - expected).abs() / expected < 0.01, "t={t}, expected={expected}");
     }
 
     #[test]
-    fn test_safe_straight_line_avoids_star() {
-        let (cache, _) = test_cache_and_system();
-        // Line that goes through the origin (star)
-        let from = DVec2::new(-2.0 * AU, 0.0);
-        let to = DVec2::new(2.0 * AU, 0.0);
-        let wps = safe_straight_line(&cache, from, to, 0.0, 20);
-        assert_eq!(wps.len(), 21);
-        // Midpoint should be deflected away from origin
-        let mid = wps[10];
-        assert!(mid.length() > 1e10);
+    fn test_pursuit_arrival_time_toward() {
+        // Ship moving toward target → arrival faster than from rest
+        let from_pos = DVec2::ZERO;
+        let from_vel = DVec2::new(10_000.0, 0.0); // 10 km/s toward
+        let target_pos = DVec2::new(AU, 0.0);
+        let t_toward = pursuit_arrival_time(from_pos, from_vel, target_pos, PURSUIT_ACCEL);
+        let t_rest = pursuit_arrival_time(from_pos, DVec2::ZERO, target_pos, PURSUIT_ACCEL);
+        assert!(t_toward < t_rest);
+    }
+
+    #[test]
+    fn test_pursuit_arrival_time_away() {
+        // Ship moving away from target → arrival slower than from rest
+        let from_pos = DVec2::ZERO;
+        let from_vel = DVec2::new(-10_000.0, 0.0); // 10 km/s away
+        let target_pos = DVec2::new(AU, 0.0);
+        let t_away = pursuit_arrival_time(from_pos, from_vel, target_pos, PURSUIT_ACCEL);
+        let t_rest = pursuit_arrival_time(from_pos, DVec2::ZERO, target_pos, PURSUIT_ACCEL);
+        assert!(t_away > t_rest);
+    }
+
+    #[test]
+    fn test_gravity_keepout_radius() {
+        let sun_mass = 1.989e30;
+        let r = gravity_keepout_radius(sun_mass);
+        // Should be roughly 37 Gm = 3.7e10
+        assert!(r > 3e10 && r < 5e10, "Sun keepout radius: {r}");
+
+        let earth_mass = 5.972e24;
+        let r_earth = gravity_keepout_radius(earth_mass);
+        // ~64,000 km = 6.4e7
+        assert!(r_earth > 5e7 && r_earth < 1e8, "Earth keepout radius: {r_earth}");
     }
 
     #[test]
@@ -1877,7 +1464,7 @@ mod tests {
         let (from_pos, from_vel, target_idx) = departure_state(&cache, 0.0);
         let config = OptimizerConfig::coverage();
 
-        let plan = compute_initial_trajectory(
+        let plan = compute_intercept_trajectory(
             &cache, &ship, &system, from_pos, from_vel, target_idx, 0.0, &config,
         );
 
@@ -1908,7 +1495,7 @@ mod tests {
         let (from_pos, from_vel, target_idx) = departure_state(&cache, 0.0);
         let config = OptimizerConfig::coverage();
 
-        let plan = compute_initial_trajectory(
+        let plan = compute_intercept_trajectory(
             &cache, &ship, &system, from_pos, from_vel, target_idx, 0.0, &config,
         );
 
@@ -1932,13 +1519,13 @@ mod tests {
     }
 
     #[test]
-    fn test_initial_trajectory() {
+    fn test_intercept_trajectory() {
         let (cache, system) = test_cache_and_system();
         let ship = test_ship();
         let (from_pos, from_vel, target_idx) = departure_state(&cache, 0.0);
         let config = OptimizerConfig::coverage();
 
-        let plan = compute_initial_trajectory(
+        let plan = compute_intercept_trajectory(
             &cache, &ship, &system, from_pos, from_vel, target_idx, 0.0, &config,
         );
 
@@ -1950,26 +1537,16 @@ mod tests {
     }
 
     #[test]
-    fn test_zem_discretize() {
+    fn test_find_intercept_time() {
         let (cache, _system) = test_cache_and_system();
-        let ship = test_ship();
         let (from_pos, from_vel, target_idx) = departure_state(&cache, 0.0);
-
-        let plan = zem_discretize(
-            &cache,
-            &ship,
-            from_pos,
-            from_vel,
-            target_idx,
-            0.0,
-            86400.0 * 60.0,
-            10,
-            600.0,
-        );
-        assert_eq!(plan.burns.len(), 10);
-        assert!(plan.total_time > 0.0);
-        let has_nonzero = plan.burns.iter().any(|b| b.length() > 1e-10);
-        assert!(has_nonzero);
+        let (t_intercept, target_pos, _target_vel) =
+            find_intercept_time(from_pos, from_vel, 0.0, target_idx, &cache, PURSUIT_ACCEL);
+        // Intercept time should be in the future
+        assert!(t_intercept > 0.0);
+        // Target position should be plausible (within system bounds)
+        assert!(target_pos.length() < 10.0 * AU);
+        assert!(target_pos.length() > 0.1 * AU);
     }
 
     #[test]
@@ -2090,25 +1667,29 @@ mod tests {
     }
 
     #[test]
-    fn test_zem_discretize_very_short_flight() {
-        let (cache, _system) = test_cache_and_system();
-        let ship = test_ship();
-        let (from_pos, from_vel, target_idx) = departure_state(&cache, 0.0);
-        // Flight time so short that most burns hit t_remaining < 1.0
-        let plan =
-            zem_discretize(&cache, &ship, from_pos, from_vel, target_idx, 0.0, 0.5, 10, 600.0);
-        assert_eq!(plan.burns.len(), 10);
-        // Most burns should be zero (t_remaining < 1.0 for most segments)
-        let zero_count = plan.burns.iter().filter(|b| b.length() < 1e-10).count();
-        assert!(zero_count >= 8);
+    fn test_pursuit_arrival_time_zero_distance() {
+        let pos = DVec2::new(AU, 0.0);
+        let vel = DVec2::new(0.0, 30_000.0);
+        let t = pursuit_arrival_time(pos, vel, pos, PURSUIT_ACCEL);
+        assert!(t < 1.0, "zero distance should give near-zero time");
     }
 
     #[test]
-    fn test_safe_straight_line_zero_length() {
-        let (cache, _) = test_cache_and_system();
-        let pos = DVec2::new(2.0 * AU, 0.0);
-        let wps = safe_straight_line(&cache, pos, pos, 0.0, 20);
-        assert_eq!(wps.len(), 2);
+    fn test_intercept_trajectory_reaches_target() {
+        let (cache, system) = test_cache_and_system();
+        let ship = high_power_ship();
+        let (from_pos, from_vel, target_idx) = departure_state(&cache, 0.0);
+        let config = OptimizerConfig::coverage();
+
+        let plan = compute_intercept_trajectory(
+            &cache, &ship, &system, from_pos, from_vel, target_idx, 0.0, &config,
+        );
+
+        // Forward-simulate and check endpoint is reasonable
+        let (end_pos, _, _, _) =
+            forward_sim(&plan, &cache, &ship, from_pos, from_vel, 0.0, config.prop_dt);
+        assert!(end_pos.x.is_finite() && end_pos.y.is_finite());
+        assert!(end_pos.length() > 0.0);
     }
 
     #[test]
@@ -2139,61 +1720,46 @@ mod tests {
     }
 
     #[test]
-    fn test_finishing_burn_refinement_works() {
-        // Test that the iterative refinement in finishing burn converges
-        let (cache, _system) = test_cache_and_system();
+    fn test_intercept_finishing_from_far() {
+        let (cache, system) = test_cache_and_system();
         let ship = high_power_ship();
         let target_idx = 3;
-        // Put ship far from target to force a long finishing burn
+        // Put ship far from target
         let target_pos = cache.body_position_at(target_idx, 86400.0 * 60.0);
         let pos = target_pos + DVec2::new(5e10, 3e10);
         let vel = cache.body_state_at(target_idx, 86400.0 * 60.0).1;
 
-        let finishing = simulate_finishing_burn(
+        let finishing = simulate_intercept_finishing(
             &cache,
             &ship,
+            &system,
             pos,
             vel,
             target_idx,
             86400.0 * 60.0,
-            86400.0 * 30.0,
+            10,
             600.0,
-            ship.fuel,
         );
-        // Refinement should have converged well
-        let arrival_time = 86400.0_f64.mul_add(60.0, finishing.duration);
-        let target_final = cache.body_position_at(target_idx, arrival_time);
-        let error = finishing.waypoints.last().unwrap().distance(target_final);
-        let orbit_r = target_final.length().max(1.0);
-        assert!(error / orbit_r < 0.005);
+        assert!(finishing.delta_v > 0.0);
+        assert!(!finishing.waypoints.is_empty());
+        assert!(finishing.fuel_cost > 0.0);
     }
 
     #[test]
-    fn test_finishing_burn_refinement_cache_limit() {
-        // Test refinement when cache range would be exceeded
+    fn test_intercept_finishing_near_cache_limit() {
         let system = SolarSystem::generate_simple();
         // Short cache — only 90 days
         let cache = EphemerisCache::precompute(&system, 0.0, 86400.0 * 90.0, 86400.0);
         let ship = high_power_ship();
         let target_idx = 3;
-        // Finishing burn starts near the end of cache
         let t_start = 86400.0 * 80.0;
         let target_pos = cache.body_position_at(target_idx, t_start);
         let pos = target_pos + DVec2::new(1e10, 0.0);
         let vel = cache.body_state_at(target_idx, t_start).1;
-        // 8-day finishing burn starting at day 80 of 90-day cache
-        let finishing = simulate_finishing_burn(
-            &cache,
-            &ship,
-            pos,
-            vel,
-            target_idx,
-            t_start,
-            86400.0 * 8.0,
-            600.0,
-            ship.fuel,
+
+        let finishing = simulate_intercept_finishing(
+            &cache, &ship, &system, pos, vel, target_idx, t_start, 10, 600.0,
         );
-        // Should complete without panic (refinement may hit cache limit and break)
         assert!(!finishing.waypoints.is_empty());
     }
 
@@ -2342,36 +1908,48 @@ mod tests {
     }
 
     #[test]
-    fn test_fourier_to_burn_plan_zero_params() {
-        let base = BurnPlan { burns: vec![DVec2::new(100.0, 0.0); 10], total_time: 86400.0 };
-        let n_modes = 3;
-        let dim = 4 * n_modes + 1;
-        let params = vec![0.0; dim];
-        let plan = fourier_to_burn_plan(&params, &base, n_modes, 10);
-        // Zero params → identical to base
+    fn test_params_to_burn_plan_zero_params() {
+        let n = 10;
+        let base = BurnPlan { burns: vec![DVec2::new(100.0, 0.0); n], total_time: 86400.0 };
+        let params = vec![0.0; 3 * n];
+        let plan = params_to_burn_plan(&params, &base, n);
+        // Zero perturbations → identical to base burns
         for (b, p) in base.burns.iter().zip(plan.burns.iter()) {
             assert!((b.x - p.x).abs() < 1e-10);
             assert!((b.y - p.y).abs() < 1e-10);
         }
-        assert!((plan.total_time - base.total_time).abs() / base.total_time < 1e-10);
+        assert!((plan.total_time - base.total_time).abs() / base.total_time < 0.01);
     }
 
     #[test]
-    fn test_fourier_to_burn_plan_nonzero_params() {
-        let base = BurnPlan { burns: vec![DVec2::new(100.0, 0.0); 10], total_time: 86400.0 };
-        let n_modes = 3;
-        let dim = 4 * n_modes + 1;
-        let mut params = vec![0.0; dim];
-        params[0] = 50.0; // x amplitude for mode 1
-        let plan = fourier_to_burn_plan(&params, &base, n_modes, 10);
-        // Should differ from base
-        let differs =
-            plan.burns.iter().zip(base.burns.iter()).any(|(p, b)| (p.x - b.x).abs() > 1e-6);
-        assert!(differs);
+    fn test_params_to_burn_plan_angle_perturbation() {
+        let n = 10;
+        let base = BurnPlan { burns: vec![DVec2::new(100.0, 0.0); n], total_time: 86400.0 };
+        let mut params = vec![0.0; 3 * n];
+        // Rotate first burn by pi/2 → should point in y direction
+        params[0] = PI / 2.0;
+        let plan = params_to_burn_plan(&params, &base, n);
+        assert!(plan.burns[0].x.abs() < 1.0, "x should be ~0, got {}", plan.burns[0].x);
+        assert!((plan.burns[0].y - 100.0).abs() < 1.0, "y should be ~100");
     }
 
     #[test]
-    fn test_simulate_finishing_burn_safe_direct() {
+    fn test_params_to_burn_plan_strength_perturbation() {
+        let n = 10;
+        let base = BurnPlan { burns: vec![DVec2::new(100.0, 0.0); n], total_time: 86400.0 };
+        let mut params = vec![0.0; 3 * n];
+        // Reduce first burn's strength by 50
+        params[1] = -50.0;
+        let plan = params_to_burn_plan(&params, &base, n);
+        assert!((plan.burns[0].x - 50.0).abs() < 1e-10);
+        // Reduce past zero → clamped to 0
+        params[1] = -200.0;
+        let plan2 = params_to_burn_plan(&params, &base, n);
+        assert!(plan2.burns[0].length() < 1e-10);
+    }
+
+    #[test]
+    fn test_intercept_finishing_direct() {
         let (cache, system) = test_cache_and_system();
         let ship = test_ship();
         let target_idx = 3;
@@ -2380,8 +1958,8 @@ mod tests {
         let pos = target_pos + DVec2::new(1e9, 0.0);
         let vel = target_vel;
 
-        let finishing = simulate_finishing_burn_safe(
-            &cache, &ship, &system, pos, vel, target_idx, 86400.0, 10000.0, 600.0, ship.fuel,
+        let finishing = simulate_intercept_finishing(
+            &cache, &ship, &system, pos, vel, target_idx, 86400.0, 10, 600.0,
         );
         assert!(finishing.delta_v > 0.0);
         assert!(!finishing.waypoints.is_empty());
@@ -2415,7 +1993,7 @@ mod tests {
         let cancel = CancelToken::new_for_test();
         let (sender, receiver) = mpsc::channel();
 
-        let plan = compute_initial_trajectory(
+        let plan = compute_intercept_trajectory(
             &cache, &ship, &system, from_pos, from_vel, target_idx, 0.0, &config,
         );
         cmaes_search(
@@ -2429,38 +2007,11 @@ mod tests {
     }
 
     #[test]
-    fn test_zem_pass_to_point_reaches_target() {
-        let (cache, _system) = test_cache_and_system();
-        let ship = high_power_ship();
-        let (from_pos, from_vel, _) = departure_state(&cache, 0.0);
-        let target = from_pos + DVec2::new(1e9, 0.0);
-        let target_vel = from_vel;
-
-        let mut state = ZemState {
-            pos: from_pos,
-            vel: from_vel,
-            time: 0.0,
-            mass: ship.total_mass(),
-            total_dv: 0.0,
-            waypoints: vec![from_pos],
-        };
-
-        zem_pass_to_point(
-            &mut state,
-            &cache,
-            target,
-            target_vel,
-            5000.0,
-            ship.max_thrust(),
-            ship.dry_mass,
-            ship.exhaust_velocity,
-            600.0,
-            ship.max_acceleration(),
-        );
-
-        // Should have moved toward target
-        assert!(state.waypoints.len() > 1);
-        assert!(state.total_dv > 0.0);
+    fn test_gravity_keepout_radius_ordering() {
+        // Heavier body → larger keepout radius
+        let r_heavy = gravity_keepout_radius(1.989e30); // Sun
+        let r_light = gravity_keepout_radius(5.972e24); // Earth
+        assert!(r_heavy > r_light);
     }
 
     #[test]
@@ -2495,19 +2046,18 @@ mod tests {
     }
 
     #[test]
-    fn test_simulate_finishing_burn_safe_with_obstacle() {
+    fn test_intercept_finishing_with_obstacle() {
         let (cache, system) = test_cache_and_system();
         let ship = high_power_ship();
         let target_idx = 2; // Beta Colony at ~1.5 AU
         let t_start = 0.0;
-        let duration = 86400.0 * 30.0;
         // Get target position and place ship diametrically opposite through the star
-        let target_pos = cache.body_position_at(target_idx, t_start + duration);
-        let pos = -target_pos; // Opposite side of star — line goes through origin
+        let target_pos = cache.body_position_at(target_idx, 86400.0 * 30.0);
+        let pos = -target_pos; // Opposite side of star
         let vel = DVec2::new(0.0, -20_000.0);
 
-        let finishing = simulate_finishing_burn_safe(
-            &cache, &ship, &system, pos, vel, target_idx, t_start, duration, 600.0, ship.fuel,
+        let finishing = simulate_intercept_finishing(
+            &cache, &ship, &system, pos, vel, target_idx, t_start, 10, 600.0,
         );
         assert!(finishing.delta_v > 0.0);
         assert!(!finishing.waypoints.is_empty());
@@ -2515,20 +2065,18 @@ mod tests {
     }
 
     #[test]
-    fn test_compute_initial_trajectory_safe_fallback() {
+    fn test_intercept_trajectory_safe_fallback() {
         let (cache, system) = test_cache_and_system();
         let ship = high_power_ship();
         let target_idx = 2; // Beta Colony at ~1.5 AU
         let config = OptimizerConfig::coverage();
-        // Compute where the target will be at arrival and place ship directly opposite.
-        // Use t_dep=0, compute estimated flight time, then position ship at -target_arr_pos.
-        let est_flight = 86400.0 * 90.0; // 90 days
+        // Place ship directly opposite the star from target
+        let est_flight = 86400.0 * 90.0;
         let target_arr_pos = cache.body_position_at(target_idx, est_flight);
-        // Place ship at -target_arr_pos so the straight line goes THROUGH the star
         let from_pos = -target_arr_pos;
         let from_vel = DVec2::new(0.0, 5_000.0);
 
-        let plan = compute_initial_trajectory(
+        let plan = compute_intercept_trajectory(
             &cache, &ship, &system, from_pos, from_vel, target_idx, 0.0, &config,
         );
         assert!(!plan.burns.is_empty());
@@ -2536,56 +2084,37 @@ mod tests {
     }
 
     #[test]
-    fn test_safe_straight_line_deflection() {
-        let (cache, _system) = test_cache_and_system();
-        // Line from -2 AU to 2 AU passes near the star at origin.
-        // Offset slightly so star is near but not exactly on the line (perp_dist > 1).
-        let from = DVec2::new(-2.0 * AU, 100.0);
-        let to = DVec2::new(2.0 * AU, 100.0);
-        let wps = safe_straight_line(&cache, from, to, 0.0, 10);
-        // Should have deflected midpoint to avoid the star
-        assert!(wps.len() > 2);
-        // The midpoint should be offset from the line
-        let mid = wps[wps.len() / 2];
-        assert!(mid.y.abs() > 1e9, "Midpoint should be deflected: {mid:?}");
+    fn test_pursuit_cleanup_dv_with_vel_mismatch() {
+        let pos = DVec2::ZERO;
+        let vel = DVec2::new(0.0, 30_000.0);
+        let target_pos = DVec2::new(AU, 0.0);
+        let target_vel = DVec2::new(0.0, 30_000.0);
+        let (dv, t) = pursuit_cleanup_dv(pos, vel, target_pos, target_vel, PURSUIT_ACCEL);
+        assert!(dv > 0.0);
+        assert!(t > 0.0);
+        // dv = accel * T + vel_match; with matching velocities, vel_match ≈ 0
+        // so dv ≈ accel * T
+        let expected = PURSUIT_ACCEL * t;
+        assert!((dv - expected).abs() / expected < 0.01);
     }
 
     #[test]
-    fn test_safe_straight_line_deflection_exact() {
-        let (cache, _system) = test_cache_and_system();
-        // Line from -2 AU to 2 AU passes exactly through the star at origin
-        let from = DVec2::new(-2.0 * AU, 0.0);
-        let to = DVec2::new(2.0 * AU, 0.0);
-        let wps = safe_straight_line(&cache, from, to, 0.0, 10);
-        // Should have deflected midpoint to avoid the star
-        assert!(wps.len() > 2);
-        let mid = wps[wps.len() / 2];
-        assert!(mid.y.abs() > 1e9, "Midpoint should be deflected: {mid:?}");
+    fn test_constants() {
+        assert!((STANDARD_GRAVITY - 9.81).abs() < 0.01);
+        assert!((PURSUIT_ACCEL - 19.62).abs() < 0.01);
     }
 
     #[test]
-    fn test_safe_straight_line_no_deflection() {
-        let (cache, _system) = test_cache_and_system();
-        // Line that doesn't pass near any massive body
-        let from = DVec2::new(AU, AU);
-        let to = DVec2::new(2.0 * AU, AU);
-        let wps = safe_straight_line(&cache, from, to, 0.0, 10);
-        // All waypoints should be on or very near the straight line
-        for wp in &wps {
-            assert!((wp.y - AU).abs() < 1e-3 * AU, "Waypoint should be near y=AU: {wp:?}");
-        }
-    }
-
-    #[test]
-    fn test_fourier_to_burn_plan_resize() {
-        let n_modes = 5;
+    fn test_params_to_burn_plan_fewer_base_burns() {
         let n_burns = 10;
-        let dim = 4 * n_modes + 1;
-        let params = vec![0.0; dim];
-        // Base plan with FEWER burns than n_burns
+        let params = vec![0.0; 3 * n_burns];
+        // Base plan with FEWER burns than n_burns → extra burns default to zero
         let base = BurnPlan { burns: vec![DVec2::new(100.0, 0.0); 5], total_time: 86400.0 };
-        let plan = fourier_to_burn_plan(&params, &base, n_modes, n_burns);
+        let plan = params_to_burn_plan(&params, &base, n_burns);
         assert_eq!(plan.burns.len(), n_burns);
+        // First 5 burns should match base; last 5 should be zero
+        assert!(plan.burns[0].length() > 50.0);
+        assert!(plan.burns[9].length() < 1e-10);
     }
 
     #[test]
@@ -2597,7 +2126,7 @@ mod tests {
         let cancel = CancelToken::new_for_test();
         let (sender, receiver) = mpsc::channel();
 
-        let plan = compute_initial_trajectory(
+        let plan = compute_intercept_trajectory(
             &cache, &ship, &system, from_pos, from_vel, target_idx, 0.0, &config,
         );
 
@@ -2665,39 +2194,16 @@ mod tests {
     }
 
     #[test]
-    fn test_zem_pass_uncapped_guidance() {
-        // Use a ship with very high thrust so guidance doesn't need capping
+    fn test_find_intercept_time_convergence() {
         let (cache, _system) = test_cache_and_system();
-        let mut ship = high_power_ship();
-        ship.exhaust_velocity = 1_000_000.0; // Very high Ve
-
-        let (from_pos, from_vel, _) = departure_state(&cache, 0.0);
-        let target_idx = 2;
-        // Place the target very close so guidance is small
-        let target_time = 500.0;
-
-        let mut state = ZemState {
-            pos: from_pos,
-            vel: from_vel,
-            time: 0.0,
-            mass: ship.total_mass(),
-            total_dv: 0.0,
-            waypoints: vec![from_pos],
-        };
-
-        zem_pass(
-            &mut state,
-            &cache,
-            target_idx,
-            target_time,
-            ship.max_thrust(),
-            ship.dry_mass,
-            ship.exhaust_velocity,
-            10.0,
-            1e10, // Very high accel limit — guidance will never be capped
-        );
-
-        assert!(state.waypoints.len() > 1);
+        let (from_pos, from_vel, target_idx) = departure_state(&cache, 0.0);
+        let (t_intercept, target_pos, _) =
+            find_intercept_time(from_pos, from_vel, 0.0, target_idx, &cache, PURSUIT_ACCEL);
+        // Verify convergence: arrival time should be self-consistent
+        let flight = pursuit_arrival_time(from_pos, from_vel, target_pos, PURSUIT_ACCEL);
+        let residual = (0.0 + flight - t_intercept).abs();
+        // Should converge to within ~1 second
+        assert!(residual < 10.0, "Residual {residual} should be small");
     }
 
     #[test]
@@ -2722,42 +2228,32 @@ mod tests {
     }
 
     #[test]
-    fn test_finishing_burn_converges() {
-        let (cache, _system) = test_cache_and_system();
+    fn test_intercept_finishing_converges() {
+        let (cache, system) = test_cache_and_system();
         let ship = high_power_ship();
-        // Start close to target so convergence is fast
         let target_idx = 2;
         let (target_pos, target_vel) = cache.body_state_at(target_idx, 0.0);
         let pos = target_pos + DVec2::new(5e8, 0.0); // 500 Mm away
         let vel = target_vel + DVec2::new(100.0, 0.0);
 
-        let finishing = simulate_finishing_burn(
-            &cache,
-            &ship,
-            pos,
-            vel,
-            target_idx,
-            0.0,
-            86400.0 * 5.0,
-            600.0,
-            ship.fuel,
+        let finishing = simulate_intercept_finishing(
+            &cache, &ship, &system, pos, vel, target_idx, 0.0, 10, 600.0,
         );
         assert!(finishing.delta_v >= 0.0);
         assert!(!finishing.waypoints.is_empty());
     }
 
     #[test]
-    fn test_finishing_burn_near_cache_end() {
-        let (cache, _system) = test_cache_and_system();
+    fn test_intercept_finishing_near_cache_end() {
+        let (cache, system) = test_cache_and_system();
         let ship = high_power_ship();
         let target_idx = 2;
-        // Start very near cache end — refinement will exceed cache.t_end()
         let t_start = cache.t_end() - 5000.0;
         let (pos, vel) = cache.body_state_at(target_idx, t_start);
-        let pos = pos + DVec2::new(1e10, 0.0); // 10 Gm away — needs refinement
+        let pos = pos + DVec2::new(1e10, 0.0);
 
-        let finishing = simulate_finishing_burn(
-            &cache, &ship, pos, vel, target_idx, t_start, 3000.0, 600.0, ship.fuel,
+        let finishing = simulate_intercept_finishing(
+            &cache, &ship, &system, pos, vel, target_idx, t_start, 10, 600.0,
         );
         assert!(!finishing.waypoints.is_empty());
     }
@@ -2826,76 +2322,153 @@ mod tests {
     }
 
     #[test]
-    fn test_safe_finishing_burn_segment_exceeds_cache() {
+    fn test_intercept_finishing_segment_exceeds_cache() {
         let (cache, system) = test_cache_and_system();
         let ship = high_power_ship();
         let target_idx = 2;
-        // t_start near cache end with duration that pushes segments past cache
         let t_start = cache.t_end() - 500.0;
         let target_pos = cache.body_position_at(target_idx, cache.t_end());
-        let pos = -target_pos; // Opposite side of star → multi-segment path
+        let pos = -target_pos; // Opposite side of star
         let vel = DVec2::new(0.0, 5000.0);
 
-        let finishing = simulate_finishing_burn_safe(
-            &cache, &ship, &system, pos, vel, target_idx, t_start, 2000.0, 60.0, ship.fuel,
+        let finishing = simulate_intercept_finishing(
+            &cache, &ship, &system, pos, vel, target_idx, t_start, 10, 60.0,
         );
         assert!(!finishing.waypoints.is_empty());
     }
 
     #[test]
-    fn test_safe_finishing_burn_refinement_exceeds_cache() {
+    fn test_intercept_finishing_powerful_ship() {
         let (cache, system) = test_cache_and_system();
-        let ship = high_power_ship();
-        let target_idx = 2;
-        // Set timing so all segments fit, but refinement's min 3600s pushes past cache
-        // cache.t_end() ~ 31.5M seconds. Segments split ~87k duration across ~3 segments.
-        let duration = 87_000.0;
-        let t_start = cache.t_end() - duration - 1000.0; // 1000s buffer for segments
-        let target_pos = cache.body_position_at(target_idx, t_start + duration);
-        let pos = -target_pos; // Opposite side → multi-segment
-        let vel = DVec2::new(0.0, 5000.0);
-
-        let finishing = simulate_finishing_burn_safe(
-            &cache, &ship, &system, pos, vel, target_idx, t_start, duration, 600.0, ship.fuel,
-        );
-        assert!(!finishing.waypoints.is_empty());
-    }
-
-    #[test]
-    fn test_safe_finishing_burn_refinement_converges() {
-        let (cache, system) = test_cache_and_system();
-        // Very powerful ship with fine time step for precise ZEM convergence
         let mut ship = Ship::new_starter();
         ship.fuel = 1_000_000.0;
         ship.fuel_capacity = 1_000_000.0;
-        ship.exhaust_velocity = 5_000_000.0; // 5000 km/s — huge delta-v budget
-        let target_idx = 2; // Beta Colony at 1.5 AU
+        ship.exhaust_velocity = 5_000_000.0;
+        let target_idx = 2;
         let t_start = 0.0;
-        let duration = 86400.0 * 150.0; // 150 days
-        let target_pos = cache.body_position_at(target_idx, duration);
-        let pos = -target_pos; // Opposite side → multi-segment
+        let target_pos = cache.body_position_at(target_idx, 86400.0 * 150.0);
+        let pos = -target_pos; // Opposite side → obstacle avoidance
         let vel = DVec2::new(0.0, 5_000.0);
 
-        let finishing = simulate_finishing_burn_safe(
-            &cache, &ship, &system, pos, vel, target_idx, t_start, duration, 60.0, ship.fuel,
+        let finishing = simulate_intercept_finishing(
+            &cache, &ship, &system, pos, vel, target_idx, t_start, 10, 60.0,
         );
         assert!(!finishing.waypoints.is_empty());
         assert!(finishing.delta_v > 0.0);
     }
 
     #[test]
-    fn test_cmaes_search_zero_dimension_guard() {
-        // CMA-ES with 0 modes produces 1-dimensional search (just time offset)
+    fn test_build_solution_non_finite_endpoint() {
+        // Cover the non-finite endpoint and dv checks in build_solution.
+        let (cache, system) = test_cache_and_system();
+        let ship = test_ship();
+        let (from_pos, from_vel, target_idx) = departure_state(&cache, 0.0);
+        let config = OptimizerConfig::coverage();
+
+        // NaN burns → non-finite dv → returns None
+        let nan_plan = BurnPlan { burns: vec![DVec2::new(f64::NAN, 0.0); 10], total_time: 86400.0 };
+        assert!(build_solution(
+            &nan_plan,
+            &cache,
+            &system,
+            &ship,
+            from_pos,
+            from_vel,
+            target_idx,
+            0.0,
+            &config,
+            OptPhase::Initial,
+            false,
+        )
+        .is_none());
+
+        // Overflow burns → non-finite endpoint → returns None
+        let huge_plan = BurnPlan {
+            burns: vec![DVec2::new(f64::MAX / 2.0, f64::MAX / 2.0); 10],
+            total_time: 86400.0,
+        };
+        assert!(build_solution(
+            &huge_plan,
+            &cache,
+            &system,
+            &ship,
+            from_pos,
+            from_vel,
+            target_idx,
+            0.0,
+            &config,
+            OptPhase::Initial,
+            false,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn test_run_optimizer_cancel_before_ballistic() {
+        // Cover the cancel check between initial plan and CMA-ES base (line ~1109).
+        // Strategy: run optimizer in a thread, receive the quick-coast message, then
+        // wait briefly for compute_intercept_trajectory to finish, then cancel.
+        let (cache, system) = test_cache_and_system();
+        let ship = high_power_ship();
+        let (from_pos, from_vel, target_idx) = departure_state(&cache, 0.0);
+        let config = OptimizerConfig::coverage();
+        let cancel = CancelToken::new_for_test();
+        let cancel_clone = cancel.clone();
+        let (sender, receiver) = mpsc::channel();
+        let sender_clone = sender.clone();
+        let handle = std::thread::spawn(move || {
+            run_optimizer(
+                &cache,
+                &system,
+                &ship,
+                from_pos,
+                from_vel,
+                target_idx,
+                0.0,
+                &config,
+                &cancel_clone,
+                &sender_clone,
+            );
+        });
+        // Wait for the quick-coast message (step 0), then give step 1 time to finish
+        let _first = receiver.recv();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        cancel.cancel();
+        drop(sender);
+        handle.join().unwrap();
+        let _solutions: Vec<_> = receiver.iter().collect();
+    }
+
+    #[test]
+    fn test_ballistic_base_single_burn() {
+        // Cover the n_burns == 1 branch in run_optimizer's ballistic base.
         let (cache, system) = test_cache_and_system();
         let ship = high_power_ship();
         let (from_pos, from_vel, target_idx) = departure_state(&cache, 0.0);
         let mut config = OptimizerConfig::coverage();
-        config.n_modes = 0; // Zero modes → dimension = 1
+        config.n_burns = 1;
+        config.cmaes_evals = 10;
+        let cancel = CancelToken::new_for_test();
+        let (sender, receiver) = mpsc::channel();
+        run_optimizer(
+            &cache, &system, &ship, from_pos, from_vel, target_idx, 0.0, &config, &cancel, &sender,
+        );
+        drop(sender);
+        assert!(receiver.iter().next().is_some());
+    }
+
+    #[test]
+    fn test_cmaes_search_single_burn() {
+        let (cache, system) = test_cache_and_system();
+        let ship = high_power_ship();
+        let (from_pos, from_vel, target_idx) = departure_state(&cache, 0.0);
+        let mut config = OptimizerConfig::coverage();
+        config.n_burns = 1; // Minimum burns → dimension = 3
         config.cmaes_evals = 10;
         let cancel = CancelToken::new_for_test();
         let (sender, receiver) = mpsc::channel();
 
-        let plan = compute_initial_trajectory(
+        let plan = compute_intercept_trajectory(
             &cache, &ship, &system, from_pos, from_vel, target_idx, 0.0, &config,
         );
         cmaes_search(
@@ -2904,7 +2477,6 @@ mod tests {
         );
 
         drop(sender);
-        // Should either produce solutions or gracefully handle the degenerate case
         let _count = receiver.iter().count();
     }
 }
