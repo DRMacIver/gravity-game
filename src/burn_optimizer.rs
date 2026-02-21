@@ -141,6 +141,25 @@ pub enum OptPhase {
 }
 
 // ============================================================================
+// CMA-ES parameter normalization
+// ============================================================================
+
+/// Delta-v scale for CMA-ES normalization (m/s).
+///
+/// Chosen to match a typical Hohmann transfer in the real solar system:
+/// Earth-Mars Hohmann total delta-v ≈ 5.6 km/s, single burn ≈ 3 km/s.
+/// With sigma=1.0, CMA-ES explores ±5 km/s per burn — a reasonable range
+/// for interplanetary maneuvers.
+const DV_SCALE: f64 = 5_000.0;
+
+/// Time scale for CMA-ES normalization (seconds).
+///
+/// Chosen to match a typical Hohmann transfer time in the real solar system:
+/// Earth-Mars transfer half-period ≈ 259 days ≈ 2.24×10⁷ seconds.
+/// With sigma=1.0, CMA-ES explores ±259 days for wait times and launch delay.
+const TIME_SCALE: f64 = 259.0 * 86400.0;
+
+// ============================================================================
 // Geometry helpers for obstacle avoidance
 // ============================================================================
 
@@ -921,11 +940,11 @@ fn send_quick_coast(
 
 /// Convert CMA-ES parameters into a burn plan + forward-simulated endpoint.
 ///
-/// Parameters encode `3 * n_burns + 1` values:
-/// - `[0]`:       launch delay (seconds, clamped >= 0) — coast before first burn
-/// - `[1+3*i]`:   angle relative to current velocity direction (radians)
-/// - `[1+3*i+1]`: burn magnitude (m/s, clamped >= 0)
-/// - `[1+3*i+2]`: wait time after burn (seconds, clamped >= 60)
+/// Parameters are in **normalized CMA-ES units** (all O(1)):
+/// - `[0]`:       launch delay (× `TIME_SCALE` → seconds, clamped >= 0)
+/// - `[1+3*i]`:   angle relative to current velocity direction (radians, unscaled)
+/// - `[1+3*i+1]`: burn magnitude (× `DV_SCALE` → m/s, clamped >= 0)
+/// - `[1+3*i+2]`: wait time after burn (× `TIME_SCALE` → seconds, clamped >= 60)
 ///
 /// Forward-simulates to resolve velocity-relative angles into absolute burn
 /// vectors. Returns `(plan, end_pos, end_vel, waypoints)`.
@@ -939,7 +958,7 @@ fn params_to_plan_and_sim(
     t_dep: f64,
     prop_dt: f64,
 ) -> (BurnPlan, DVec2, DVec2, Vec<DVec2>) {
-    let launch_delay = params[0].max(0.0);
+    let launch_delay = (params[0] * TIME_SCALE).max(0.0);
 
     let mut burns = Vec::with_capacity(n_burns);
     let mut waits = Vec::with_capacity(n_burns);
@@ -963,8 +982,8 @@ fn params_to_plan_and_sim(
 
     for i in 0..n_burns {
         let angle = params[1 + 3 * i];
-        let magnitude = params[1 + 3 * i + 1].max(0.0);
-        let wait = params[1 + 3 * i + 2].max(60.0);
+        let magnitude = (params[1 + 3 * i + 1] * DV_SCALE).max(0.0);
+        let wait = (params[1 + 3 * i + 2] * TIME_SCALE).max(60.0);
 
         // Apply impulse in direction relative to current velocity
         let vel_dir = vel.normalize_or_zero();
@@ -1030,7 +1049,9 @@ fn variable_cmaes_search(
     // so CMA-ES can explore the trajectory space freely, then tighten.
     let mut lambda = 0.01_f64;
     // Start: launch_delay=0, single zero-magnitude burn + full wait = pure coast
-    let mut params = vec![0.0, 0.0, 0.0, intercept_flight_time];
+    // All values in normalized CMA-ES units (O(1)):
+    //   time / TIME_SCALE, delta-v / DV_SCALE, angles in radians (unscaled)
+    let mut params = vec![0.0, 0.0, 0.0, intercept_flight_time / TIME_SCALE];
 
     loop {
         if cancel.is_cancelled() {
@@ -2062,8 +2083,8 @@ mod tests {
     fn test_params_to_plan_and_sim_zero_burns() {
         let (cache, _system) = test_cache_and_system();
         let (from_pos, from_vel, _) = departure_state(&cache, 0.0);
-        // launch_delay=0, zero-magnitude burn = pure coast
-        let params = vec![0.0, 0.0, 0.0, 86400.0];
+        // launch_delay=0, zero-magnitude burn = pure coast (1 day wait in normalized units)
+        let params = vec![0.0, 0.0, 0.0, 86400.0 / TIME_SCALE];
         let (plan, end_pos, _, _) =
             params_to_plan_and_sim(&params, 1, &cache, from_pos, from_vel, 0.0, 600.0);
         assert_eq!(plan.burns.len(), 1);
@@ -2077,7 +2098,7 @@ mod tests {
         let (cache, _system) = test_cache_and_system();
         let (from_pos, from_vel, _) = departure_state(&cache, 0.0);
         // launch_delay=0, burn of 1000 m/s at angle 0 (prograde) — should be in velocity direction
-        let params = vec![0.0, 0.0, 1000.0, 86400.0];
+        let params = vec![0.0, 0.0, 1000.0 / DV_SCALE, 86400.0 / TIME_SCALE];
         let (plan, _, _, _) =
             params_to_plan_and_sim(&params, 1, &cache, from_pos, from_vel, 0.0, 600.0);
         let vel_dir = from_vel.normalize();
@@ -2086,7 +2107,7 @@ mod tests {
         assert!(dot > 0.99, "prograde burn should align with velocity, dot={dot}");
 
         // launch_delay=0, burn at PI/2 (perpendicular) — should be roughly perpendicular
-        let params_perp = vec![0.0, PI / 2.0, 1000.0, 86400.0];
+        let params_perp = vec![0.0, PI / 2.0, 1000.0 / DV_SCALE, 86400.0 / TIME_SCALE];
         let (plan_perp, _, _, _) =
             params_to_plan_and_sim(&params_perp, 1, &cache, from_pos, from_vel, 0.0, 600.0);
         let burn_dir_perp = plan_perp.burns[0].normalize();
@@ -2099,7 +2120,8 @@ mod tests {
         let (cache, _system) = test_cache_and_system();
         let (from_pos, from_vel, _) = departure_state(&cache, 0.0);
         // launch_delay=0, two burns: first prograde 500 m/s, second zero
-        let params = vec![0.0, 0.0, 500.0, 43200.0, 0.0, 0.0, 43200.0];
+        let params =
+            vec![0.0, 0.0, 500.0 / DV_SCALE, 43200.0 / TIME_SCALE, 0.0, 0.0, 43200.0 / TIME_SCALE];
         let (plan, end_pos, _, waypoints) =
             params_to_plan_and_sim(&params, 2, &cache, from_pos, from_vel, 0.0, 600.0);
         assert_eq!(plan.burns.len(), 2);
@@ -2114,7 +2136,7 @@ mod tests {
         let (cache, _system) = test_cache_and_system();
         let (from_pos, from_vel, _) = departure_state(&cache, 0.0);
         // launch_delay=0, negative magnitude → clamped to 0
-        let params = vec![0.0, 0.0, -500.0, 86400.0];
+        let params = vec![0.0, 0.0, -500.0 / DV_SCALE, 86400.0 / TIME_SCALE];
         let (plan, _, _, _) =
             params_to_plan_and_sim(&params, 1, &cache, from_pos, from_vel, 0.0, 600.0);
         assert!(plan.burns[0].length() < 1e-10);
@@ -2285,6 +2307,9 @@ mod tests {
     fn test_constants() {
         assert!((STANDARD_GRAVITY - 9.81).abs() < 0.01);
         assert!((PURSUIT_ACCEL - 19.62).abs() < 0.01);
+        // CMA-ES normalization scales: Hohmann Earth-Mars reference
+        assert!((DV_SCALE - 5000.0).abs() < 1e-10);
+        assert!(259.0f64.mul_add(-86400.0, TIME_SCALE).abs() < 1e-10);
     }
 
     #[test]
@@ -2316,13 +2341,14 @@ mod tests {
         let (cache, _system) = test_cache_and_system();
         let (from_pos, from_vel, _) = departure_state(&cache, 0.0);
 
-        // launch_delay=0, single burn: 500 m/s prograde, 86400s wait
-        let params_1 = vec![0.0, 0.0, 500.0, 86400.0];
+        // launch_delay=0, single burn: 500 m/s prograde, 86400s wait (normalized)
+        let wait_1d = 86400.0 / TIME_SCALE;
+        let params_1 = vec![0.0, 0.0, 500.0 / DV_SCALE, wait_1d];
         let (plan_1, end_pos_1, end_vel_1, _) =
             params_to_plan_and_sim(&params_1, 1, &cache, from_pos, from_vel, 0.0, 600.0);
 
         // Split: same burn with half wait, then zero burn with other half
-        let params_2 = vec![0.0, 0.0, 500.0, 43200.0, 0.0, 0.0, 43200.0];
+        let params_2 = vec![0.0, 0.0, 500.0 / DV_SCALE, wait_1d / 2.0, 0.0, 0.0, wait_1d / 2.0];
         let (plan_2, end_pos_2, end_vel_2, _) =
             params_to_plan_and_sim(&params_2, 2, &cache, from_pos, from_vel, 0.0, 600.0);
 
@@ -2677,7 +2703,7 @@ mod tests {
         // Start at origin with zero velocity
         let from_pos = DVec2::ZERO;
         let from_vel = DVec2::ZERO;
-        let params = vec![0.0, 0.0, 1000.0, 86400.0];
+        let params = vec![0.0, 0.0, 1000.0 / DV_SCALE, 86400.0 / TIME_SCALE];
         let (plan, end_pos, _, _) =
             params_to_plan_and_sim(&params, 1, &cache, from_pos, from_vel, 0.0, 600.0);
         assert_eq!(plan.burns.len(), 1);
@@ -2689,12 +2715,12 @@ mod tests {
     fn test_params_to_plan_and_sim_launch_delay() {
         let (cache, _system) = test_cache_and_system();
         let (from_pos, from_vel, _) = departure_state(&cache, 0.0);
-        // Coast for 1 day before firing
-        let params_delay = vec![86400.0, 0.0, 500.0, 86400.0];
+        // Coast for 1 day before firing (normalized: 86400 / TIME_SCALE)
+        let params_delay = vec![86400.0 / TIME_SCALE, 0.0, 500.0 / DV_SCALE, 86400.0 / TIME_SCALE];
         let (plan_delay, end_pos_delay, _, _) =
             params_to_plan_and_sim(&params_delay, 1, &cache, from_pos, from_vel, 0.0, 600.0);
         // No delay
-        let params_no_delay = vec![0.0, 0.0, 500.0, 86400.0];
+        let params_no_delay = vec![0.0, 0.0, 500.0 / DV_SCALE, 86400.0 / TIME_SCALE];
         let (plan_no_delay, end_pos_no_delay, _, _) =
             params_to_plan_and_sim(&params_no_delay, 1, &cache, from_pos, from_vel, 0.0, 600.0);
 
@@ -2744,8 +2770,8 @@ mod tests {
         // Cover the early return for t_end past cache in the objective
         let (cache, _system) = test_cache_and_system();
         let (from_pos, from_vel, _) = departure_state(&cache, 0.0);
-        // launch_delay=0, wait time longer than cache
-        let params = vec![0.0, 0.0, 0.0, cache.t_end() + 1000.0];
+        // launch_delay=0, wait time longer than cache (in normalized units)
+        let params = vec![0.0, 0.0, 0.0, (cache.t_end() + 1000.0) / TIME_SCALE];
         let (plan, _, _, _) =
             params_to_plan_and_sim(&params, 1, &cache, from_pos, from_vel, 0.0, 600.0);
         // Plan total time exceeds cache — objective would return 1e15
@@ -2761,13 +2787,13 @@ mod tests {
         let (from_pos, from_vel, target_idx) = departure_state(&cache, 0.0);
         let accel = PURSUIT_ACCEL.min(ship.max_acceleration());
 
-        // Evaluate cost at several launch delays
+        // Evaluate cost at several launch delays (normalized CMA-ES units)
         let mut costs = Vec::new();
         for delay_days in [0.0, 30.0, 60.0, 90.0, 120.0] {
-            let delay = delay_days * 86400.0;
-            // Zero-magnitude burn after delay, then full coast
-            let flight_time = 86400.0 * 60.0;
-            let params = vec![delay, 0.0, 0.0, flight_time];
+            let delay_norm = delay_days * 86400.0 / TIME_SCALE;
+            // Zero-magnitude burn after delay, then 60-day coast
+            let flight_time_norm = 86400.0 * 60.0 / TIME_SCALE;
+            let params = vec![delay_norm, 0.0, 0.0, flight_time_norm];
             let (plan, end_pos, end_vel, waypoints) =
                 params_to_plan_and_sim(&params, 1, &cache, from_pos, from_vel, 0.0, 600.0);
             let t_arr = plan.total_time;
@@ -2807,8 +2833,9 @@ mod tests {
         let (from_pos, from_vel, target_idx) = departure_state(&cache, 0.0);
         let accel = PURSUIT_ACCEL.min(ship.max_acceleration());
 
-        // Pure coast: zero burn, 60 days
-        let params_coast = vec![0.0, 0.0, 0.0, 86400.0 * 60.0];
+        // Pure coast: zero burn, 60 days (normalized units)
+        let wait_60d = 86400.0 * 60.0 / TIME_SCALE;
+        let params_coast = vec![0.0, 0.0, 0.0, wait_60d];
         let (plan_coast, end_pos_c, end_vel_c, _) =
             params_to_plan_and_sim(&params_coast, 1, &cache, from_pos, from_vel, 0.0, 600.0);
         let t_arr_c = plan_coast.total_time;
@@ -2818,12 +2845,12 @@ mod tests {
             pursuit_cleanup_dv(end_pos_c, end_vel_c, target_pos_c, target_vel_c, accel);
         let coast_cost = plan_coast.total_dv() + finish_dv_c;
 
-        // Prograde burn toward target: 1000 m/s, 60 days
+        // Prograde burn toward target: 1000 m/s, 60 days (normalized units)
         let to_target = cache.body_position_at(target_idx, 86400.0 * 60.0) - from_pos;
         let angle_to_target = to_target.y.atan2(to_target.x);
         let vel_angle = from_vel.y.atan2(from_vel.x);
         let relative_angle = angle_to_target - vel_angle;
-        let params_burn = vec![0.0, relative_angle, 1000.0, 86400.0 * 60.0];
+        let params_burn = vec![0.0, relative_angle, 1000.0 / DV_SCALE, wait_60d];
         let (plan_burn, end_pos_b, end_vel_b, _) =
             params_to_plan_and_sim(&params_burn, 1, &cache, from_pos, from_vel, 0.0, 600.0);
         let t_arr_b = plan_burn.total_time;
