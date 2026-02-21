@@ -140,6 +140,14 @@ pub enum OptPhase {
     FrontierFill,
 }
 
+/// Debug info sent from the optimizer to the UI each round.
+#[derive(Clone, Copy, Debug)]
+pub struct OptimizerDebugInfo {
+    pub lambda: f64,
+    pub n_burns: usize,
+    pub finishing_dv: f64,
+}
+
 // ============================================================================
 // CMA-ES parameter normalization
 // ============================================================================
@@ -1035,6 +1043,7 @@ fn variable_cmaes_search(
     intercept_flight_time: f64,
     cancel: &CancelToken,
     sender: &mpsc::Sender<OptimizerSolution>,
+    debug_sender: &mpsc::Sender<OptimizerDebugInfo>,
 ) {
     let accel = PURSUIT_ACCEL.min(ship.max_acceleration());
     let mut n_burns = 2_usize;
@@ -1220,6 +1229,12 @@ fn variable_cmaes_search(
             }
         }
 
+        let _ = debug_sender.send(OptimizerDebugInfo {
+            lambda,
+            n_burns,
+            finishing_dv,
+        });
+
         if cancel.is_cancelled() {
             break;
         }
@@ -1281,6 +1296,7 @@ pub fn run_optimizer(
     config: &OptimizerConfig,
     cancel: &CancelToken,
     sender: &mpsc::Sender<OptimizerSolution>,
+    debug_sender: &mpsc::Sender<OptimizerDebugInfo>,
 ) {
     if cancel.is_cancelled() {
         return;
@@ -1305,6 +1321,7 @@ pub fn run_optimizer(
         intercept_flight_time,
         cancel,
         sender,
+        debug_sender,
     );
 }
 
@@ -1740,8 +1757,10 @@ mod tests {
         let cancel = CancelToken::new_for_test();
 
         let (sender, receiver) = mpsc::channel();
+        let (debug_tx, _debug_rx) = std::sync::mpsc::channel();
         run_optimizer(
             &cache, &system, &ship, from_pos, from_vel, target_idx, 0.0, &config, &cancel, &sender,
+            &debug_tx,
         );
 
         drop(sender);
@@ -1767,9 +1786,11 @@ mod tests {
         let cancel = CancelToken::new_for_test();
         cancel.cancel();
         let (sender, receiver) = mpsc::channel();
+        let (debug_tx, _debug_rx) = std::sync::mpsc::channel();
 
         run_optimizer(
             &cache, &system, &ship, from_pos, from_vel, target_idx, 0.0, &config, &cancel, &sender,
+            &debug_tx,
         );
 
         drop(sender);
@@ -1888,6 +1909,7 @@ mod tests {
         let config = OptimizerConfig::coverage();
         let cancel = CancelToken::new_for_test();
         let (sender, receiver) = mpsc::channel();
+        let (debug_tx, _debug_rx) = std::sync::mpsc::channel();
 
         // Run in a thread, cancel after quick coast + initial arrive
         let cancel2 = cancel.clone();
@@ -1896,6 +1918,7 @@ mod tests {
             run_optimizer(
                 &cache, &system, &ship, from_pos, from_vel, target_idx, 0.0, &config, &cancel2,
                 &sender2,
+                &debug_tx,
             );
         });
 
@@ -2205,6 +2228,7 @@ mod tests {
         let config = OptimizerConfig::coverage();
         let cancel = CancelToken::new_for_test();
         let (sender, receiver) = mpsc::channel();
+        let (debug_tx, _debug_rx) = std::sync::mpsc::channel();
 
         let accel = PURSUIT_ACCEL.min(ship.max_acceleration());
         let (t_intercept, _, _) =
@@ -2223,6 +2247,7 @@ mod tests {
             flight_time,
             &cancel,
             &sender,
+            &debug_tx,
         );
 
         drop(sender);
@@ -2339,6 +2364,7 @@ mod tests {
         let config = OptimizerConfig::coverage();
         let cancel = CancelToken::new_for_test();
         let (sender, receiver) = mpsc::channel();
+        let (debug_tx, _debug_rx) = std::sync::mpsc::channel();
 
         // Pre-cancel before search starts
         cancel.cancel();
@@ -2346,6 +2372,7 @@ mod tests {
         variable_cmaes_search(
             &cache, &system, &ship, from_pos, from_vel, target_idx, 0.0, &config, 86400.0, &cancel,
             &sender,
+            &debug_tx,
         );
 
         drop(sender);
@@ -2544,6 +2571,7 @@ mod tests {
         let config = OptimizerConfig::coverage();
         let cancel = CancelToken::new_for_test();
         let (sender, receiver) = mpsc::channel();
+        let (debug_tx, _debug_rx) = std::sync::mpsc::channel();
 
         // Spawn optimizer and cancel after a brief delay
         let cancel_clone = cancel.clone();
@@ -2554,6 +2582,7 @@ mod tests {
 
         run_optimizer(
             &cache, &system, &ship, from_pos, from_vel, target_idx, 0.0, &config, &cancel, &sender,
+            &debug_tx,
         );
 
         drop(sender);
@@ -2660,6 +2689,7 @@ mod tests {
         let cancel = CancelToken::new_for_test();
         let cancel_clone = cancel.clone();
         let (sender, receiver) = mpsc::channel();
+        let (debug_tx, _debug_rx) = std::sync::mpsc::channel();
         let sender_clone = sender.clone();
         let handle = std::thread::spawn(move || {
             run_optimizer(
@@ -2673,6 +2703,7 @@ mod tests {
                 &config,
                 &cancel_clone,
                 &sender_clone,
+                &debug_tx,
             );
         });
         // Wait for the quick-coast message (step 0), then cancel
@@ -2695,10 +2726,12 @@ mod tests {
         config.cmaes_evals_per_round = 10;
         let cancel = CancelToken::new_for_test();
         let (sender, receiver) = mpsc::channel();
+        let (debug_tx, _debug_rx) = std::sync::mpsc::channel();
 
         variable_cmaes_search(
             &cache, &system, &ship, from_pos, from_vel, target_idx, 0.0, &config, 86400.0, &cancel,
             &sender,
+            &debug_tx,
         );
 
         drop(sender);
@@ -2762,6 +2795,7 @@ mod tests {
         config.cmaes_evals_per_round = 500; // Enough for ~70 generations
         let cancel = CancelToken::new_for_test();
         let (sender, receiver) = mpsc::channel();
+        let (debug_tx, _debug_rx) = std::sync::mpsc::channel();
 
         variable_cmaes_search(
             &cache,
@@ -2775,6 +2809,7 @@ mod tests {
             86400.0 * 30.0,
             &cancel,
             &sender,
+            &debug_tx,
         );
 
         drop(sender);

@@ -260,6 +260,10 @@ pub struct Game {
     pub camera_follow: Option<CameraFollow>,
     /// Background worker for burn-optimizer transfer computation.
     pub optimizer_worker: Option<ProgressiveWorker<OptimizerSolution>>,
+    /// Receiver for optimizer debug info (lambda, `n_burns`, `finishing_dv`).
+    pub optimizer_debug_rx: Option<std::sync::mpsc::Receiver<burn_optimizer::OptimizerDebugInfo>>,
+    /// Latest optimizer debug info for display.
+    pub optimizer_debug: Option<burn_optimizer::OptimizerDebugInfo>,
     /// Background worker for suggestion scanning.
     pub suggestions_worker: Option<BackgroundWorker<SuggestionsResult>>,
     /// Background worker for timeline extension.
@@ -442,6 +446,8 @@ impl Game {
             label_rects: Vec::new(),
             camera_follow: Some(CameraFollow::Body(start)),
             optimizer_worker: None,
+            optimizer_debug_rx: None,
+            optimizer_debug: None,
             suggestions_worker: None,
             timeline_worker: None,
             slider_last_moved: None,
@@ -500,6 +506,8 @@ impl Game {
             label_rects: Vec::new(),
             camera_follow: Some(CameraFollow::Body(start)),
             optimizer_worker: None,
+            optimizer_debug_rx: None,
+            optimizer_debug: None,
             suggestions_worker: None,
             timeline_worker: None,
             slider_last_moved: None,
@@ -783,11 +791,14 @@ impl Game {
                 let ship = self.ship.clone();
                 let time = self.time;
                 let config = self.optimizer_config;
+                let (debug_tx, debug_rx) = std::sync::mpsc::channel();
+                self.optimizer_debug_rx = Some(debug_rx);
+                self.optimizer_debug = None;
                 self.optimizer_worker = Some(ProgressiveWorker::spawn(move |cancel, sender| {
                     crate::assert_not_main_thread("select_destination");
                     burn_optimizer::run_optimizer(
                         &cache, &system, &ship, from_pos, from_vel, body_idx, time, &config,
-                        &cancel, &sender,
+                        &cancel, &sender, &debug_tx,
                     );
                 }));
             }
@@ -837,6 +848,8 @@ impl Game {
             self.state = GameState::Docked;
             self.clear_highlight();
             self.optimizer_worker = None;
+            self.optimizer_debug_rx = None;
+            self.optimizer_debug = None;
             self.slider_last_moved = None;
             self.preview_time = None;
             self.exploration_trajectories.clear();
@@ -1163,6 +1176,12 @@ impl Game {
     /// Exploration solutions (ephemeral) are stored with a frame counter for
     /// fade-out rendering. Frontier solutions are merged into the options list.
     fn poll_optimizer_worker(&mut self) {
+        // Drain debug info, keeping the latest
+        if let Some(ref rx) = self.optimizer_debug_rx {
+            while let Ok(info) = rx.try_recv() {
+                self.optimizer_debug = Some(info);
+            }
+        }
         let Some(ref mut worker) = self.optimizer_worker else {
             return;
         };
@@ -2990,6 +3009,8 @@ mod tests {
             label_rects: Vec::new(),
             camera_follow: Some(CameraFollow::Body(start)),
             optimizer_worker: None,
+            optimizer_debug_rx: None,
+            optimizer_debug: None,
             suggestions_worker: None,
             timeline_worker: None,
             slider_last_moved: None,

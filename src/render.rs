@@ -1238,6 +1238,15 @@ fn draw_transfer_select_ui(game: &mut Game, px: f32, sh: f32, input: &InputState
         );
         y += 18.0;
     }
+    // Optimizer debug info
+    if let Some(ref dbg) = game.optimizer_debug {
+        let text = format!(
+            "N={} \u{03bb}={:.2} finish={:.0}",
+            dbg.n_burns, dbg.lambda, dbg.finishing_dv
+        );
+        bold_text(&text, px + 8.0, y + 14.0, FONT_SMALL, DIM_TEXT);
+        y += 18.0;
+    }
     draw_line(px + 8.0, y + 4.0, px + PANEL_W - 8.0, y + 4.0, 0.5, BORDER);
     y += 10.0;
 
