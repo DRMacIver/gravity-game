@@ -249,8 +249,7 @@ format:
 	cargo fmt
 
 # Run all checks (lint + tests with 100% coverage)
-check:
-    echo "Checks temporarily disabled for debugging purposes"
+check: lint test-cov
 
 # Clean build artifacts
 clean:

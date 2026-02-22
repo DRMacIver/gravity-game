@@ -301,6 +301,11 @@ impl EphemerisCache {
         (body.system_idx, body.mu)
     }
 
+    /// Gravitational parameter of the star (first massive body), GM in m^3/s^2.
+    pub fn star_gm(&self) -> f64 {
+        self.massive[0].mu
+    }
+
     /// Start of the cached time range.
     pub const fn t_start(&self) -> f64 {
         self.t_start
@@ -335,6 +340,12 @@ impl EphemerisCache {
         waypoints.push(cur_pos);
         let mut next_wp_time = t_start + base_dt;
 
+        // Apply any burns scheduled at or before the start time
+        while burn_idx < burns.len() && burns[burn_idx].0 <= t + 0.5 {
+            cur_vel += burns[burn_idx].1;
+            burn_idx += 1;
+        }
+
         while t < base_dt.mul_add(-0.01, t_end) {
             // Compute gravity for both adaptive step sizing and Verlet
             let accel = self.compute_gravity(cur_pos, t);
@@ -347,14 +358,13 @@ impl EphemerisCache {
             let r = cur_pos.length().max(1.0);
             let dt_adaptive =
                 if a_mag > 0.0 { (0.01 * r / a_mag).sqrt().clamp(10.0, base_dt) } else { base_dt };
-            // Align step to hit waypoint recording times and t_end exactly
-            let step = dt_adaptive.min(t_end - t).min(next_wp_time - t).max(1.0);
-
-            // Apply impulsive burns scheduled before this step's midpoint
-            while burn_idx < burns.len() && burns[burn_idx].0 <= step.mul_add(0.5, t) {
-                cur_vel += burns[burn_idx].1;
-                burn_idx += 1;
-            }
+            // Align step to hit burn times, waypoint times, and t_end exactly
+            let dt_burn = if burn_idx < burns.len() {
+                (burns[burn_idx].0 - t).max(0.0)
+            } else {
+                f64::INFINITY
+            };
+            let step = dt_adaptive.min(t_end - t).min(next_wp_time - t).min(dt_burn).max(0.01);
 
             // Velocity Verlet (reuse accel from above for first half-step)
             let half_vel = cur_vel + accel * (step * 0.5);
@@ -363,11 +373,24 @@ impl EphemerisCache {
             let accel_new = self.compute_gravity(cur_pos, t);
             cur_vel = half_vel + accel_new * (step * 0.5);
 
+            // Apply impulsive burns that are now at or before current time
+            while burn_idx < burns.len() && burns[burn_idx].0 <= t + 0.5 {
+                cur_vel += burns[burn_idx].1;
+                burn_idx += 1;
+            }
+
             // Record waypoints at base_dt intervals (same count as before)
             if t >= base_dt.mul_add(-0.01, next_wp_time) {
                 waypoints.push(cur_pos);
                 next_wp_time += base_dt;
             }
+        }
+
+        // Apply any remaining burns that weren't reached by the integration
+        // loop (e.g. burns scheduled at exactly t_end).
+        while burn_idx < burns.len() {
+            cur_vel += burns[burn_idx].1;
+            burn_idx += 1;
         }
 
         (cur_pos, cur_vel, waypoints)
@@ -1660,5 +1683,26 @@ mod tests {
 
         assert!(result.x.is_finite());
         assert!(result.y.is_finite());
+    }
+
+    #[test]
+    fn propagate_with_pursuit_produces_waypoints() {
+        let system = SolarSystem::generate_simple();
+        let cache = EphemerisCache::precompute(&system, 0.0, 365.25 * 86400.0, 3600.0);
+        let target_idx = 2;
+        let (target_pos, target_vel) = cache.body_state_at(target_idx, 0.0);
+        let pos = target_pos + DVec2::new(1e9, 0.0);
+        let vel = target_vel;
+        let accel = 19.62;
+        let t_end = 86400.0;
+        let (end_pos, end_vel, waypoints) =
+            cache.propagate_with_pursuit(pos, vel, target_idx, 0.0, t_end, accel, 600.0);
+        assert!(waypoints.len() > 1);
+        assert!(end_pos.x.is_finite());
+        assert!(end_vel.x.is_finite());
+        // Should move closer to target over time
+        let final_dist = (end_pos - cache.body_position_at(target_idx, t_end)).length();
+        let initial_dist = (pos - target_pos).length();
+        assert!(final_dist < initial_dist);
     }
 }

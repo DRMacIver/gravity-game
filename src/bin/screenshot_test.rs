@@ -55,10 +55,21 @@ fn mock_transfer(from_pos: DVec2, to_pos: DVec2) -> TransferOption {
 }
 
 /// Put a game into `TransferSelect` state without running physics.
+///
+/// Uses `wait_time` to compute the correct arrival body position so
+/// the trajectory endpoint satisfies the pre-launch teleport guard.
 fn set_transfer_select(game: &mut Game, to: usize) {
+    set_transfer_select_with_wait(game, to, 0.0);
+}
+
+fn set_transfer_select_with_wait(game: &mut Game, to: usize, wait_time: f64) {
     let from_pos = game.docked_at.map_or(DVec2::ZERO, |_| game.ship_position());
-    let to_pos = game.system.body_position(to, game.time);
+    // Use body position at arrival time so the trajectory endpoint satisfies
+    // the pre-launch teleport guard (which checks endpoint vs body at arrival).
+    let mock_travel_time = 86_400.0 * 180.0;
+    let to_pos = game.timeline.body_position(to, game.time + wait_time + mock_travel_time);
     let mut opt = mock_transfer(from_pos, to_pos);
+    opt.wait_time = wait_time;
 
     // Add mock correction steps for rendering coverage.
     // Two "deflected" trajectories that gradually converge toward the real one.
@@ -428,9 +439,7 @@ async fn phase_navigation(screenshots: &mut Vec<Snapshot>) {
     game.optimizer_worker = None;
 
     // Launch transfer with a wait time to cover WAITING UI
-    if let GameState::TransferSelect { ref mut options, .. } = game.state {
-        options[0].wait_time = 10_000.0;
-    }
+    set_transfer_select_with_wait(&mut game, dest, 10_000.0);
     game.launch_transfer();
     assert!(matches!(game.state, GameState::InTransit { .. }));
     // Force waiting state: set elapsed negative so the WAITING branch renders
@@ -1049,8 +1058,12 @@ async fn phase_transit_escape(screenshots: &mut Vec<Snapshot>) {
         .with_mouse_pos(px + 200.0, option_y)
         .with_mouse_btn_pressed(MouseButton::Left);
 
-    // First cancel transit, then select again
+    // First cancel transit, then select again.
+    // Reset time_warp (transit sets it to ~1M, which must not persist into
+    // TransferSelect frames or the teleport guard will see wrong body positions).
     game.cancel_transfer();
+    game.state = GameState::Docked; // cancel_transfer is a no-op in InTransit
+    game.time_warp = 1.0;
     set_transfer_select(&mut game, dest);
 
     clear_background(Color::new(0.02, 0.02, 0.05, 1.0));
@@ -1353,8 +1366,11 @@ async fn phase_input_coverage(screenshots: &mut Vec<Snapshot>) {
     let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
     // Need 2 options so Down arrow can actually increment selected
     let from_pos = game.docked_at.map_or(DVec2::ZERO, |_| game.ship_position());
-    let to_pos = game.system.body_position(dest, game.time);
-    let mut opt2 = mock_transfer(from_pos, to_pos);
+    let mock_travel = 86_400.0 * 180.0; // must match mock_transfer travel_time
+    let to_pos = game.timeline.body_position(dest, game.time + mock_travel);
+    let wait_5d = 86_400.0 * 5.0;
+    let to_pos_wait = game.timeline.body_position(dest, game.time + wait_5d + mock_travel);
+    let mut opt2 = mock_transfer(from_pos, to_pos_wait);
     opt2.label = "Option B (mock)".into();
     opt2.wait_time = 86_400.0 * 5.0; // 5-day wait — exercises wait time display
     game.state = GameState::TransferSelect {
@@ -1511,17 +1527,21 @@ async fn phase_render_coverage_gaps(screenshots: &mut Vec<Snapshot>) {
     // Strip settlement and docked_at so no settlement info or distance is shown
     game.system.bodies[dest].settlement = None;
     game.docked_at = None;
+    game.time_warp = 1.0; // reset from any prior transit
+    let hop_travel = 3600.0;
+    // Trajectory endpoint must match body position at arrival time for teleport guard
+    let hop_arrival_pos = game.timeline.body_position(dest, game.time + hop_travel);
     let single_option = vec![TransferOption {
         label: "Quick hop".to_string(),
         delta_v: 500.0,
         fuel_required: 50.0,
-        travel_time: 3600.0,
+        travel_time: hop_travel,
         wait_time: 0.0,
         affordable: true,
-        trajectory: Trajectory::from_waypoints(vec![DVec2::ZERO, DVec2::new(1e10, 0.0)], 3600.0),
+        trajectory: Trajectory::from_waypoints(vec![DVec2::ZERO, hop_arrival_pos], hop_travel),
         departure_vel: DVec2::new(1000.0, 0.0),
         orbital_vel: DVec2::new(500.0, 0.0),
-        arrival_pos: DVec2::new(2e10, 0.0),
+        arrival_pos: hop_arrival_pos,
         via_bodies: vec![],
         burns: vec![],
         fuel_per_burn: vec![],

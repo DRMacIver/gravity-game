@@ -260,7 +260,7 @@ pub struct Game {
     pub camera_follow: Option<CameraFollow>,
     /// Background worker for burn-optimizer transfer computation.
     pub optimizer_worker: Option<ProgressiveWorker<OptimizerSolution>>,
-    /// Receiver for optimizer debug info (lambda, `n_burns`, `finishing_dv`).
+    /// Receiver for optimizer debug info (lambda, `n_burns`, `closest_dist`).
     pub optimizer_debug_rx: Option<std::sync::mpsc::Receiver<burn_optimizer::OptimizerDebugInfo>>,
     /// Latest optimizer debug info for display.
     pub optimizer_debug: Option<burn_optimizer::OptimizerDebugInfo>,
@@ -643,25 +643,30 @@ impl Game {
 
             if *elapsed >= transfer.travel_time {
                 // ============================================================
-                // CRITICAL INVARIANT: ARRIVAL POSITION CHECK
-                // This assertion MUST NEVER be removed. It prevents ships from
-                // teleporting to destinations they didn't actually reach.
-                // If this assertion fires, the trajectory is broken — fix the
-                // trajectory, do NOT remove the check.
+                // CRITICAL INVARIANT — DO NOT WEAKEN, RELAX, OR REMOVE
+                //
+                // The ship MUST be within 1 km of the destination body to
+                // arrive. This is an ABSOLUTE distance check — not
+                // proportional, not "close enough", not adjustable.
+                //
+                // If this assertion fires, the TRAJECTORY is broken.
+                // Fix the trajectory code. Do NOT:
+                //   - increase the threshold
+                //   - change to a proportional check
+                //   - add a fallback/teleport
+                //   - catch the panic
+                //   - remove the assertion
+                //
                 // Guarded by scripts/check-invariants.py (run in `just check`).
                 // ============================================================
-                // Use the planned arrival time (not self.time which may overshoot
-                // by up to one frame).  The trajectory endpoint was computed for
-                // exactly this time.
                 let overshoot = *elapsed - transfer.travel_time;
                 let arrival_time = self.time - overshoot;
                 let dest_pos = self.timeline.body_position(to, arrival_time);
                 let ship_pos = transfer.trajectory.endpoint();
-                let orbit_r = dest_pos.length().max(1.0);
-                let error_ratio = ship_pos.distance(dest_pos) / orbit_r;
+                let arrival_error_m = ship_pos.distance(dest_pos);
                 assert!(
-                    error_ratio < 0.005,
-                    "arrival teleport guard: ratio={error_ratio:.6}, overshoot={overshoot:.1}" // DO NOT REMOVE: arrival teleport guard
+                    arrival_error_m < 1_000.0,
+                    "ARRIVAL TELEPORT: ship is {arrival_error_m:.0}m from destination (limit 1000m). DO NOT REMOVE THIS CHECK." // DO NOT REMOVE: arrival teleport guard
                 );
 
                 debug!("Arrived at body {to}");
@@ -911,10 +916,25 @@ impl Game {
         }
     }
 
+    /// # Panics
+    /// Panics if the trajectory endpoint is more than 1 km from the destination body.
     pub fn launch_transfer(&mut self) {
         if let GameState::TransferSelect { to, ref options, selected, .. } = self.state {
             let option = &options[selected];
             if option.affordable {
+                // ============================================================
+                // REDUNDANT TELEPORT GUARD — DO NOT WEAKEN OR REMOVE
+                // Catch bad trajectories BEFORE launch, not after travel.
+                // ============================================================
+                let launch_time = self.time + option.wait_time;
+                let dest_pos = self.timeline.body_position(to, launch_time + option.travel_time);
+                let endpoint = option.trajectory.endpoint();
+                let pre_launch_error = endpoint.distance(dest_pos);
+                assert!(
+                    pre_launch_error < 1_000.0,
+                    "PRE-LAUNCH TELEPORT GUARD: trajectory endpoint is {pre_launch_error:.0}m from destination (limit 1000m). DO NOT REMOVE."
+                );
+
                 self.navcomputer = None;
                 self.preview_time = None;
                 let from = self.docked_at.unwrap_or(0);
@@ -1237,6 +1257,11 @@ impl Game {
     }
 
     /// Convert an `OptimizerSolution` into a `TransferOption`.
+    ///
+    /// # Panics
+    /// Panics if the trajectory endpoint (closest approach) is more than 1 km
+    /// from the recorded `arrival_pos`. This is a redundant teleport guard —
+    /// DO NOT WEAKEN OR REMOVE.
     fn solution_to_option(sol: OptimizerSolution, ship_fuel: f64) -> TransferOption {
         let n_main = sol.main_waypoints.len();
         let total_waypoints = n_main + sol.finishing.waypoints.len();
@@ -1464,11 +1489,20 @@ mod tests {
     }
 
     /// Put a game directly into `TransferSelect` state without running physics.
+    ///
+    /// The trajectory endpoint matches the body position at arrival time
+    /// (`game.time + wait_time + travel_time`) to satisfy the teleport guard.
     fn setup_game_in_transfer_select(game: &mut Game, to: usize) {
+        setup_game_in_transfer_select_with_wait(game, to, 0.0);
+    }
+
+    fn setup_game_in_transfer_select_with_wait(game: &mut Game, to: usize, wait_time: f64) {
         let from_pos =
             game.docked_at.map_or(DVec2::ZERO, |i| game.timeline.body_position(i, game.time));
-        let to_pos = game.timeline.body_position(to, game.time);
-        let opt = mock_transfer_option(from_pos, to_pos);
+        let mock_travel_time = 1000.0; // must match mock_transfer_option
+        let to_pos = game.timeline.body_position(to, game.time + wait_time + mock_travel_time);
+        let mut opt = mock_transfer_option(from_pos, to_pos);
+        opt.wait_time = wait_time;
         let fuel_req = opt.fuel_required;
         game.state = GameState::TransferSelect {
             to,
@@ -2369,12 +2403,7 @@ mod tests {
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        setup_game_in_transfer_select(&mut g, dest);
-        if let GameState::TransferSelect { ref mut options, .. } = g.state {
-            if !options.is_empty() {
-                options[0].wait_time = 5000.0;
-            }
-        }
+        setup_game_in_transfer_select_with_wait(&mut g, dest, 5000.0);
         g.launch_transfer();
         // Wait time is now embedded as negative elapsed
         let GameState::InTransit { elapsed, .. } = g.state else { unreachable!() };
@@ -2416,11 +2445,7 @@ mod tests {
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
-        setup_game_in_transfer_select(&mut g, dest);
-        // Set wait time
-        if let GameState::TransferSelect { ref mut options, .. } = g.state {
-            options[0].wait_time = 5000.0;
-        }
+        setup_game_in_transfer_select_with_wait(&mut g, dest, 5000.0);
         g.launch_transfer();
         // During wait phase, progress is 0 and ship is at departure body
         assert!(g.transit_progress().abs() < 0.01);

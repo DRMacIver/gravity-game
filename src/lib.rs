@@ -211,7 +211,9 @@ pub mod test_support {
     pub use crate::worker::{BackgroundWorker, CancelToken, ProgressiveWorker};
 
     // --- burn_optimizer ---
-    pub use crate::burn_optimizer::{OptimizerConfig, OptimizerSolution};
+    pub use crate::burn_optimizer::{
+        run_optimizer, run_optimizer_debug, OptimizerConfig, OptimizerDebugInfo, OptimizerSolution,
+    };
 }
 
 /// Re-exports for the screenshot integration test binary.
