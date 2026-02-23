@@ -948,6 +948,29 @@ mod tests {
     }
 
     #[test]
+    fn test_point_along_path_fewer_than_two_points() {
+        assert_eq!(point_along_path(&[], 0.5), DVec2::ZERO);
+        let single = [DVec2::new(3.0, 4.0)];
+        assert_eq!(point_along_path(&single, 0.5), DVec2::new(3.0, 4.0));
+    }
+
+    #[test]
+    fn test_point_along_path_zero_length() {
+        let pts = [DVec2::new(1.0, 2.0), DVec2::new(1.0, 2.0)];
+        assert_eq!(point_along_path(&pts, 0.5), DVec2::new(1.0, 2.0));
+    }
+
+    #[test]
+    fn test_point_along_path_accumulated_fallback() {
+        // Exactly 1e-10 segment length passes the total_len check but fails
+        // the per-segment seg_len > 1e-10 guard, causing the loop to fall
+        // through to the last-point fallback.
+        let pts = [DVec2::new(0.0, 0.0), DVec2::new(1e-10, 0.0)];
+        let result = point_along_path(&pts, 0.5);
+        assert_eq!(result, *pts.last().unwrap());
+    }
+
+    #[test]
     fn test_precompute_massive_creates_splines() {
         let system = simple_system();
         let cache = EphemerisCache::precompute_massive(&system, 0.0, 86_400.0, 60.0);

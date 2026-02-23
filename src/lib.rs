@@ -212,7 +212,7 @@ pub mod test_support {
 
     // --- burn_optimizer ---
     pub use crate::burn_optimizer::{
-        run_optimizer, run_optimizer_debug, OptimizerConfig, OptimizerDebugInfo, OptimizerSolution,
+        run_optimizer, OptimizerConfig, OptimizerDebugInfo, OptimizerSolution,
     };
 }
 

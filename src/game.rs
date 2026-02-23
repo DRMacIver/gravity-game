@@ -1228,8 +1228,6 @@ impl Game {
                     ..
                 } = self.state
                 {
-                    let old_fuel = options.get(*selected).map_or(*fuel_slider, |o| o.fuel_required);
-
                     let ship_fuel = self.ship.fuel;
                     let new_options: Vec<TransferOption> = frontier_solutions
                         .into_iter()
@@ -1237,11 +1235,14 @@ impl Game {
                         .collect();
                     Self::merge_options(options, new_options);
 
+                    // Update fuel_min from cheapest option, but never move the
+                    // slider — it represents the user's chosen fuel budget.
                     let new_min = options.first().map_or(0.0, |o| o.fuel_required);
                     *fuel_min = new_min;
+                    // Re-clamp slider in case fuel_min changed
                     let lo = new_min.min(fuel_max);
                     let hi = new_min.max(fuel_max);
-                    *fuel_slider = old_fuel.clamp(lo, hi);
+                    *fuel_slider = fuel_slider.clamp(lo, hi);
                     *selected = Self::selected_for_budget(options, *fuel_slider);
                 }
             }
@@ -1263,20 +1264,15 @@ impl Game {
     /// from the recorded `arrival_pos`. This is a redundant teleport guard —
     /// DO NOT WEAKEN OR REMOVE.
     fn solution_to_option(sol: OptimizerSolution, ship_fuel: f64) -> TransferOption {
-        let n_main = sol.main_waypoints.len();
-        let total_waypoints = n_main + sol.finishing.waypoints.len();
-        let finishing_burn_frac =
-            if total_waypoints > 0 { n_main as f64 / total_waypoints as f64 } else { 1.0 };
-
         // Compute burn markers from burn plan timing + main waypoints.
         // Each burn fires at cumulative wait time; interpolate into waypoints.
         let burn_markers = Self::burn_plan_to_markers(&sol.burn_plan, &sol.main_waypoints);
 
-        // Build combined trajectory: main waypoints + finishing waypoints
-        let mut all_waypoints = sol.main_waypoints;
-        all_waypoints.extend_from_slice(&sol.finishing.waypoints);
+        // Build trajectory from main waypoints (burn + coast are merged).
+        // No separate finishing phase — the optimizer finds exact endpoints.
+        let arrival_pos = sol.main_waypoints.last().copied().unwrap_or(DVec2::ZERO);
         let trajectory =
-            crate::transfer::Trajectory::from_waypoints(all_waypoints, sol.travel_time);
+            crate::transfer::Trajectory::from_waypoints(sol.main_waypoints, sol.travel_time);
 
         TransferOption {
             label: String::new(),
@@ -1288,14 +1284,14 @@ impl Game {
             trajectory,
             departure_vel: sol.departure_vel,
             orbital_vel: DVec2::ZERO,
-            arrival_pos: sol.finishing.waypoints.last().copied().unwrap_or(DVec2::ZERO),
+            arrival_pos,
             via_bodies: vec![],
             burns: burn_markers,
             fuel_per_burn: vec![],
             burn_fractions: vec![],
             correction_steps: vec![],
-            finishing_waypoints: sol.finishing.waypoints,
-            finishing_burn_frac,
+            finishing_waypoints: vec![],
+            finishing_burn_frac: 1.0,
         }
     }
 
@@ -1565,6 +1561,17 @@ mod tests {
         assert!(drag.is_double_click((100.0, 100.0)));
         // But the old position is no longer a double click
         assert!(!drag.is_double_click((10.0, 10.0)));
+    }
+
+    // === burn_plan_to_markers ===
+
+    #[test]
+    fn burn_plan_to_markers_empty_burns() {
+        let plan =
+            crate::burn_optimizer::BurnPlan { burns: vec![], waits: vec![], total_time: 0.0 };
+        let waypoints = vec![DVec2::ZERO, DVec2::new(1e10, 0.0)];
+        let markers = Game::burn_plan_to_markers(&plan, &waypoints);
+        assert!(markers.is_empty());
     }
 
     // === CameraFollow ===
@@ -2090,10 +2097,10 @@ mod tests {
             finishing: FinishingBurn {
                 fuel_cost: 10.0,
                 delta_v: 50.0,
-                waypoints: vec![DVec2::X, DVec2::Y],
+                waypoints: vec![],
                 duration: 3600.0,
             },
-            main_waypoints: vec![DVec2::ZERO, DVec2::X],
+            main_waypoints: vec![DVec2::ZERO, DVec2::X, DVec2::Y],
             total_fuel: 60.0,
             travel_time: 90000.0,
             departure_vel: DVec2::new(100.0, 0.0),
@@ -2108,7 +2115,57 @@ mod tests {
         g.poll_optimizer_worker();
         if let GameState::TransferSelect { ref options, .. } = g.state {
             assert_eq!(options.len(), 1);
-            assert!(!options[0].finishing_waypoints.is_empty());
+            // Coast waypoints are merged into main_waypoints — no separate
+            // finishing_waypoints in the new optimizer.
+            assert!(options[0].finishing_waypoints.is_empty());
+            // Main trajectory should include burn + coast waypoints
+            assert!(options[0].trajectory.waypoints().len() >= 3);
+        } else {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn poll_optimizer_preserves_slider_position() {
+        use crate::burn_optimizer::{BurnPlan, FinishingBurn, OptPhase, OptimizerSolution};
+        let mut g = test_game();
+        g.state = GameState::TransferSelect {
+            to: 1,
+            options: vec![],
+            selected: 0,
+            computed_at: 0.0,
+            fuel_slider: 500.0, // User has dragged slider to 500
+            fuel_min: 0.0,
+            fuel_max: g.ship.fuel,
+        };
+        let sol = OptimizerSolution {
+            burn_plan: BurnPlan {
+                burns: vec![DVec2::new(100.0, 0.0)],
+                waits: vec![86400.0],
+                total_time: 86400.0,
+            },
+            finishing: FinishingBurn {
+                fuel_cost: 10.0,
+                delta_v: 50.0,
+                waypoints: vec![],
+                duration: 3600.0,
+            },
+            main_waypoints: vec![DVec2::ZERO, DVec2::X, DVec2::Y],
+            total_fuel: 60.0,
+            travel_time: 90000.0,
+            departure_vel: DVec2::new(100.0, 0.0),
+            phase: OptPhase::Initial,
+            is_exploration: false,
+        };
+        g.optimizer_worker =
+            Some(crate::worker::ProgressiveWorker::spawn(move |_cancel, sender| {
+                let _ = sender.send(sol);
+            }));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        g.poll_optimizer_worker();
+        // Slider should stay at 500, not snap to the option's fuel_required (60)
+        if let GameState::TransferSelect { fuel_slider, .. } = g.state {
+            assert!((fuel_slider - 500.0).abs() < 1.0, "slider moved from 500 to {fuel_slider}");
         } else {
             unreachable!()
         }
