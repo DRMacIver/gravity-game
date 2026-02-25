@@ -1728,4 +1728,30 @@ mod tests {
         let initial_dist = (pos - target_pos).length();
         assert!(final_dist < initial_dist);
     }
+
+    #[test]
+    fn test_propagate_with_burns_remaining_at_end() {
+        // A burn scheduled just past t_end (beyond the 0.5s burn-check window)
+        // isn't applied by the integration loop.  The "remaining burns" fallback
+        // at the end of propagate_with_burns should catch it.
+        let system = SolarSystem::generate_simple();
+        let cache = EphemerisCache::precompute(&system, 0.0, 2.0 * 365.25 * 86400.0, 86400.0);
+        let pos = DVec2::new(AU, 0.0);
+        let vel = DVec2::new(0.0, 29_000.0);
+        let t_end = 86400.0;
+        let base_dt = 600.0;
+
+        // Burn 1 second past t_end — just outside the loop's burn-check window
+        let burns = vec![(t_end + 1.0, DVec2::new(100.0, 0.0))];
+        let (_, end_vel, _) = cache.propagate_with_burns(pos, vel, &burns, 0.0, t_end, base_dt);
+
+        // Same propagation without the burn
+        let no_burns: Vec<(f64, DVec2)> = vec![];
+        let (_, end_vel_no, _) =
+            cache.propagate_with_burns(pos, vel, &no_burns, 0.0, t_end, base_dt);
+
+        // The burn should have been applied by the remaining-burns fallback
+        let diff = (end_vel - end_vel_no).length();
+        assert!(diff > 90.0, "remaining burn not applied: diff={diff}");
+    }
 }

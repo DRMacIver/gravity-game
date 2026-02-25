@@ -34,11 +34,7 @@ fn main() {
     let from_vel = cache.body_state_at(from_idx, game.time).1;
 
     // Reduced config for faster iteration (but enough rounds to converge)
-    let config = OptimizerConfig {
-        num_seeds: 2,
-        gamma_lambda_rounds: 30,
-        ..OptimizerConfig::default_config()
-    };
+    let config = OptimizerConfig { gamma_lambda_rounds: 30, ..OptimizerConfig::default_config() };
 
     let au = 1.496e11_f64;
     let ship = &game.ship;
@@ -76,12 +72,8 @@ fn main() {
         (cache.t_end() - game.time) / 86400.0
     );
     println!(
-        "config: max_burns={} num_seeds={} brent_iters={} bobyqa_evals={} rounds={}",
-        config.max_burns,
-        config.num_seeds,
-        config.brent_max_iters,
-        config.bobyqa_maxeval,
-        config.gamma_lambda_rounds,
+        "config: max_burns={} brent_iters={} bobyqa_evals={} rounds={}",
+        config.max_burns, config.brent_max_iters, config.bobyqa_maxeval, config.gamma_lambda_rounds,
     );
 
     println!("\n--- HIERARCHICAL OPTIMIZER ---");
