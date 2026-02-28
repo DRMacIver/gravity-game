@@ -2,13 +2,14 @@
 //!
 //! Measures time-to-first-solution, frontier population rate, and total time.
 //! Usage: `cargo run --release --bin bench_navcomputer`
+//! Single scenario: `cargo run --release --bin bench_navcomputer -- 0`
 
 use std::sync::mpsc;
 use std::time::Instant;
 
 use gravity_game::test_support::{
     run_optimizer, scenarios, CancelToken, EphemerisCache, OptimizerConfig, OptimizerSolution,
-    TimelineExtension,
+    PlannerConfig, TimelineExtension,
 };
 
 /// Benchmark results for a single scenario.
@@ -50,9 +51,7 @@ fn run_benchmark(scenario_idx: usize) -> BenchResult {
     let t_total = Instant::now();
     let t_cache = Instant::now();
 
-    // Replicate the real pipeline: get massive data, extend if needed, build cache
-    let planner_config = gravity_game::test_support::PlannerConfig::default()
-        .for_transfer(&game.system, from_idx, to_idx);
+    let planner_config = PlannerConfig::default().for_transfer(&game.system, from_idx, to_idx);
     let needed_end = game.time + planner_config.horizon;
     let timeline_end = game.timeline.end_time();
     let extension_needed = (needed_end - timeline_end).max(0.0);
@@ -98,13 +97,12 @@ fn run_benchmark(scenario_idx: usize) -> BenchResult {
         );
     });
 
-    // Collect solutions with timestamps
     let mut frontier_solutions: Vec<(f64, OptimizerSolution)> = vec![];
     let mut first_explore_ms = None;
     let mut first_frontier_ms = None;
     let mut n_exploration = 0_usize;
     let mut frontier_milestones = vec![];
-    let milestone_targets = [1, 3, 5, 10, 20, 50];
+    let milestone_targets = [1, 3, 5, 10, 15, 20, 30, 50];
     let mut next_milestone = 0;
 
     loop {
@@ -122,7 +120,6 @@ fn run_benchmark(scenario_idx: usize) -> BenchResult {
                     }
                     frontier_solutions.push((elapsed_ms, sol));
 
-                    // Check milestones
                     while next_milestone < milestone_targets.len()
                         && frontier_solutions.len() >= milestone_targets[next_milestone]
                     {
@@ -193,64 +190,62 @@ fn run_benchmark(scenario_idx: usize) -> BenchResult {
     }
 }
 
+fn print_result(result: &BenchResult) {
+    println!("--- {} ---", result.scenario_name);
+    println!("  Cache build:     {:>8.0} ms", result.cache_build_ms);
+    println!(
+        "  First explore:   {:>8} ms",
+        result
+            .first_explore_ms
+            .map_or("N/A".to_string(), |t| format!("{t:.0}"))
+    );
+    println!(
+        "  First frontier:  {:>8} ms",
+        result
+            .first_frontier_ms
+            .map_or("N/A".to_string(), |t| format!("{t:.0}"))
+    );
+    println!("  Total time:      {:>8.0} ms", result.total_ms);
+    println!(
+        "  Solutions:       {} frontier, {} exploration",
+        result.n_frontier, result.n_exploration
+    );
+    if let Some((min, max)) = result.frontier_fuel_range {
+        println!("  Fuel range:      {min:.1} - {max:.1} kg");
+    }
+    if let Some((min, max)) = result.frontier_time_range {
+        println!(
+            "  Time range:      {:.1} - {:.1} days",
+            min / 86400.0,
+            max / 86400.0
+        );
+    }
+    for (n, ms) in &result.frontier_milestones {
+        println!("  {n:>3} solutions at: {:>8.0} ms", ms);
+    }
+    let pass = result.total_ms < 30_000.0 && result.n_frontier >= 5;
+    println!(
+        "  Status: {}",
+        if pass { "PASS (<30s)" } else { "FAIL (>30s)" }
+    );
+    println!();
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let scenario_count = scenarios().len();
+
     println!("=== NAVCOMPUTER PIPELINE BENCHMARK ===\n");
 
-    let scenario_count = scenarios().len();
-    for i in 0..scenario_count {
-        let result = run_benchmark(i);
-        println!("--- {} ---", result.scenario_name);
-        println!("  Cache build:     {:>8.0} ms", result.cache_build_ms);
-        println!(
-            "  First explore:   {:>8} ms",
-            result
-                .first_explore_ms
-                .map_or("N/A".to_string(), |t| format!("{t:.0}"))
-        );
-        println!(
-            "  First frontier:  {:>8} ms",
-            result
-                .first_frontier_ms
-                .map_or("N/A".to_string(), |t| format!("{t:.0}"))
-        );
-        println!("  Total time:      {:>8.0} ms", result.total_ms);
-        println!(
-            "  Solutions:       {} frontier, {} exploration",
-            result.n_frontier, result.n_exploration
-        );
-        if let Some((min, max)) = result.frontier_fuel_range {
-            println!("  Fuel range:      {min:.1} - {max:.1} kg");
-        }
-        if let Some((min, max)) = result.frontier_time_range {
-            println!(
-                "  Time range:      {:.1} - {:.1} days",
-                min / 86400.0,
-                max / 86400.0
-            );
-        }
-        for (n, ms) in &result.frontier_milestones {
-            println!("  {n:>3} solutions at: {:>8.0} ms", ms);
-        }
-        println!();
-    }
-
-    // Summary
-    println!("=== SUMMARY ===");
-    let all_pass = true; // Will check below
-    for i in 0..scenario_count {
-        let result = run_benchmark(i);
-        let pass = result.total_ms < 30_000.0 && result.n_frontier >= 5;
-        let status = if pass { "PASS" } else { "FAIL" };
-        println!(
-            "  [{status}] {}: {:.1}s, {} frontier pts, first at {:.1}s",
-            result.scenario_name,
-            result.total_ms / 1000.0,
-            result.n_frontier,
-            result.first_frontier_ms.unwrap_or(0.0) / 1000.0,
-        );
-        if !pass {
-            // Don't shadow all_pass as a let binding; we just print
-            let _ = all_pass;
+    if let Some(idx_str) = args.get(1) {
+        let idx: usize = idx_str.parse().expect("invalid scenario index");
+        assert!(idx < scenario_count, "scenario index out of range");
+        let result = run_benchmark(idx);
+        print_result(&result);
+    } else {
+        for i in 0..scenario_count {
+            let result = run_benchmark(i);
+            print_result(&result);
         }
     }
 }

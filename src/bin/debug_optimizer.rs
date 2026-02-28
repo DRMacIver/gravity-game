@@ -81,30 +81,67 @@ fn main() {
     let cancel = CancelToken::new_for_test();
     let (sender, rx) = mpsc::channel();
     let (debug_tx, debug_rx) = mpsc::channel();
-    run_optimizer(
-        &cache,
-        &game.system,
-        ship,
-        from_pos,
-        from_vel,
-        to_idx,
-        game.time,
-        &config,
-        &cancel,
-        &sender,
-        &debug_tx,
-    );
-    println!("Optimizer took {:.1}s", t0.elapsed().as_secs_f64());
 
-    // Drain results
+    // Run optimizer on background thread so we can time solution arrivals
+    let system_clone = game.system.clone();
+    let ship_clone = ship.clone();
+    let handle = std::thread::spawn(move || {
+        run_optimizer(
+            &cache,
+            &system_clone,
+            &ship_clone,
+            from_pos,
+            from_vel,
+            to_idx,
+            game.time,
+            &config,
+            &cancel,
+            &sender,
+            &debug_tx,
+        );
+    });
+
+    // Collect solutions with arrival timestamps
     let mut solutions = vec![];
-    while let Ok(sol) = rx.try_recv() {
-        solutions.push(sol);
-    }
     let mut debug_infos = vec![];
-    while let Ok(info) = debug_rx.try_recv() {
-        debug_infos.push(info);
+    let mut first_real_time = None;
+    let mut first_explore_time = None;
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_millis(10)) {
+            Ok(sol) => {
+                let elapsed = t0.elapsed().as_secs_f64();
+                if sol.is_exploration {
+                    if first_explore_time.is_none() {
+                        first_explore_time = Some(elapsed);
+                        println!("  First exploration at {elapsed:.3}s");
+                    }
+                } else if first_real_time.is_none() {
+                    first_real_time = Some(elapsed);
+                    println!("  First REAL solution at {elapsed:.3}s");
+                }
+                solutions.push(sol);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Also drain debug info
+                while let Ok(info) = debug_rx.try_recv() {
+                    debug_infos.push(info);
+                }
+                if handle.is_finished() {
+                    // Drain remaining
+                    while let Ok(sol) = rx.try_recv() {
+                        solutions.push(sol);
+                    }
+                    while let Ok(info) = debug_rx.try_recv() {
+                        debug_infos.push(info);
+                    }
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
     }
+    handle.join().unwrap();
+    println!("Optimizer took {:.1}s", t0.elapsed().as_secs_f64());
 
     println!("\nReceived {} solutions, {} debug updates", solutions.len(), debug_infos.len());
     for (i, info) in debug_infos.iter().enumerate() {

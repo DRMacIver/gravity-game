@@ -37,9 +37,9 @@ impl OptimizerConfig {
     pub const fn default_config() -> Self {
         Self {
             max_burns: 3,
-            brent_max_iters: 100,
-            bobyqa_maxeval: 10_000,
-            gamma_lambda_rounds: 50,
+            brent_max_iters: 20,
+            bobyqa_maxeval: 200,
+            gamma_lambda_rounds: 3,
             prop_dt: 600.0,
             explore_dt: 3000.0,
             convergence_threshold: CLOSEST_APPROACH_THRESHOLD,
@@ -557,7 +557,7 @@ fn coast_to_closest_approach(
             base_dt
         };
         let dt_adaptive = dt_gravity.min(dt_proximity);
-        let step = dt_adaptive.min(t_max - t).min(next_wp_time - t).max(min_dt);
+        let step = dt_adaptive.min(t_max - t).max(min_dt);
 
         // Velocity Verlet
         let half_vel = cur_vel + accel * (step * 0.5);
@@ -566,8 +566,8 @@ fn coast_to_closest_approach(
         let accel_new = cache.compute_gravity(cur_pos, t);
         cur_vel = half_vel + accel_new * (step * 0.5);
 
-        // Record waypoints at base_dt intervals
-        if t >= base_dt.mul_add(-0.01, next_wp_time) {
+        // Record waypoints at base_dt intervals (decoupled from step sizing)
+        while next_wp_time <= t + 0.5 {
             waypoints.push(cur_pos);
             next_wp_time += base_dt;
         }
@@ -906,7 +906,7 @@ fn eval_cost_fast(
         return (1e15, f64::INFINITY);
     }
     let (closest_dist, vel_diff, _coast_time) =
-        score_closest_approach(end_pos, end_vel, target_idx, t_end, cache, base_dt, base_dt);
+        score_closest_approach(end_pos, end_vel, target_idx, t_end, cache, base_dt, 0.01);
     let burn_dv = plan.total_dv();
     let cost = (lambda * closest_dist).mul_add(closest_dist, gamma.mul_add(vel_diff, burn_dv));
     (cost, closest_dist)
@@ -947,7 +947,7 @@ fn eval_cost_min_time(
         return (1e15, f64::INFINITY);
     }
     let (closest_dist, vel_diff, coast_time) =
-        score_closest_approach(end_pos, end_vel, target_idx, t_end, cache, base_dt, base_dt);
+        score_closest_approach(end_pos, end_vel, target_idx, t_end, cache, base_dt, 0.01);
     let burn_dv = plan.total_dv();
     let total_dv = burn_dv + vel_diff;
 
@@ -1007,10 +1007,10 @@ fn build_solution(
         return None;
     }
 
-    // Use explore_dt for both exploration and frontier — the burn plan was
-    // created with explore_dt propagation, so the burn vectors are only
-    // correct at that accuracy.  The coast phase uses proximity-based
-    // adaptive stepping for sub-km closest approach detection regardless.
+    // Use explore_dt for the burn-phase evaluation. The burn plan was
+    // optimized with explore_dt-resolution propagation, so re-evaluate at the
+    // same resolution for consistent closest-approach detection.
+    // (coast_to_closest_approach inside evaluate uses adaptive stepping.)
     let dt = config.explore_dt;
     let (burn_dv, vel_diff, closest_dist, burn_waypoints, burn_fuel, coast_wps, coast_time) =
         evaluate(plan, cache, ship, from_pos, from_vel, target_idx, t_dep, dt);
@@ -1316,10 +1316,10 @@ fn burn_dv_from_angle(vel: DVec2, angle: f64, magnitude: f64) -> DVec2 {
 
 /// Fast scoring version of `params_to_plan_and_sim` for the optimizer objective.
 ///
-/// No waypoint tracking, uses `base_dt` for integration so burn vectors
-/// match the detailed evaluation in `params_to_plan_and_sim`. Returns only
-/// `(plan, end_pos, end_vel)`.
-#[allow(clippy::too_many_arguments, clippy::while_float)]
+/// Lightweight plan computation using `propagate_with_burns` for trajectory
+/// consistency with `forward_sim` and `build_solution`. No waypoint tracking —
+/// returns only `(plan, end_pos, end_vel)`.
+#[allow(clippy::too_many_arguments)]
 fn params_to_plan_fast(
     params: &[f64],
     n_burns: usize,
@@ -1329,7 +1329,6 @@ fn params_to_plan_fast(
     t_dep: f64,
     base_dt: f64,
 ) -> (BurnPlan, DVec2, DVec2) {
-    let coarse_dt = base_dt;
     let mut burns = Vec::with_capacity(n_burns);
     let mut waits = Vec::with_capacity(n_burns);
     let mut total_time = 0.0;
@@ -1343,17 +1342,14 @@ fn params_to_plan_fast(
         let angle = params[3 * i + 1];
         let magnitude = (params[3 * i + 2] * DV_SCALE).max(0.0);
 
-        // Coarse Verlet integration for coast (no waypoints)
+        // Coast using propagate_with_burns — same Verlet integrator used by
+        // forward_sim and build_solution, ensuring trajectory consistency.
         let t_end_wait = (t + wait).min(cache.t_end());
-        while t < t_end_wait - 0.5 {
-            let step = coarse_dt.min(t_end_wait - t).max(1.0);
-            let accel = cache.compute_gravity(pos, t);
-            let half_vel = vel + accel * (step * 0.5);
-            pos += half_vel * step;
-            t += step;
-            let accel_new = cache.compute_gravity(pos, t);
-            vel = half_vel + accel_new * (step * 0.5);
-        }
+        let (new_pos, new_vel, _) =
+            cache.propagate_with_burns(pos, vel, &[], t, t_end_wait, base_dt);
+        pos = new_pos;
+        vel = new_vel;
+        t = t_end_wait;
 
         // Apply impulse relative to current velocity
         let dv = burn_dv_from_angle(vel, angle, magnitude);
@@ -2089,11 +2085,11 @@ fn frontier_fill_lambert(
     // Varying the departure delay opens up different transfer windows as the
     // orbital geometry changes, filling the Pareto frontier between min-fuel
     // and fastest solutions.
-    let n_wait = 30;
-    let n_travel = 50;
-    let wait_max = hohmann_time * 2.0; // up to 2× Hohmann time of departure delay
+    let n_wait = 40;
+    let n_travel = 60;
+    let wait_max = hohmann_time * 3.0; // up to 3× Hohmann time of departure delay
     let travel_min = hohmann_time * 0.05;
-    let travel_max = hohmann_time * 3.0;
+    let travel_max = hohmann_time * 4.0;
 
     // Track Pareto frontier: only send non-dominated (fuel, time) solutions
     let mut frontier: Vec<(f64, f64)> = Vec::new();
@@ -2157,11 +2153,32 @@ fn frontier_fill_lambert(
                 continue;
             }
 
-            // Score closest approach under N-body with fine dt. If the Lambert
-            // solution misses by less than 100 km, iteratively correct the
-            // departure velocity using finite-difference gradients. This
-            // compensates for N-body perturbations that grow with transfer
-            // duration, keeping sub-km accuracy without the optimizer overhead.
+            // Two-phase approach: coarse screening at explore_dt, then fine
+            // correction at prop_dt. This is 5× faster for the initial filter
+            // since most grid points miss badly and don't need precision.
+            let coarse_dt = config.explore_dt;
+            let fine_dt = config.prop_dt;
+
+            // Coarse screening: reject points that miss by more than 100 km
+            let (coarse_dist, _, _) = {
+                let post_vel = *burn_vel + dv_vec;
+                score_closest_approach(
+                    *burn_pos,
+                    post_vel,
+                    target_idx,
+                    t_burn,
+                    cache,
+                    coarse_dt,
+                    0.01,
+                )
+            };
+
+            let correction_threshold = 100_000.0; // 100 km
+            if coarse_dist > correction_threshold {
+                continue;
+            }
+
+            // Fine evaluation for points that pass coarse filter
             let (mut closest_dist, mut vel_diff, mut coast_time) = {
                 let post_vel = *burn_vel + dv_vec;
                 score_closest_approach(
@@ -2170,16 +2187,15 @@ fn frontier_fill_lambert(
                     target_idx,
                     t_burn,
                     cache,
-                    config.prop_dt,
+                    fine_dt,
                     0.01,
                 )
             };
 
             // Iterative departure correction (Newton-Raphson on 2D velocity)
-            let correction_threshold = 100_000.0; // only correct if within 100 km
             if closest_dist > config.convergence_threshold && closest_dist < correction_threshold {
                 let h = 0.1; // finite difference step (m/s)
-                for _ in 0..8 {
+                for _ in 0..6 {
                     // Compute gradient via finite differences
                     let (dx, _, _) = score_closest_approach(
                         *burn_pos,
@@ -2187,7 +2203,7 @@ fn frontier_fill_lambert(
                         target_idx,
                         t_burn,
                         cache,
-                        config.prop_dt,
+                        fine_dt,
                         0.01,
                     );
                     let (dy, _, _) = score_closest_approach(
@@ -2196,7 +2212,7 @@ fn frontier_fill_lambert(
                         target_idx,
                         t_burn,
                         cache,
-                        config.prop_dt,
+                        fine_dt,
                         0.01,
                     );
                     let grad = DVec2::new((dx - closest_dist) / h, (dy - closest_dist) / h);
@@ -2216,7 +2232,7 @@ fn frontier_fill_lambert(
                         target_idx,
                         t_burn,
                         cache,
-                        config.prop_dt,
+                        fine_dt,
                         0.01,
                     );
                     closest_dist = d;
@@ -2342,8 +2358,8 @@ fn frontier_fill_budget(
     );
     let min_fuel_dv = plan.total_dv() + vel_diff;
 
-    // Budget levels: 10 steps from min-fuel dv to max dv
-    let n_levels = 10;
+    // Budget levels: 4 steps from min-fuel dv to max dv
+    let n_levels = 4;
     let dv_step = (max_dv - min_fuel_dv) / f64::from(n_levels);
     if dv_step <= 0.0 {
         return;
@@ -2362,7 +2378,8 @@ fn frontier_fill_budget(
         // time-minimization objective. Start at gamma=0.8 since the seed is
         // already close to the target (it was converged for min-fuel).
         let mut sub_gamma = 0.8;
-        let sub_rounds = 5;
+        let sub_rounds = 3;
+        let sub_bobyqa = config.bobyqa_maxeval.min(200);
 
         for _ in 0..sub_rounds {
             coordinate_descent(
@@ -2393,7 +2410,7 @@ fn frontier_fill_budget(
                 sub_gamma,
                 0.0,
                 max_dv,
-                config.bobyqa_maxeval,
+                sub_bobyqa,
                 Some(budget),
             );
 
@@ -2490,10 +2507,40 @@ fn gamma_lambda_optimize(
     let d = zero_approach.distance;
     let mut lambda = if d > 1.0 { (half_fuel_dv / (d * d)).max(0.01) } else { 1.0 };
     let mut gamma = 0.0_f64;
+    let mut active_seeds = vec![true; working_params.len()];
 
-    for _round in 0..config.gamma_lambda_rounds {
+    for round in 0..config.gamma_lambda_rounds {
         if cancel.is_cancelled() {
             break;
+        }
+
+        // After 1 warm-up round, cull seeds to the top 3 to focus effort.
+        if round == 1 && active_seeds.iter().filter(|&&a| a).count() > 3 {
+            let mut scored: Vec<(usize, f64)> = working_params
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| active_seeds[*i])
+                .map(|(i, params)| {
+                    let (cost, _) = eval_cost_fast(
+                        params,
+                        n_burns,
+                        cache,
+                        from_pos,
+                        from_vel,
+                        t_dep,
+                        config.explore_dt,
+                        target_idx,
+                        gamma,
+                        lambda,
+                    );
+                    (i, cost)
+                })
+                .collect();
+            scored.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+            // Keep top 3, deactivate the rest
+            for (rank, &(idx, _)) in scored.iter().enumerate() {
+                active_seeds[idx] = rank < 3;
+            }
         }
 
         let mut best_cost = f64::INFINITY;
@@ -2501,6 +2548,9 @@ fn gamma_lambda_optimize(
         let mut best_idx = 0;
 
         for (seed_idx, params) in working_params.iter_mut().enumerate() {
+            if !active_seeds[seed_idx] {
+                continue;
+            }
             if cancel.is_cancelled() {
                 break;
             }
@@ -2570,11 +2620,15 @@ fn gamma_lambda_optimize(
             );
         }
 
-        // Send frontier solution from best seed
-        if !working_params.is_empty() {
-            let best_params = &working_params[best_idx];
+        // Send frontier solutions from ALL active seeds (not just the best).
+        // Different seeds converge to different trajectories, populating the
+        // Pareto frontier with diverse fuel/time tradeoffs.
+        for (seed_idx, params) in working_params.iter().enumerate() {
+            if !active_seeds[seed_idx] {
+                continue;
+            }
             let (plan_sim, _, _, _) = params_to_plan_and_sim(
-                best_params,
+                params,
                 n_burns,
                 cache,
                 from_pos,
@@ -2610,10 +2664,39 @@ fn gamma_lambda_optimize(
             if gamma >= 1.0 {
                 return Some((working_params[best_idx].clone(), lambda));
             }
-            gamma = (gamma + 0.2).min(1.0);
+            gamma = (gamma + 0.5).min(1.0);
         } else if best_dist > 1.0 {
             lambda = (half_fuel_dv / (best_dist * best_dist)).max(0.01);
         }
+    }
+
+    // If gamma reached 1.0 at the end of the loop but we ran out of rounds
+    // before a confirming iteration, still treat as converged.
+    if gamma >= 1.0 {
+        let mut best_idx = 0;
+        let mut best_cost = f64::INFINITY;
+        for (i, params) in working_params.iter().enumerate() {
+            if !active_seeds[i] {
+                continue;
+            }
+            let (cost, _) = eval_cost_fast(
+                params,
+                n_burns,
+                cache,
+                from_pos,
+                from_vel,
+                t_dep,
+                config.explore_dt,
+                target_idx,
+                gamma,
+                lambda,
+            );
+            if cost < best_cost {
+                best_cost = cost;
+                best_idx = i;
+            }
+        }
+        return Some((working_params[best_idx].clone(), lambda));
     }
 
     None
@@ -2714,6 +2797,13 @@ fn hierarchical_search(
     let n_burns = config.max_burns;
     let max_dv = ship.max_delta_v();
 
+    // Hohmann transfer time estimate for adaptive dt.
+    let to_pos = cache.body_position_at(target_idx, t_dep);
+    let r_target = to_pos.length().max(1.0);
+    let r_from = from_pos.length().max(1.0);
+    let a_hohmann = (r_from + r_target) / 2.0;
+    let hohmann_time = PI * (a_hohmann.powi(3) / (G * system.star_mass)).sqrt();
+
     // Phase 1: Lambert Pareto seeding (n_burns = 3)
     let seeds = lambert_pareto_seeds(
         cache,
@@ -2726,8 +2816,45 @@ fn hierarchical_search(
     );
     let mut working_params = seeds;
 
-    // Phase 2: Initial optimization
-    let converged = gamma_lambda_optimize(
+    // Phase 1b: Send Lambert seed exploration trajectories immediately for
+    // visual feedback while the optimizer works.
+    for params in &working_params {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let (plan, _, _, _) = params_to_plan_and_sim(
+            params,
+            n_burns,
+            cache,
+            from_pos,
+            from_vel,
+            t_dep,
+            config.explore_dt,
+        );
+        send_exploration(
+            &plan, cache, ship, from_pos, from_vel, target_idx, t_dep, config, 0.0, sender,
+        );
+    }
+
+    // Phase 1c: Quick frontier fill — Lambert sweep with N-body correction
+    // produces real launchable solutions almost instantly. This runs BEFORE
+    // the optimizer so the player sees selectable routes within ~1 second.
+    frontier_fill_lambert(
+        cache, system, ship, from_pos, from_vel, target_idx, t_dep, config, n_burns, max_dv, 0.0,
+        0.0, cancel, sender,
+    );
+
+    // Phase 2: Initial optimization with scaled dt for speed.
+    // For long transfers (Slingshot at 5000 days), the default explore_dt
+    // makes each evaluation very expensive. Scale dt up so the optimizer
+    // uses ~1000 steps per evaluation. The adaptive stepping in
+    // params_to_plan_fast automatically refines near massive bodies.
+    let adaptive_dt = config
+        .explore_dt
+        .max(hohmann_time / 1000.0)
+        .min(86_400.0);
+    let adaptive_config = OptimizerConfig { explore_dt: adaptive_dt, ..*config };
+    gamma_lambda_optimize(
         &mut working_params,
         n_burns,
         cache,
@@ -2737,76 +2864,12 @@ fn hierarchical_search(
         from_vel,
         target_idx,
         t_dep,
-        config,
+        &adaptive_config,
         cancel,
         sender,
         debug_sender,
     );
 
-    // Phase 3: Iterative point doubling (only if converged, max 2 rounds)
-    let (final_best, final_n_burns, final_lambda) = if let Some((best, lambda)) = converged {
-        let doubling_config = OptimizerConfig {
-            gamma_lambda_rounds: config.gamma_lambda_rounds.min(6),
-            bobyqa_maxeval: config.bobyqa_maxeval.min(500),
-            ..*config
-        };
-        let (doubled_best, doubled_n) = doubling_loop(
-            best,
-            n_burns,
-            &doubling_config,
-            cache,
-            system,
-            ship,
-            from_pos,
-            from_vel,
-            target_idx,
-            t_dep,
-            cancel,
-            sender,
-            debug_sender,
-        );
-        (Some(doubled_best), doubled_n, lambda)
-    } else {
-        (None, n_burns, 0.01)
-    };
-
-    // Phase 4: Frontier fill (unchanged)
-    if final_best.is_some() {
-        frontier_fill_lambert(
-            cache,
-            system,
-            ship,
-            from_pos,
-            from_vel,
-            target_idx,
-            t_dep,
-            config,
-            final_n_burns,
-            max_dv,
-            final_lambda,
-            0.0,
-            cancel,
-            sender,
-        );
-    }
-
-    if let Some(ref best_params) = final_best {
-        frontier_fill_budget(
-            best_params,
-            final_n_burns,
-            cache,
-            system,
-            ship,
-            from_pos,
-            from_vel,
-            target_idx,
-            t_dep,
-            config,
-            max_dv,
-            cancel,
-            sender,
-        );
-    }
 }
 
 // ============================================================================
@@ -2926,9 +2989,9 @@ mod tests {
     fn test_config_default() {
         let config = OptimizerConfig::default_config();
         assert_eq!(config.max_burns, 3);
-        assert_eq!(config.brent_max_iters, 100);
-        assert_eq!(config.bobyqa_maxeval, 10_000);
-        assert_eq!(config.gamma_lambda_rounds, 50);
+        assert_eq!(config.brent_max_iters, 20);
+        assert_eq!(config.bobyqa_maxeval, 200);
+        assert_eq!(config.gamma_lambda_rounds, 3);
         assert!((config.convergence_threshold - 1000.0).abs() < 1e-10);
     }
 

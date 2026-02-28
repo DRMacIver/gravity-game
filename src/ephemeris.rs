@@ -346,25 +346,31 @@ impl EphemerisCache {
             burn_idx += 1;
         }
 
-        while t < base_dt.mul_add(-0.01, t_end) {
+        while t < t_end - 0.5 {
             // Compute gravity for both adaptive step sizing and Verlet
             let accel = self.compute_gravity(cur_pos, t);
 
-            // Adaptive step: keep positional error a*dt^2 small relative to
-            // distance from the star.  Only activates near deep gravity wells
-            // (e.g. < 0.01 AU from star); at 1 AU the adaptive dt is ~500 ks
-            // so base_dt always wins for normal transfers.
+            // Adaptive step: limit fractional velocity change per step so that
+            // trajectories near massive bodies (where |a| is large) automatically
+            // use small steps for accuracy. At 1 AU in a star-only field,
+            // v~30km/s and a~6e-3 gives dt~50ks — base_dt always wins.
             let a_mag = accel.length();
-            let r = cur_pos.length().max(1.0);
-            let dt_adaptive =
-                if a_mag > 0.0 { (0.01 * r / a_mag).sqrt().clamp(10.0, base_dt) } else { base_dt };
-            // Align step to hit burn times, waypoint times, and t_end exactly
+            let v_mag = cur_vel.length().max(100.0);
+            let dt_adaptive = if a_mag > 1e-20 {
+                (0.01 * v_mag / a_mag).clamp(10.0, base_dt)
+            } else {
+                base_dt
+            };
+            // Align step to hit burn times and t_end exactly.
+            // Waypoint recording is decoupled from step sizing so that
+            // calling this function once with all burns produces the same
+            // physics as calling it separately per coast segment.
             let dt_burn = if burn_idx < burns.len() {
                 (burns[burn_idx].0 - t).max(0.0)
             } else {
                 f64::INFINITY
             };
-            let step = dt_adaptive.min(t_end - t).min(next_wp_time - t).min(dt_burn).max(0.01);
+            let step = dt_adaptive.min(t_end - t).min(dt_burn).max(0.01);
 
             // Velocity Verlet (reuse accel from above for first half-step)
             let half_vel = cur_vel + accel * (step * 0.5);
@@ -379,8 +385,8 @@ impl EphemerisCache {
                 burn_idx += 1;
             }
 
-            // Record waypoints at base_dt intervals (same count as before)
-            if t >= base_dt.mul_add(-0.01, next_wp_time) {
+            // Record waypoints at base_dt intervals (decoupled from step sizing)
+            while next_wp_time <= t + 0.5 {
                 waypoints.push(cur_pos);
                 next_wp_time += base_dt;
             }
@@ -426,7 +432,7 @@ impl EphemerisCache {
         waypoints.push(cur_pos);
         let mut next_wp_time = t_start + base_dt;
 
-        while t < base_dt.mul_add(-0.01, t_end) {
+        while t < t_end - 0.5 {
             // Gravity + pursuit thrust
             let gravity = self.compute_gravity(cur_pos, t);
             let target_pos = self.body_position_at(target_idx, t);
@@ -491,7 +497,7 @@ impl EphemerisCache {
         waypoints.push(cur_pos);
         let mut next_wp_time = t_start + base_dt;
 
-        while t < base_dt.mul_add(-0.01, t_end) {
+        while t < t_end - 0.5 {
             let frac = ((t - t_start) / duration).clamp(0.0, 1.0);
             // Look ahead slightly on the path for smoother guidance
             let look_ahead = (frac + 0.05).min(1.0);
