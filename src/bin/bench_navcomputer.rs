@@ -125,8 +125,7 @@ fn run_benchmark(scenario_idx: usize) -> BenchResult {
                     while next_milestone < milestone_targets.len()
                         && frontier_solutions.len() >= milestone_targets[next_milestone]
                     {
-                        frontier_milestones
-                            .push((milestone_targets[next_milestone], elapsed_ms));
+                        frontier_milestones.push((milestone_targets[next_milestone], elapsed_ms));
                         next_milestone += 1;
                     }
                 }
@@ -153,36 +152,26 @@ fn run_benchmark(scenario_idx: usize) -> BenchResult {
     let frontier_fuel_range = if frontier_solutions.is_empty() {
         None
     } else {
-        let min = frontier_solutions
-            .iter()
-            .map(|(_, s)| s.total_fuel)
-            .fold(f64::INFINITY, f64::min);
-        let max = frontier_solutions
-            .iter()
-            .map(|(_, s)| s.total_fuel)
-            .fold(f64::NEG_INFINITY, f64::max);
+        let min =
+            frontier_solutions.iter().map(|(_, s)| s.total_fuel).fold(f64::INFINITY, f64::min);
+        let max =
+            frontier_solutions.iter().map(|(_, s)| s.total_fuel).fold(f64::NEG_INFINITY, f64::max);
         Some((min, max))
     };
 
     let frontier_time_range = if frontier_solutions.is_empty() {
         None
     } else {
-        let min = frontier_solutions
-            .iter()
-            .map(|(_, s)| s.travel_time)
-            .fold(f64::INFINITY, f64::min);
-        let max = frontier_solutions
-            .iter()
-            .map(|(_, s)| s.travel_time)
-            .fold(f64::NEG_INFINITY, f64::max);
+        let min =
+            frontier_solutions.iter().map(|(_, s)| s.travel_time).fold(f64::INFINITY, f64::min);
+        let max =
+            frontier_solutions.iter().map(|(_, s)| s.travel_time).fold(f64::NEG_INFINITY, f64::max);
         Some((min, max))
     };
 
     // Extract and sort frontier points by fuel
-    let mut frontier_points: Vec<(f64, f64)> = frontier_solutions
-        .iter()
-        .map(|(_, s)| (s.total_fuel, s.travel_time / 86400.0))
-        .collect();
+    let mut frontier_points: Vec<(f64, f64)> =
+        frontier_solutions.iter().map(|(_, s)| (s.total_fuel, s.travel_time / 86400.0)).collect();
     frontier_points.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
 
     BenchResult {
@@ -205,15 +194,11 @@ fn print_result(result: &BenchResult) {
     println!("  Cache build:     {:>8.0} ms", result.cache_build_ms);
     println!(
         "  First explore:   {:>8} ms",
-        result
-            .first_explore_ms
-            .map_or_else(|| "N/A".to_string(), |t| format!("{t:.0}"))
+        result.first_explore_ms.map_or_else(|| "N/A".to_string(), |t| format!("{t:.0}"))
     );
     println!(
         "  First frontier:  {:>8} ms",
-        result
-            .first_frontier_ms
-            .map_or_else(|| "N/A".to_string(), |t| format!("{t:.0}"))
+        result.first_frontier_ms.map_or_else(|| "N/A".to_string(), |t| format!("{t:.0}"))
     );
     println!("  Total time:      {:>8.0} ms", result.total_ms);
     println!(
@@ -224,11 +209,7 @@ fn print_result(result: &BenchResult) {
         println!("  Fuel range:      {min:.1} - {max:.1} kg");
     }
     if let Some((min, max)) = result.frontier_time_range {
-        println!(
-            "  Time range:      {:.1} - {:.1} days",
-            min / 86400.0,
-            max / 86400.0
-        );
+        println!("  Time range:      {:.1} - {:.1} days", min / 86400.0, max / 86400.0);
     }
     for (n, ms) in &result.frontier_milestones {
         println!("  {n:>3} solutions at: {ms:>8.0} ms");
@@ -241,10 +222,7 @@ fn print_result(result: &BenchResult) {
         }
     }
     let pass = result.total_ms < 30_000.0 && result.n_frontier >= 5;
-    println!(
-        "  Status: {}",
-        if pass { "PASS (<30s)" } else { "FAIL (>30s)" }
-    );
+    println!("  Status: {}", if pass { "PASS (<30s)" } else { "FAIL (>30s)" });
     println!();
 }
 

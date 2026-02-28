@@ -356,11 +356,8 @@ impl EphemerisCache {
             // v~30km/s and a~6e-3 gives dt~50ks — base_dt always wins.
             let a_mag = accel.length();
             let v_mag = cur_vel.length().max(100.0);
-            let dt_adaptive = if a_mag > 1e-20 {
-                (0.01 * v_mag / a_mag).clamp(10.0, base_dt)
-            } else {
-                base_dt
-            };
+            let dt_adaptive =
+                if a_mag > 1e-20 { (0.01 * v_mag / a_mag).clamp(10.0, base_dt) } else { base_dt };
             // Align step to hit burn times and t_end exactly.
             // Waypoint recording is decoupled from step sizing so that
             // calling this function once with all burns produces the same

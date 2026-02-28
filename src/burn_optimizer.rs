@@ -2164,13 +2164,7 @@ fn frontier_fill_lambert(
             let (coarse_dist, _, _) = {
                 let post_vel = *burn_vel + dv_vec;
                 score_closest_approach(
-                    *burn_pos,
-                    post_vel,
-                    target_idx,
-                    t_burn,
-                    cache,
-                    coarse_dt,
-                    0.01,
+                    *burn_pos, post_vel, target_idx, t_burn, cache, coarse_dt, 0.01,
                 )
             };
 
@@ -2183,13 +2177,7 @@ fn frontier_fill_lambert(
             let (mut closest_dist, mut vel_diff, mut coast_time) = {
                 let post_vel = *burn_vel + dv_vec;
                 score_closest_approach(
-                    *burn_pos,
-                    post_vel,
-                    target_idx,
-                    t_burn,
-                    cache,
-                    fine_dt,
-                    0.01,
+                    *burn_pos, post_vel, target_idx, t_burn, cache, fine_dt, 0.01,
                 )
             };
 
@@ -2548,9 +2536,8 @@ fn gamma_lambda_optimize(
         let mut best_idx = 0;
 
         // Optimize all active seeds in parallel for ~3x speedup
-        let active_indices: Vec<usize> = (0..working_params.len())
-            .filter(|&i| active_seeds[i])
-            .collect();
+        let active_indices: Vec<usize> =
+            (0..working_params.len()).filter(|&i| active_seeds[i]).collect();
 
         // Collect handles BEFORE joining: spawns all threads for true
         // parallelism (clippy suggests chaining, but that would be sequential).
@@ -2563,24 +2550,60 @@ fn gamma_lambda_optimize(
                     s.spawn(move || {
                         if cancel.is_cancelled() {
                             let (cost, dist) = eval_cost_fast(
-                                &params, n_burns, cache, from_pos, from_vel, t_dep,
-                                config.explore_dt, target_idx, gamma, lambda,
+                                &params,
+                                n_burns,
+                                cache,
+                                from_pos,
+                                from_vel,
+                                t_dep,
+                                config.explore_dt,
+                                target_idx,
+                                gamma,
+                                lambda,
                             );
                             return (seed_idx, params, cost, dist);
                         }
                         coordinate_descent(
-                            &mut params, n_burns, cache, from_pos, from_vel, t_dep,
-                            config.explore_dt, target_idx, gamma, lambda, max_dv,
-                            config.brent_max_iters, None,
+                            &mut params,
+                            n_burns,
+                            cache,
+                            from_pos,
+                            from_vel,
+                            t_dep,
+                            config.explore_dt,
+                            target_idx,
+                            gamma,
+                            lambda,
+                            max_dv,
+                            config.brent_max_iters,
+                            None,
                         );
                         bobyqa_refine(
-                            &mut params, n_burns, cache, from_pos, from_vel, t_dep,
-                            config.explore_dt, target_idx, gamma, lambda, max_dv,
-                            config.bobyqa_maxeval, None,
+                            &mut params,
+                            n_burns,
+                            cache,
+                            from_pos,
+                            from_vel,
+                            t_dep,
+                            config.explore_dt,
+                            target_idx,
+                            gamma,
+                            lambda,
+                            max_dv,
+                            config.bobyqa_maxeval,
+                            None,
                         );
                         let (cost, dist) = eval_cost_fast(
-                            &params, n_burns, cache, from_pos, from_vel, t_dep,
-                            config.explore_dt, target_idx, gamma, lambda,
+                            &params,
+                            n_burns,
+                            cache,
+                            from_pos,
+                            from_vel,
+                            t_dep,
+                            config.explore_dt,
+                            target_idx,
+                            gamma,
+                            lambda,
                         );
                         (seed_idx, params, cost, dist)
                     })
@@ -2839,10 +2862,7 @@ fn hierarchical_search(
     // makes each evaluation very expensive. Scale dt up so the optimizer
     // uses ~1000 steps per evaluation. The adaptive stepping in
     // params_to_plan_fast automatically refines near massive bodies.
-    let adaptive_dt = config
-        .explore_dt
-        .max(hohmann_time / 1000.0)
-        .min(86_400.0);
+    let adaptive_dt = config.explore_dt.max(hohmann_time / 1000.0).min(86_400.0);
     let adaptive_config = OptimizerConfig { explore_dt: adaptive_dt, ..*config };
     let converged = gamma_lambda_optimize(
         &mut working_params,
