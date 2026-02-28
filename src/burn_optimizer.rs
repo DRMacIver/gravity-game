@@ -2358,8 +2358,8 @@ fn frontier_fill_budget(
     );
     let min_fuel_dv = plan.total_dv() + vel_diff;
 
-    // Budget levels: 4 steps from min-fuel dv to max dv
-    let n_levels = 4;
+    // Budget levels: 3 steps from min-fuel dv to max dv
+    let n_levels = 3;
     let dv_step = (max_dv - min_fuel_dv) / f64::from(n_levels);
     if dv_step <= 0.0 {
         return;
@@ -2374,12 +2374,12 @@ fn frontier_fill_budget(
         // Start from the converged min-fuel params
         let mut params = seed_params.to_vec();
 
-        // Mini gamma relaxation: run a few rounds to re-converge under the
-        // time-minimization objective. Start at gamma=0.8 since the seed is
-        // already close to the target (it was converged for min-fuel).
-        let mut sub_gamma = 0.8;
-        let sub_rounds = 3;
-        let sub_bobyqa = config.bobyqa_maxeval.min(200);
+        // Mini gamma relaxation: start at gamma=1.0 since the seed is
+        // already converged for min-fuel. Just re-optimize under time
+        // objective with the new fuel budget.
+        let mut sub_gamma = 1.0;
+        let sub_rounds = 2;
+        let sub_bobyqa = config.bobyqa_maxeval;
 
         for _ in 0..sub_rounds {
             coordinate_descent(
@@ -2547,67 +2547,54 @@ fn gamma_lambda_optimize(
         let mut best_dist = f64::INFINITY;
         let mut best_idx = 0;
 
-        for (seed_idx, params) in working_params.iter_mut().enumerate() {
-            if !active_seeds[seed_idx] {
-                continue;
-            }
-            if cancel.is_cancelled() {
-                break;
-            }
+        // Optimize all active seeds in parallel for ~3x speedup
+        let active_indices: Vec<usize> = (0..working_params.len())
+            .filter(|&i| active_seeds[i])
+            .collect();
 
-            coordinate_descent(
-                params,
-                n_burns,
-                cache,
-                from_pos,
-                from_vel,
-                t_dep,
-                config.explore_dt,
-                target_idx,
-                gamma,
-                lambda,
-                max_dv,
-                config.brent_max_iters,
-                None,
-            );
+        let results: Vec<(usize, Vec<f64>, f64, f64)> = std::thread::scope(|s| {
+            let handles: Vec<_> = active_indices
+                .iter()
+                .map(|&seed_idx| {
+                    let mut params = working_params[seed_idx].clone();
+                    s.spawn(move || {
+                        if cancel.is_cancelled() {
+                            let (cost, dist) = eval_cost_fast(
+                                &params, n_burns, cache, from_pos, from_vel, t_dep,
+                                config.explore_dt, target_idx, gamma, lambda,
+                            );
+                            return (seed_idx, params, cost, dist);
+                        }
+                        coordinate_descent(
+                            &mut params, n_burns, cache, from_pos, from_vel, t_dep,
+                            config.explore_dt, target_idx, gamma, lambda, max_dv,
+                            config.brent_max_iters, None,
+                        );
+                        bobyqa_refine(
+                            &mut params, n_burns, cache, from_pos, from_vel, t_dep,
+                            config.explore_dt, target_idx, gamma, lambda, max_dv,
+                            config.bobyqa_maxeval, None,
+                        );
+                        let (cost, dist) = eval_cost_fast(
+                            &params, n_burns, cache, from_pos, from_vel, t_dep,
+                            config.explore_dt, target_idx, gamma, lambda,
+                        );
+                        (seed_idx, params, cost, dist)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
 
-            bobyqa_refine(
-                params,
-                n_burns,
-                cache,
-                from_pos,
-                from_vel,
-                t_dep,
-                config.explore_dt,
-                target_idx,
-                gamma,
-                lambda,
-                max_dv,
-                config.bobyqa_maxeval,
-                None,
-            );
-
-            let (cost, closest_dist) = eval_cost_fast(
-                params,
-                n_burns,
-                cache,
-                from_pos,
-                from_vel,
-                t_dep,
-                config.explore_dt,
-                target_idx,
-                gamma,
-                lambda,
-            );
-
+        for (seed_idx, params, cost, closest_dist) in results {
+            working_params[seed_idx] = params;
             if cost < best_cost {
                 best_cost = cost;
                 best_dist = closest_dist;
                 best_idx = seed_idx;
             }
-
             let (plan, _, _, _) = params_to_plan_and_sim(
-                params,
+                &working_params[seed_idx],
                 n_burns,
                 cache,
                 from_pos,
@@ -2854,7 +2841,7 @@ fn hierarchical_search(
         .max(hohmann_time / 1000.0)
         .min(86_400.0);
     let adaptive_config = OptimizerConfig { explore_dt: adaptive_dt, ..*config };
-    gamma_lambda_optimize(
+    let converged = gamma_lambda_optimize(
         &mut working_params,
         n_burns,
         cache,
@@ -2870,6 +2857,25 @@ fn hierarchical_search(
         debug_sender,
     );
 
+    // Phase 3: Fill Pareto frontier gaps by optimizing for minimum time at
+    // various fuel budgets. Uses the converged min-fuel solution as seed.
+    if let Some((best_params, _)) = converged {
+        frontier_fill_budget(
+            &best_params,
+            n_burns,
+            cache,
+            system,
+            ship,
+            from_pos,
+            from_vel,
+            target_idx,
+            t_dep,
+            &adaptive_config,
+            max_dv,
+            cancel,
+            sender,
+        );
+    }
 }
 
 // ============================================================================

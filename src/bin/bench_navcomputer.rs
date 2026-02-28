@@ -25,6 +25,8 @@ struct BenchResult {
     frontier_time_range: Option<(f64, f64)>,
     /// Time (ms) at which we have N frontier solutions
     frontier_milestones: Vec<(usize, f64)>,
+    /// Frontier points sorted by fuel (fuel_kg, time_days)
+    frontier_points: Vec<(f64, f64)>,
 }
 
 fn run_benchmark(scenario_idx: usize) -> BenchResult {
@@ -176,6 +178,13 @@ fn run_benchmark(scenario_idx: usize) -> BenchResult {
         Some((min, max))
     };
 
+    // Extract and sort frontier points by fuel
+    let mut frontier_points: Vec<(f64, f64)> = frontier_solutions
+        .iter()
+        .map(|(_, s)| (s.total_fuel, s.travel_time / 86400.0))
+        .collect();
+    frontier_points.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+
     BenchResult {
         scenario_name,
         cache_build_ms,
@@ -187,6 +196,7 @@ fn run_benchmark(scenario_idx: usize) -> BenchResult {
         frontier_fuel_range,
         frontier_time_range,
         frontier_milestones,
+        frontier_points,
     }
 }
 
@@ -222,6 +232,13 @@ fn print_result(result: &BenchResult) {
     }
     for (n, ms) in &result.frontier_milestones {
         println!("  {n:>3} solutions at: {:>8.0} ms", ms);
+    }
+    // Show Pareto frontier points
+    if !result.frontier_points.is_empty() {
+        println!("  Pareto frontier (fuel_kg → time_days):");
+        for (fuel, time) in &result.frontier_points {
+            println!("    {fuel:>8.1} kg → {time:>8.1} days");
+        }
     }
     let pass = result.total_ms < 30_000.0 && result.n_frontier >= 5;
     println!(
