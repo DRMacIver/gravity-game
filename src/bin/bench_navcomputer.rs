@@ -23,9 +23,9 @@ struct BenchResult {
     n_frontier: usize,
     frontier_fuel_range: Option<(f64, f64)>,
     frontier_time_range: Option<(f64, f64)>,
-    /// Time (ms) at which we have N frontier solutions
+    /// Time (ms) at which we have `N` frontier solutions
     frontier_milestones: Vec<(usize, f64)>,
-    /// Frontier points sorted by fuel (fuel_kg, time_days)
+    /// Frontier points sorted by fuel (`fuel_kg`, `time_days`)
     frontier_points: Vec<(f64, f64)>,
 }
 
@@ -207,13 +207,13 @@ fn print_result(result: &BenchResult) {
         "  First explore:   {:>8} ms",
         result
             .first_explore_ms
-            .map_or("N/A".to_string(), |t| format!("{t:.0}"))
+            .map_or_else(|| "N/A".to_string(), |t| format!("{t:.0}"))
     );
     println!(
         "  First frontier:  {:>8} ms",
         result
             .first_frontier_ms
-            .map_or("N/A".to_string(), |t| format!("{t:.0}"))
+            .map_or_else(|| "N/A".to_string(), |t| format!("{t:.0}"))
     );
     println!("  Total time:      {:>8.0} ms", result.total_ms);
     println!(
@@ -231,7 +231,7 @@ fn print_result(result: &BenchResult) {
         );
     }
     for (n, ms) in &result.frontier_milestones {
-        println!("  {n:>3} solutions at: {:>8.0} ms", ms);
+        println!("  {n:>3} solutions at: {ms:>8.0} ms");
     }
     // Show Pareto frontier points
     if !result.frontier_points.is_empty() {

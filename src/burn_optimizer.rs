@@ -2552,6 +2552,9 @@ fn gamma_lambda_optimize(
             .filter(|&i| active_seeds[i])
             .collect();
 
+        // Collect handles BEFORE joining: spawns all threads for true
+        // parallelism (clippy suggests chaining, but that would be sequential).
+        #[allow(clippy::needless_collect)]
         let results: Vec<(usize, Vec<f64>, f64, f64)> = std::thread::scope(|s| {
             let handles: Vec<_> = active_indices
                 .iter()
