@@ -2154,12 +2154,13 @@ fn frontier_fill_lambert(
             }
 
             // Two-phase approach: coarse screening at explore_dt, then fine
-            // correction at prop_dt. This is 5× faster for the initial filter
-            // since most grid points miss badly and don't need precision.
+            // evaluation at prop_dt with Newton-Raphson correction if needed.
             let coarse_dt = config.explore_dt;
             let fine_dt = config.prop_dt;
 
-            // Coarse screening: reject points that miss by more than 100 km
+            // Coarse screening: reject points that miss by more than 500 km.
+            // The higher threshold (vs 100 km) catches trajectories in systems
+            // with strong N-body perturbations (gas giants, distant targets).
             let (coarse_dist, _, _) = {
                 let post_vel = *burn_vel + dv_vec;
                 score_closest_approach(
@@ -2173,7 +2174,7 @@ fn frontier_fill_lambert(
                 )
             };
 
-            let correction_threshold = 100_000.0; // 100 km
+            let correction_threshold = 500_000.0; // 500 km
             if coarse_dist > correction_threshold {
                 continue;
             }
@@ -2192,18 +2193,20 @@ fn frontier_fill_lambert(
                 )
             };
 
-            // Iterative departure correction (Newton-Raphson on 2D velocity)
+            // Newton-Raphson correction at coarse_dt for speed. Each NR
+            // iteration needs 3 evaluations; at fine_dt these are very
+            // expensive for long transfers. Coarse dt gives similar
+            // convergence direction at ~5× lower cost.
             if closest_dist > config.convergence_threshold && closest_dist < correction_threshold {
                 let h = 0.1; // finite difference step (m/s)
-                for _ in 0..6 {
-                    // Compute gradient via finite differences
+                for _ in 0..12 {
                     let (dx, _, _) = score_closest_approach(
                         *burn_pos,
                         *burn_vel + dv_vec + DVec2::new(h, 0.0),
                         target_idx,
                         t_burn,
                         cache,
-                        fine_dt,
+                        coarse_dt,
                         0.01,
                     );
                     let (dy, _, _) = score_closest_approach(
@@ -2212,17 +2215,14 @@ fn frontier_fill_lambert(
                         target_idx,
                         t_burn,
                         cache,
-                        fine_dt,
+                        coarse_dt,
                         0.01,
                     );
                     let grad = DVec2::new((dx - closest_dist) / h, (dy - closest_dist) / h);
                     let grad_len = grad.length();
                     if grad_len < 1e-12 {
-                        // h=0.1 m/s produces ~h*T position change (~1000 km for
-                        // typical transfers); gradient can't realistically vanish.
                         unreachable!("Newton-Raphson gradient vanished");
                     }
-                    // Step in negative gradient direction, scaled by distance/gradient
                     let step = -(closest_dist / grad_len) * grad.normalize();
                     dv_vec += step;
 
