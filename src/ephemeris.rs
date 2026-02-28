@@ -1704,8 +1704,9 @@ mod tests {
 
         let pos = DVec2::new(AU, 0.0);
         let vel = DVec2::new(0.0, 30_000.0);
-        // Travel time of 1 second with dt=3600 → zero propagation steps → degenerate Jacobian
-        let (result, _) = cache.correct_departure_with_burns(pos, 1, vel, &[], 0.0, 1.0, 3600.0, 1);
+        // Travel time of 0.1 seconds → loop condition (t < t_end - 0.5) is
+        // immediately false → zero propagation steps → degenerate Jacobian.
+        let (result, _) = cache.correct_departure_with_burns(pos, 1, vel, &[], 0.0, 0.1, 3600.0, 1);
 
         assert!(result.x.is_finite());
         assert!(result.y.is_finite());

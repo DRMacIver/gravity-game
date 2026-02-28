@@ -2362,14 +2362,11 @@ fn frontier_fill_budget(
         // Start from the converged min-fuel params
         let mut params = seed_params.to_vec();
 
-        // Mini gamma relaxation: start at gamma=1.0 since the seed is
-        // already converged for min-fuel. Just re-optimize under time
-        // objective with the new fuel budget.
-        let mut sub_gamma = 1.0;
-        let sub_rounds = 2;
+        // Optimize under time objective with the new fuel budget.
+        // Seed is already converged for min-fuel, so use gamma=1.0 directly.
         let sub_bobyqa = config.bobyqa_maxeval;
 
-        for _ in 0..sub_rounds {
+        for _ in 0..2 {
             coordinate_descent(
                 &mut params,
                 n_burns,
@@ -2379,7 +2376,7 @@ fn frontier_fill_budget(
                 t_dep,
                 config.explore_dt,
                 target_idx,
-                sub_gamma,
+                1.0,
                 0.0, // lambda unused by eval_cost_min_time (step penalty instead)
                 max_dv,
                 config.brent_max_iters,
@@ -2395,7 +2392,7 @@ fn frontier_fill_budget(
                 t_dep,
                 config.explore_dt,
                 target_idx,
-                sub_gamma,
+                1.0,
                 0.0,
                 max_dv,
                 sub_bobyqa,
@@ -2412,16 +2409,13 @@ fn frontier_fill_budget(
                 t_dep,
                 config.explore_dt,
                 target_idx,
-                sub_gamma,
+                1.0,
                 0.0,
                 budget,
             );
 
             if closest_dist < config.convergence_threshold {
-                if sub_gamma >= 1.0 {
-                    break; // fully converged
-                }
-                sub_gamma = (sub_gamma + 0.2).min(1.0);
+                break;
             }
         }
 
@@ -2548,21 +2542,6 @@ fn gamma_lambda_optimize(
                 .map(|&seed_idx| {
                     let mut params = working_params[seed_idx].clone();
                     s.spawn(move || {
-                        if cancel.is_cancelled() {
-                            let (cost, dist) = eval_cost_fast(
-                                &params,
-                                n_burns,
-                                cache,
-                                from_pos,
-                                from_vel,
-                                t_dep,
-                                config.explore_dt,
-                                target_idx,
-                                gamma,
-                                lambda,
-                            );
-                            return (seed_idx, params, cost, dist);
-                        }
                         coordinate_descent(
                             &mut params,
                             n_burns,
@@ -2681,35 +2660,6 @@ fn gamma_lambda_optimize(
         } else if best_dist > 1.0 {
             lambda = (half_fuel_dv / (best_dist * best_dist)).max(0.01);
         }
-    }
-
-    // If gamma reached 1.0 at the end of the loop but we ran out of rounds
-    // before a confirming iteration, still treat as converged.
-    if gamma >= 1.0 {
-        let mut best_idx = 0;
-        let mut best_cost = f64::INFINITY;
-        for (i, params) in working_params.iter().enumerate() {
-            if !active_seeds[i] {
-                continue;
-            }
-            let (cost, _) = eval_cost_fast(
-                params,
-                n_burns,
-                cache,
-                from_pos,
-                from_vel,
-                t_dep,
-                config.explore_dt,
-                target_idx,
-                gamma,
-                lambda,
-            );
-            if cost < best_cost {
-                best_cost = cost;
-                best_idx = i;
-            }
-        }
-        return Some((working_params[best_idx].clone(), lambda));
     }
 
     None

@@ -836,9 +836,9 @@ impl Game {
                                 &cancel,
                             ) {
                                 ext.merge_into(&mut massive_data);
-                            } else {
-                                return; // cancelled
                             }
+                            // If compute returned None, the cancel token is set.
+                            // Fall through to the cancel check below.
                         }
                     }
                     if cancel.is_cancelled() {

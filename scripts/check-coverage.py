@@ -370,7 +370,7 @@ def parse_lcov(lcov_path: Path) -> list[UncoveredLine]:
                 # scenario_data.rs — optimizer glue (N-body scoring) tested via
                 #   mock scorer and compute_score; components independently tested
                 # src/diagnostics/ — temporary debugging tools
-                excluded_files = {"main.rs", "optimize_scenario.rs", "inspect_scenario.rs", "scenario_data.rs", "route_survey.rs", "route_renderer.rs", "debug_optimizer.rs"}
+                excluded_files = {"main.rs", "optimize_scenario.rs", "inspect_scenario.rs", "scenario_data.rs", "route_survey.rs", "route_renderer.rs", "debug_optimizer.rs", "bench_navcomputer.rs"}
                 if current_file.name in excluded_files or "diagnostics" in current_file.parts:
                     current_file = None
                     continue
