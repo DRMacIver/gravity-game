@@ -372,6 +372,19 @@ impl TimelineExtension {
 
         Some(Self { new_samples: all_new, duration, orrery })
     }
+
+    /// Merge new samples into massive body data tuples for building an
+    /// `EphemerisCache` on a background thread.
+    ///
+    /// Each element of `data` is `(system_idx, mu, HermiteSamples)` in the
+    /// same order as the timeline's internal massive body list.
+    pub fn merge_into(self, data: &mut [(usize, f64, crate::hermite::HermiteSamples)]) {
+        for (i, new_samples) in self.new_samples.into_iter().enumerate() {
+            if i < data.len() && !new_samples.is_empty() {
+                data[i].2.append_samples(&new_samples);
+            }
+        }
+    }
 }
 
 impl WorldTimeline {
@@ -759,6 +772,31 @@ mod tests {
         // Positions should be reasonable in the extended range
         let pos = tl.body_position(1, old_end + 86_400.0);
         assert!(pos.length() > 0.5 * AU);
+    }
+
+    #[test]
+    fn test_timeline_extension_merge_into() {
+        let system = simple_system();
+        let tl = WorldTimeline::new(&system, 0.0, 86_400.0 * 30.0, 3600.0);
+        let old_end = tl.end_time();
+
+        let mut data = tl.massive_body_data();
+        let old_t_end = data[0].2.t_end();
+
+        let cancel = crate::worker::CancelToken::new_for_test();
+        let ext = TimelineExtension::compute(
+            tl.orrery().clone(),
+            &tl.index_map(),
+            tl.n_massive(),
+            old_end,
+            86_400.0 * 30.0,
+            3600.0,
+            &cancel,
+        );
+        assert!(ext.is_some());
+        ext.unwrap().merge_into(&mut data);
+        // Spline data should now cover the extended range
+        assert!(data[0].2.t_end() > old_t_end);
     }
 
     #[test]

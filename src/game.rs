@@ -297,6 +297,9 @@ pub struct Game {
     pub lambert_reference_line: Vec<DVec2>,
     /// Travel time of the Lambert reference trajectory (seconds).
     pub lambert_reference_time: f64,
+    /// Receiver for Lambert reference computed on the background thread.
+    /// Polled each frame; consumed once the reference arrives.
+    lambert_ref_rx: Option<std::sync::mpsc::Receiver<(Vec<DVec2>, f64)>>,
 }
 
 /// Pick a sensible time warp using logarithmic scaling.
@@ -461,6 +464,7 @@ impl Game {
             optimizer_config: OptimizerConfig::default_config(),
             lambert_reference_line: vec![],
             lambert_reference_time: 0.0,
+            lambert_ref_rx: None,
         };
         game.time_warp = game.default_time_warp();
         game
@@ -521,6 +525,7 @@ impl Game {
             optimizer_config: OptimizerConfig::default_config(),
             lambert_reference_line: vec![],
             lambert_reference_time: 0.0,
+            lambert_ref_rx: None,
         };
         game.time_warp = game.default_time_warp();
         game
@@ -733,15 +738,6 @@ impl Game {
         }
     }
 
-    /// Ensure the timeline covers the planner horizon for a transfer between two bodies.
-    fn ensure_planner_coverage(&mut self, from: usize, to: usize) {
-        let planner_config = PlannerConfig::default().for_transfer(&self.system, from, to);
-        let needed_end = self.time + planner_config.horizon;
-        if needed_end > self.timeline.end_time() {
-            self.timeline.extend_with_dt(needed_end - self.timeline.end_time(), 3600.0);
-        }
-    }
-
     pub fn select_destination(&mut self, body_idx: usize) {
         if let Some(docked) = self.docked_at {
             if body_idx != docked
@@ -751,6 +747,8 @@ impl Game {
                 self.clear_highlight();
                 self.slider_last_moved = None;
                 self.exploration_trajectories.clear();
+                self.lambert_reference_line.clear();
+                self.lambert_reference_time = 0.0;
 
                 // Enter TransferSelect with empty options immediately (shows loading).
                 // Fuel slider starts at 50% of tank capacity.
@@ -765,42 +763,98 @@ impl Game {
                     fuel_max: self.ship.fuel,
                 };
 
-                // Extend timeline to cover planner horizon, then build cache
-                self.ensure_planner_coverage(docked, body_idx);
-                let cache = EphemerisCache::from_timeline_data(
-                    &self.system,
-                    self.timeline.massive_body_data(),
-                );
-
-                // Departure state from the docked body
+                // Grab data from timeline (clones, does NOT integrate).
                 let from_pos = self.timeline.body_position(docked, self.time);
                 let from_vel = self.timeline.body_velocity(docked, self.time);
+                let mut massive_data = self.timeline.massive_body_data();
 
-                // Compute Lambert reference line (~200 Lambert solves, near-instant)
-                let max_dv = self.ship.max_delta_v();
-                let (ref_wps, ref_time) = crate::transfer::compute_lambert_reference(
-                    self.system.star_mass,
-                    from_pos,
-                    from_vel,
-                    body_idx,
-                    self.time,
-                    max_dv,
-                    &cache,
-                    3600.0,
-                );
-                self.lambert_reference_line = ref_wps;
-                self.lambert_reference_time = ref_time;
+                // Compute how much timeline extension the planner needs.
+                let planner_config =
+                    PlannerConfig::default().for_transfer(&self.system, docked, body_idx);
+                let needed_end = self.time + planner_config.horizon;
+                let timeline_end = self.timeline.end_time();
+                let extension_needed = (needed_end - timeline_end).max(0.0);
 
-                // Spawn optimizer background worker
+                // If extension is needed, clone orrery state for background use
+                // and also kick off the main timeline extension asynchronously.
+                let orrery_clone = if extension_needed > 0.0 {
+                    let o = self.timeline.orrery().clone();
+                    // Extend the main timeline in background so future calls
+                    // don't need to re-extend.
+                    if self.timeline_worker.is_none() {
+                        let o2 = self.timeline.orrery().clone();
+                        let index_map = self.timeline.index_map();
+                        let n_massive = self.timeline.n_massive();
+                        self.timeline_worker = Some(BackgroundWorker::spawn(move |cancel| {
+                            crate::assert_not_main_thread("timeline_extend_planner");
+                            TimelineExtension::compute(
+                                o2,
+                                &index_map,
+                                n_massive,
+                                timeline_end,
+                                extension_needed,
+                                3600.0,
+                                &cancel,
+                            )
+                        }));
+                    }
+                    Some(o)
+                } else {
+                    None
+                };
+                let index_map = self.timeline.index_map();
+                let n_massive = self.timeline.n_massive();
+
+                // Lambert reference will arrive asynchronously.
+                let (lambert_tx, lambert_rx) = std::sync::mpsc::channel();
+                self.lambert_ref_rx = Some(lambert_rx);
+
+                // Spawn optimizer background worker. The thread handles
+                // timeline extension + cache build + Lambert ref + optimizer.
                 let system = self.system.clone();
                 let ship = self.ship.clone();
                 let time = self.time;
                 let config = self.optimizer_config;
+                let star_mass = self.system.star_mass;
+                let max_dv = self.ship.max_delta_v();
                 let (debug_tx, debug_rx) = std::sync::mpsc::channel();
                 self.optimizer_debug_rx = Some(debug_rx);
                 self.optimizer_debug = None;
                 self.optimizer_worker = Some(ProgressiveWorker::spawn(move |cancel, sender| {
                     crate::assert_not_main_thread("select_destination");
+
+                    // 1. Extend ephemeris data on this thread if needed.
+                    if extension_needed > 0.0 {
+                        if let Some(orrery) = orrery_clone {
+                            if let Some(ext) = TimelineExtension::compute(
+                                orrery,
+                                &index_map,
+                                n_massive,
+                                timeline_end,
+                                extension_needed,
+                                3600.0,
+                                &cancel,
+                            ) {
+                                ext.merge_into(&mut massive_data);
+                            } else {
+                                return; // cancelled
+                            }
+                        }
+                    }
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+
+                    // 2. Build ephemeris cache from (possibly extended) data.
+                    let cache = EphemerisCache::from_timeline_data(&system, massive_data);
+
+                    // 3. Compute Lambert reference and send to main thread.
+                    let (ref_wps, ref_time) = crate::transfer::compute_lambert_reference(
+                        star_mass, from_pos, from_vel, body_idx, time, max_dv, &cache, 3600.0,
+                    );
+                    let _ = lambert_tx.send((ref_wps, ref_time));
+
+                    // 4. Run the optimizer.
                     burn_optimizer::run_optimizer(
                         &cache, &system, &ship, from_pos, from_vel, body_idx, time, &config,
                         &cancel, &sender, &debug_tx,
@@ -855,6 +909,7 @@ impl Game {
             self.optimizer_worker = None;
             self.optimizer_debug_rx = None;
             self.optimizer_debug = None;
+            self.lambert_ref_rx = None;
             self.slider_last_moved = None;
             self.preview_time = None;
             self.exploration_trajectories.clear();
@@ -959,6 +1014,7 @@ impl Game {
                 self.clear_highlight();
                 self.lambert_reference_line.clear();
                 self.lambert_reference_time = 0.0;
+                self.lambert_ref_rx = None;
                 self.notify(format!("Departing for {dest_name}"), NotificationLevel::Info, 3.0);
             }
         }
@@ -1196,6 +1252,14 @@ impl Game {
     /// Exploration solutions (ephemeral) are stored with a frame counter for
     /// fade-out rendering. Frontier solutions are merged into the options list.
     fn poll_optimizer_worker(&mut self) {
+        // Check for Lambert reference from background thread.
+        if let Some(ref rx) = self.lambert_ref_rx {
+            if let Ok((wps, time)) = rx.try_recv() {
+                self.lambert_reference_line = wps;
+                self.lambert_reference_time = time;
+                self.lambert_ref_rx = None;
+            }
+        }
         // Drain debug info, keeping the latest
         if let Some(ref rx) = self.optimizer_debug_rx {
             while let Ok(info) = rx.try_recv() {
@@ -3018,13 +3082,27 @@ mod tests {
         assert!(g.preview_time.is_none());
     }
 
+    /// Poll until the Lambert reference line arrives (or timeout).
+    fn wait_for_lambert_ref(g: &mut Game) {
+        for _ in 0..200 {
+            g.poll_optimizer_worker();
+            if !g.lambert_reference_line.is_empty() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("Lambert reference did not arrive within timeout");
+    }
+
     #[test]
     fn lambert_reference_populated_in_transfer_select() {
-        let mut g = Game::new_simple();
+        let mut g = setup_transit_game();
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
         g.select_destination(dest);
+        // Lambert reference is now computed on the background thread.
+        wait_for_lambert_ref(&mut g);
         assert!(
             !g.lambert_reference_line.is_empty(),
             "Lambert reference should be populated on entering TransferSelect"
@@ -3034,11 +3112,12 @@ mod tests {
 
     #[test]
     fn lambert_reference_cleared_on_cancel() {
-        let mut g = Game::new_simple();
+        let mut g = setup_transit_game();
         let inhabited = g.system.inhabited_indices();
         let from = g.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
         g.select_destination(dest);
+        wait_for_lambert_ref(&mut g);
         assert!(!g.lambert_reference_line.is_empty());
         g.cancel_transfer();
         assert!(g.lambert_reference_line.is_empty());
@@ -3106,6 +3185,7 @@ mod tests {
             optimizer_config: OptimizerConfig::coverage(),
             lambert_reference_line: vec![],
             lambert_reference_time: 0.0,
+            lambert_ref_rx: None,
         };
         game.ship.fuel = 100_000.0;
         game.ship.fuel_capacity = 100_000.0;
@@ -3115,24 +3195,35 @@ mod tests {
         let from = game.docked_at.unwrap();
         let dest = *inhabited.iter().find(|&&i| i != from).unwrap();
 
-        // Timeline should extend to cover planner horizon
+        // Timeline extension now happens on background thread.
         game.select_destination(dest);
-        assert!(game.timeline.end_time() > short_end);
         assert!(matches!(game.state, GameState::TransferSelect { .. }));
+        // Timeline worker should be spawned to extend the main timeline.
+        assert!(game.timeline_worker.is_some());
+        // Wait for the timeline worker to finish and apply its result.
+        game.wait_for_workers();
+        assert!(game.timeline.end_time() > short_end);
     }
 
     #[test]
-    fn ensure_planner_coverage_extends_short_timeline() {
+    fn select_destination_extends_short_timeline_via_worker() {
         let system = crate::world::SolarSystem::generate_simple();
         let config = GameConfig { seed: 0, ..GameConfig::default() };
         let mut g = Game::from_system(config, system);
-        // Replace timeline with a short 30-day one (no orbit coverage extension)
+        g.optimizer_config = OptimizerConfig::coverage();
+        g.ship.fuel = 100_000.0;
+        g.ship.fuel_capacity = 100_000.0;
+        g.ship.exhaust_velocity = 500_000.0;
+        // Replace timeline with a short 30-day one
         g.timeline = crate::timeline::WorldTimeline::new(&g.system, 0.0, 86_400.0 * 30.0, 3600.0);
-        let short_end = g.timeline.end_time();
         let from = g.docked_at.unwrap();
         let to = *g.system.inhabited_indices().iter().find(|&&i| i != from).unwrap();
-        g.ensure_planner_coverage(from, to);
-        // Planner horizon (≥2 years) exceeds 30-day timeline → extended
-        assert!(g.timeline.end_time() > short_end);
+        g.select_destination(to);
+        // Timeline worker should be spawned for the main timeline extension
+        assert!(g.timeline_worker.is_some());
+        // Wait for all workers (optimizer + timeline)
+        g.wait_for_workers();
+        // Main timeline gets extended by the timeline worker
+        assert!(g.timeline.end_time() > 86_400.0 * 30.0);
     }
 }
